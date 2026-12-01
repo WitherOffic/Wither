@@ -1,0 +1,49 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <Product>Wither Server Manager</Product>
+    <Description>Портативный менеджер серверов Minecraft Java Edition</Description>
+    <Version>0.26.47</Version>
+    <ApplicationIcon>Wither.ico</ApplicationIcon>
+    <PublishRuntimeIdentifier>win-x64</PublishRuntimeIdentifier>
+    <PublishSelfContained>true</PublishSelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile Condition="'$(_IsPublishing)' == 'true'">true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="4.158.0" GeneratePathProperty="true" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="4.158.0" GeneratePathProperty="true" />
+    <RuntimeHostConfigurationOption Include="System.IO.Compression.UseStrictValidation" Value="true" />
+    <Resource Include="Assets/CatalogueBanner.png" />
+    <EmbeddedResource Include="$(PkgSkiaSharp)/LICENSE.txt" LogicalName="Licenses.SkiaSharp" />
+    <EmbeddedResource Include="$(PkgSkiaSharp_NativeAssets_Win32)/THIRD-PARTY-NOTICES.txt" LogicalName="Licenses.SkiaSharpThirdParty" />
+    <InternalsVisibleTo Include="Integration" />
+  </ItemGroup>
+
+  <Target Name="ExcludeSkiaNativeSymbols" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'libSkiaSharp.pdb'" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="EmbedRuntimeLicenses" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveFrameworkReferences"
+      Condition="'$(SelfContained)' == 'true'">
+    <ItemGroup>
+      <EmbeddedResource Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.TXT" LogicalName="Licenses.DotNet"
+        Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <EmbeddedResource Include="%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT" LogicalName="Licenses.DotNetThirdParty"
+        Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <EmbeddedResource Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE" LogicalName="Licenses.Wpf"
+        Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.WindowsDesktop.App'" />
+    </ItemGroup>
+  </Target>
+
+</Project>

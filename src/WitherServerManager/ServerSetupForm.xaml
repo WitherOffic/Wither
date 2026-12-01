@@ -1,0 +1,166 @@
+<UserControl x:Class="WitherServerManager.ServerSetupForm"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:WitherServerManager">
+  <UserControl.Resources>
+    <Style x:Key="SetupLabel" TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Margin" Value="0,0,0,5" />
+    </Style>
+    <Style x:Key="SetupCard" TargetType="Border" BasedOn="{StaticResource Card}">
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="14,9" />
+    </Style>
+    <Style x:Key="SetupInput" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+      <Setter Property="MinHeight" Value="34" />
+      <Setter Property="Padding" Value="9,3" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="Outline" CornerRadius="8" Background="{TemplateBinding Background}"
+              BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+              <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Outline" Property="BorderBrush" Value="{StaticResource Accent}" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </UserControl.Resources>
+
+  <StackPanel>
+    <Border Style="{StaticResource SetupCard}" Background="{StaticResource ActivePanel}" Padding="12,9">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+        <Border Width="36" Height="36" CornerRadius="9" Background="{StaticResource Canvas}" Margin="0,0,11,0" VerticalAlignment="Center">
+          <ContentControl Style="{StaticResource ControlIcon}" Width="21" Height="21" Content="{StaticResource IconCube}"
+            Foreground="{StaticResource Accent}" HorizontalAlignment="Center" />
+        </Border>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock x:Name="PackTitle" FontSize="15" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+          <TextBlock x:Name="RuntimeHint" Style="{StaticResource Hint}" Visibility="Collapsed" FontSize="12" Margin="0,3,0,0" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <StackPanel Margin="0,13,0,0">
+      <TextBlock Text="Имя сервера" Style="{StaticResource SetupLabel}" />
+      <TextBox x:Name="ServerNameInput" Style="{StaticResource SetupInput}" AutomationProperties.Name="Имя сервера" />
+    </StackPanel>
+
+    <StackPanel x:Name="WorldOptions" Visibility="Collapsed">
+      <Border Style="{StaticResource SetupCard}" Margin="0,11,0,8">
+        <StackPanel>
+          <DockPanel Height="30">
+            <CheckBox x:Name="AutomaticPortInput" DockPanel.Dock="Right" Content="Подбирать порт" Style="{StaticResource SettingsCheck}"
+              ToolTip="Если локальный порт занят, менеджер подберёт свободный." AutomationProperties.Name="Подбирать порт при локальном запуске" />
+            <TextBlock Text="Подключение" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" />
+          </DockPanel>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="102" /></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,12,0">
+              <TextBlock Text="Доступ" Style="{StaticResource SetupLabel}" />
+              <ComboBox x:Name="AccessInput" SelectedIndex="0" AutomationProperties.Name="Доступ к серверу"
+                ToolTip="Доступ по сети разрешает подключения через все сетевые интерфейсы.">
+                <ComboBoxItem Content="Только этот компьютер" />
+                <ComboBoxItem Content="По сети" />
+              </ComboBox>
+            </StackPanel>
+            <StackPanel Grid.Column="1">
+              <TextBlock Text="Порт" Style="{StaticResource SetupLabel}" />
+              <TextBox x:Name="PortInput" Style="{StaticResource SetupInput}" AutomationProperties.Name="Порт" MaxLength="5" />
+            </StackPanel>
+          </Grid>
+          <TextBlock x:Name="PortHint" FontSize="12" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+                <Style.Triggers>
+                  <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+          <TextBlock Text="Подключения через все сетевые интерфейсы" FontSize="12" Margin="0,8,0,0">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+                <Setter Property="Visibility" Value="Collapsed" />
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding SelectedIndex, ElementName=AccessInput}" Value="1">
+                    <Setter Property="Visibility" Value="Visible" />
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+        </StackPanel>
+      </Border>
+
+      <Border Style="{StaticResource SetupCard}">
+        <StackPanel>
+          <TextBlock Text="Мир" Style="{StaticResource SectionTitle}" Margin="0,0,0,10" />
+          <UniformGrid Columns="2">
+            <StackPanel Margin="0,0,12,0">
+              <TextBlock Text="Режим игры" Style="{StaticResource SetupLabel}" />
+              <ComboBox x:Name="ModeInput" AutomationProperties.Name="Режим игры">
+                <ComboBoxItem Content="Выживание" />
+                <ComboBoxItem Content="Творческий" />
+                <ComboBoxItem Content="Приключение" />
+                <ComboBoxItem Content="Наблюдатель" />
+              </ComboBox>
+            </StackPanel>
+            <StackPanel>
+              <TextBlock Text="Сложность" Style="{StaticResource SetupLabel}" />
+              <ComboBox x:Name="DifficultyInput" AutomationProperties.Name="Сложность">
+                <ComboBoxItem Content="Мирная" />
+                <ComboBoxItem Content="Лёгкая" />
+                <ComboBoxItem Content="Нормальная" />
+                <ComboBoxItem Content="Сложная" />
+              </ComboBox>
+            </StackPanel>
+          </UniformGrid>
+          <Border Height="1" Background="{StaticResource Edge}" Margin="0,12,0,6" />
+          <UniformGrid Columns="2">
+            <CheckBox x:Name="PvpInput" Content="PvP" Style="{StaticResource SettingsCheck}" HorizontalAlignment="Left"
+              AutomationProperties.Name="Разрешить бой между игроками" ToolTip="Игроки могут наносить урон друг другу." />
+            <CheckBox x:Name="SpawnInput" Content="Защита спавна" Style="{StaticResource SettingsCheck}" HorizontalAlignment="Left"
+              ToolTip="Ограничивает строительство рядом с точкой появления." />
+          </UniformGrid>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+    <Border x:Name="LaunchOptions" Style="{StaticResource SetupCard}" Margin="0,10,0,0" Visibility="Collapsed">
+      <StackPanel>
+        <TextBlock Text="Первый запуск" Style="{StaticResource SectionTitle}" Margin="0,0,0,5" />
+        <DockPanel>
+          <Button x:Name="OpenTerms" DockPanel.Dock="Right" Style="{StaticResource IconButton}"
+            local:ControlAppearance.Icon="{StaticResource IconLink}" ToolTip="Открыть условия Minecraft"
+            AutomationProperties.Name="Открыть условия Minecraft" />
+          <CheckBox x:Name="EulaInput" Content="Я принимаю условия Minecraft (EULA)" Style="{StaticResource SettingsCheck}" />
+        </DockPanel>
+        <Expander x:Name="BatchPreview" Margin="0,6,0,0" Visibility="Collapsed">
+          <StackPanel Margin="0,4,0,0">
+            <TextBlock Text="Windows выполнит сценарий от вашего имени." Style="{StaticResource Hint}" Margin="0,0,0,6" />
+            <TextBox x:Name="BatchText" Height="165" IsReadOnly="True" FontFamily="{StaticResource ConsoleFont}" TextWrapping="NoWrap"
+              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Содержимое сценария запуска" />
+            <CheckBox x:Name="BatchInput" Content="Разрешаю выполнить этот сценарий" Style="{StaticResource SettingsCheck}" Margin="0,6,0,0" />
+          </StackPanel>
+        </Expander>
+      </StackPanel>
+    </Border>
+    <TextBlock x:Name="WaitHint" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite">
+      <TextBlock.Style>
+        <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+          <Style.Triggers>
+            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+          </Style.Triggers>
+        </Style>
+      </TextBlock.Style>
+    </TextBlock>
+  </StackPanel>
+</UserControl>
