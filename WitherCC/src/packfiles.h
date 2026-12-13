@@ -1,0 +1,176 @@
+#pragma once
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QTemporaryFile>
+#include <QScopeGuard>
+#include <QUuid>
+#include <QUrl>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace PackFiles {
+inline bool plain(const QString &s) {
+    for(const QChar ch:s) if(ch.category()==QChar::Other_Control || ch.category()==QChar::Other_Format) return false;
+    return true;
+}
+inline bool validManifestFields(const QString &name,const QString &game,const QString &loader,const QString &build) {
+    const auto normalized=name.simplified();
+    return !normalized.isEmpty() && normalized.size()<=84 && plain(name) &&
+        !game.trimmed().isEmpty() && game.size()<=80 && plain(game) &&
+        (loader=="Vanilla" || loader=="Forge" || loader=="Fabric" || loader=="NeoForge") &&
+        build.size()<=120 && plain(build);
+}
+inline bool validSource(const QJsonObject &o) {
+    static const QRegularExpression id(QStringLiteral("\\A[A-Za-z0-9]{1,24}\\z"));
+    static const QRegularExpression hash(QStringLiteral("\\A[0-9a-fA-F]{128}\\z"));
+    return id.match(o.value("Project").toString()).hasMatch() &&
+        id.match(o.value("Version").toString()).hasMatch() &&
+        hash.match(o.value("Sha512").toString()).hasMatch();
+}
+inline bool redirected(const QFileInfo &info) {
+    if(info.isSymLink() || info.isJunction()) return true;
+#ifdef Q_OS_WIN
+    const auto native=QDir::toNativeSeparators(info.absoluteFilePath()).toStdWString();
+    const auto attrs=GetFileAttributesW(native.c_str());
+    return attrs!=INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+    return false;
+#endif
+}
+inline QJsonObject readManifest(const QString &path, QString &error) {
+    const auto fail=[&](QString reason){error=std::move(reason); return QJsonObject{};};
+    constexpr qint64 limit=16*1024;
+    const QFileInfo info(path);
+    QFile file(path);
+    if(!info.isAbsolute() || !info.isFile() || redirected(info) || !file.open(QIODevice::ReadOnly))
+        return fail(QStringLiteral("Не удалось прочитать локальный манифест."));
+    if(file.size()>limit) return fail(QStringLiteral("Манифест больше 16 КБ."));
+    const auto bytes=file.read(limit+1);
+    if(file.error()!=QFileDevice::NoError || bytes.size()>limit)
+        return fail(QStringLiteral("Не удалось прочитать манифест целиком."));
+    QJsonParseError err;
+    const auto doc=QJsonDocument::fromJson(bytes,&err);
+    if(err.error!=QJsonParseError::NoError || !doc.isObject())
+        return fail(QStringLiteral("В файле нет корректного манифеста Wither."));
+    const auto o=doc.object();
+    const auto format=o.value("Format").toInt();
+    const auto src=o.value("Source");
+    if(!((format==1 && (src.isNull() || src.isUndefined())) || (format==2 && validSource(src.toObject()))))
+        return fail(QStringLiteral("Эта версия или источник манифеста не поддерживается."));
+    const auto rawName=o.value("Name").toString();
+    const auto name=rawName.simplified();
+    const auto game=o.value("Minecraft").toString();
+    const auto loader=o.value("Loader").toString();
+    const auto build=o.value("LoaderVersion").toString();
+    if(!validManifestFields(rawName,game,loader,build))
+        return fail(QStringLiteral("Проверь название, версию Minecraft и загрузчик в манифесте."));
+    QJsonObject source;
+    if(format==2) for(const auto *key:{"Project","Version","Sha512"}) source.insert(key,src.toObject().value(key));
+    return {{"name",name},{"game",game.trimmed()},{"loader",loader},{"build",loader=="Vanilla"?QString{}:build.trimmed()},
+            {"source",source},{"fingerprint",QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex())}};
+}
+inline bool isCanonicalId(const QString &id) {
+    const QUuid uuid(id);
+    return !uuid.isNull() && uuid.toString(QUuid::WithoutBraces)==id;
+}
+inline bool plainDirectoryTree(const QString &path) {
+    QFileInfo info(path);
+    for (int depth=0;depth<128;++depth) {
+        if(redirected(info) || !info.isDir()) return false;
+        const QString parent=info.absolutePath();
+        if(info.absoluteFilePath()==parent) return true;
+        info.setFile(parent);
+    }
+    return false;
+}
+// Reject ambiguous picker URLs lexically, before asking the OS about any path.
+inline QString localSelection(const QUrl &url) {
+    if(!url.isLocalFile() || !url.authority().isEmpty() || url.hasQuery() || url.hasFragment()) return {};
+    const auto path=QDir::fromNativeSeparators(url.toLocalFile());
+    if(!plain(path) || path.startsWith("//") || path.contains('\\') || path.endsWith('/')) return {};
+#ifdef Q_OS_WIN
+    static const QRegularExpression drive(QStringLiteral("\\A[A-Za-z]:/"));
+    if(!drive.match(path).hasMatch() || path.indexOf(':',2)>=0) return {};
+#else
+    if(!path.startsWith('/')) return {};
+#endif
+    if(QDir::cleanPath(path)!=path) return {};
+    return path;
+}
+inline bool portableName(const QString &name) {
+    if(name.isEmpty() || name.size()>200 || name.endsWith(' ') || name.endsWith('.') || !plain(name)) return false;
+    for(const QChar c:name) if(QStringLiteral("<>:\"/\\|?*").contains(c)) return false;
+    static const QRegularExpression reserved(QStringLiteral("\\A(CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|COM[1-9¹²³]|LPT[1-9¹²³])\\z"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    return !reserved.match(name.section('.',0,0).trimmed()).hasMatch();
+}
+inline QString suggestedManifestName(QString name) {
+    for(auto &ch:name)
+        if(!plain(QString(ch)) || QStringLiteral("<>:\"/\\|?*").contains(ch)) ch=QChar('_');
+    while(name.endsWith(' ') || name.endsWith('.')) name.chop(1);
+    return name.isEmpty()?QStringLiteral("modpack.with"):name+QStringLiteral(".with");
+}
+inline bool publishNewLocalFile(const QString &staged,const QString &target) {
+#ifdef Q_OS_WIN
+    const auto from=QDir::toNativeSeparators(staged).toStdWString();
+    const auto to=QDir::toNativeSeparators(target).toStdWString();
+    return MoveFileExW(from.c_str(),to.c_str(),0);
+#else
+    const auto from=QFile::encodeName(staged);
+    const auto to=QFile::encodeName(target);
+    return ::link(from.constData(),to.constData())==0;
+#endif
+}
+inline QString writeManifest(const QUrl &file,const QJsonObject &manifest) {
+    const auto invalid=QStringLiteral("Выбери локальный файл с расширением .with.");
+    const auto path=localSelection(file);
+    if(path.isEmpty()) return invalid;
+    const QFileInfo target(path);
+    const auto name=target.fileName();
+    static const QRegularExpression reserved(QStringLiteral(
+        "\\A(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\\.|\\z)"),QRegularExpression::CaseInsensitiveOption);
+    if(!portableName(name) ||
+       !name.endsWith(".with",Qt::CaseInsensitive) || name.size()<=5 ||
+       suggestedManifestName(name.chopped(5))!=name.chopped(5)+".with" || reserved.match(name).hasMatch()) return invalid;
+    const auto occupied=QStringLiteral("Файл уже существует. Выбери другое имя; старый файл не изменён.");
+    const auto failed=QStringLiteral("Не удалось сохранить манифест в эту папку.");
+    if(!plainDirectoryTree(target.absolutePath())) return failed;
+    if(target.exists() || redirected(target)) return occupied;
+    QString staged;
+    const auto cleanup=qScopeGuard([&]{if(!staged.isEmpty()) QFile::remove(staged);});
+    {
+        QTemporaryFile stage(QDir(target.absolutePath()).filePath(".withercc-manifest-XXXXXX"));
+        const auto bytes=QJsonDocument(manifest).toJson(QJsonDocument::Indented);
+        if(bytes.size()>16*1024 || !stage.open() || stage.write(bytes)!=bytes.size() || !stage.flush()) return failed;
+        staged=stage.fileName();
+        stage.setAutoRemove(false);
+    }
+    if(publishNewLocalFile(staged,target.absoluteFilePath())) return {};
+    const QFileInfo after(target.absoluteFilePath());
+    return after.exists() || redirected(after) ? occupied : failed;
+}
+inline QString ensureFolder(const QString &root, const QString &id,bool create=true) {
+    if(!isCanonicalId(id) || !QDir::isAbsolutePath(root) || !plainDirectoryTree(root)) return {};
+    QDir dir(root);
+    for(const auto &name: {QStringLiteral("instances"), id}) {
+        const auto step=dir.filePath(name);
+        const QFileInfo before(step);
+        if(redirected(before)) return {};
+        if(!before.exists() && (!create || (!dir.mkdir(name) && !QFileInfo(step).isDir()))) return {};
+        if(!plainDirectoryTree(step)) return {};
+        dir.setPath(step);
+    }
+    return dir.absolutePath();
+}
+}

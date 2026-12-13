@@ -1,0 +1,615 @@
+#pragma once
+#include "library.h"
+#include "packsharezip.h"
+#include <QSemaphore>
+#include <QScopeGuard>
+#include <QThreadPool>
+#include <QtConcurrentRun>
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QClipboard>
+#include <QJSValue>
+#include <QEventLoop>
+#include <QQuickWindow>
+#include <QTimer>
+#include <QTemporaryDir>
+#include <QFile>
+#include <QDir>
+#include <QImage>
+#include <cstdio>
+
+inline int checkPackPreview(QQuickWindow *window, Library &lib) {
+    auto *entry = window->findChild<QObject *>("packEntry");
+    auto *footer = window->findChild<QObject *>("libraryInstallFooter");
+    auto *submit = window->findChild<QObject *>("packEntrySubmit");
+    const auto stage = [&] { return entry->property("stage").toString(); };
+    const auto call = [](QObject *o,const char *name) { return o && QMetaObject::invokeMethod(o,name); };
+    const auto click = [&](const char *name) { return call(window->findChild<QObject *>(name),"clicked"); };
+    const auto wait = [](int ms) { QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit); loop.exec(); };
+    if (!entry || !footer || !submit || !call(entry,"showEntry") || stage()!="source" ||
+        !click("packEntryCreate") || stage()!="create" || submit->property("enabled").toBool()) return 110;
+    if (!QMetaObject::invokeMethod(window->findChild<QObject *>("packEntryGame"),"activated",Q_ARG(int,2)) ||
+        entry->property("loaderIndex").toInt() != 0 || entry->property("loaders").toStringList().contains("Fabric")) return 111;
+    entry->setProperty("packName",QStringLiteral("Тестовая новая сборка"));
+    entry->setProperty("autoPrepare",false);
+    if (!submit->property("enabled").toBool() || !call(submit,"clicked") || lib.total()!=4 || lib.runningJobs()) return 112;
+    auto *page = window->findChild<QObject *>("libraryPage");
+    if (!page) return 113;
+    const auto manual = page->property("selectedKey").toString();
+    if (manual.isEmpty() || !lib.preparePreview(manual) || lib.preparePreview(manual) || lib.runningJobs()!=1) return 114;
+
+    if (!call(entry,"showEntry") || !click("packEntryCurse") || stage()!="file" || !entry->property("curseOnly").toBool()) return 115;
+    const auto archive = [&](QString file) {
+        return QMetaObject::invokeMethod(entry,"pickArchive",Q_ARG(QUrl,QUrl::fromLocalFile(file)));
+    };
+    if (!archive("C:/WitherFixture/pack.mrpack") || !entry->property("archiveTitle").toString().isEmpty() ||
+        !archive("C:/WitherFixture/Imported pack.ZIP") || entry->property("archiveTitle").toString()!="Imported pack" ||
+        submit->property("enabled").toBool()) return 116;
+    entry->setProperty("confirmed",true);
+    if (!call(submit,"clicked") || lib.runningJobs()!=2) return 117;
+    const auto imported = page->property("selectedKey").toString();
+    if (!call(entry,"showEntry") || !click("packEntryLocal") || !archive("C:/WitherFixture/queued fixture.with") ||
+        !call(entry,"goBack") || stage()!="source" || !click("packEntryModrinth") ||
+        !click("packEntryCatalogue") || stage()!="catalogue") return 118;
+    entry->setProperty("searchText",QStringLiteral("no-project"));
+    const QVariant filteredValue=entry->property("filtered");
+    if (!filteredValue.isValid() || !call(entry,"goBack")) return 119;
+    entry->setProperty("linkText",QStringLiteral("http://modrinth.com/modpack/adrenaline"));
+    if (!call(entry,"findLink") || stage()!="source" || entry->property("notice").toString().isEmpty()) return 120;
+    entry->setProperty("linkText",QStringLiteral("https://modrinth.com/modpack/adrenaline"));
+    if (!call(entry,"findLink") || stage()!="release" || submit->property("enabled").toBool()) return 121;
+    entry->setProperty("confirmed",true);
+    if (!call(submit,"clicked") || lib.runningJobs()!=3) return 122;
+    const auto queued = lib.addPreviewPack("Queued", "1.21.1", "Fabric","0.16.14","",true);
+    const auto removed = lib.addPreviewPack("Removed", "1.21.1", "Fabric","0.16.14","",true);
+    if (queued.isEmpty() || removed.isEmpty() || lib.runningJobs()!=3 || lib.queuedJobs()!=2 ||
+        !footer->property("text").toString().contains(QStringLiteral("в очереди 2"))) return 123;
+    if (!lib.cancelPreview(removed) || lib.activePack(removed).size() || lib.queuedJobs()!=1) return 124;
+    if (!lib.cancelPreview(imported) || lib.cancelPreview(imported)) return 125;
+    lib.advancePreview();
+    if (lib.cleaningJobs()!=1 || lib.activePack(imported).isEmpty()) return 126;
+    lib.advancePreview();
+    if (lib.cleaningJobs() || lib.activePack(imported).size() || lib.runningJobs()!=3 || lib.queuedJobs()) return 127;
+    for (int i=0;i<8;i++) lib.advancePreview();
+    if (lib.runningJobs() || lib.queuedJobs() || lib.cleaningJobs() || !lib.activePack(queued).value("prepared").toBool()) return 128;
+    if (lib.total()!=6 || !lib.jobNotice().contains(QStringLiteral("Файлы не изменены"))) return 129;
+    wait(60);
+    QTemporaryDir tmp;
+    if(!tmp.isValid() || !lib.setOwnedPath(tmp.filePath("catalog.json"))) return 130;
+    const auto path=tmp.filePath("demo.with");
+    QFile file(path);
+    if(!file.open(QIODevice::WriteOnly) || file.write(R"({"Format":1,"Name":"QML Import","Minecraft":"1.21.1","Loader":"Fabric","LoaderVersion":"0.16.9"})")<=0) return 131;
+    file.close();
+    const auto evidence=qEnvironmentVariable("WITHERCC_MANIFEST_EVIDENCE");
+    for(int theme=0;theme<5;++theme) {
+        window->setProperty("currentTheme",theme);
+        if(!call(entry,"showEntry") || !click("packEntryLocal") || !archive(path) ||
+            !submit->property("enabled").toBool()) return 132;
+        wait(70);
+        if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("manifest-theme-"+QString::number(theme)+".png"))) return 135;
+        if(!call(entry,"close") || lib.total()!=0) return 136;
+    }
+    if(!call(entry,"showEntry") || !click("packEntryLocal") || !archive(path) ||
+        !submit->property("enabled").toBool() || !call(submit,"clicked") || lib.total()!=1 || lib.runningJobs()) return 133;
+    Library reopened;
+    if(!reopened.setOwnedPath(tmp.filePath("catalog.json")) || reopened.total()!=1 ||
+       reopened.data(reopened.index(0),Library::Name)!="QML Import" ||
+       reopened.data(reopened.index(0),Library::LoaderVersion)!="0.16.9") return 134;
+    const auto sample=lib.addPreviewPack("ZIP sample","1.21.1","Vanilla","","",false);
+    const auto instance=lib.ensurePackFolder(sample);
+    const auto game=QDir(instance).filePath("game");
+    if(sample.isEmpty() || instance.isEmpty() || !QDir().mkpath(QDir(game).filePath("config")) ||
+       !QDir().mkpath(QDir(game).filePath("resourcepacks/empty"))) return 181;
+    const QByteArray contents(16000,'x');
+    QFile sampleFile(QDir(game).filePath(QStringLiteral("config/настройки.toml")));
+    if(!sampleFile.open(QIODevice::WriteOnly) || sampleFile.write(contents)!=contents.size()) return 182;
+    sampleFile.close();
+    const auto zip=tmp.filePath("share.zip");
+    ContentTransfer output;
+    if(!PackShareZip::write(instance,QUrl::fromLocalFile(zip),{{"Format",3},{"Name","ZIP sample"},
+        {"Minecraft","1.21.1"},{"Loader","Vanilla"},{"LoaderVersion",QJsonValue::Null},{"Source",QJsonValue::Null}},output).isEmpty()) return 183;
+    const auto waitPreview=[&] {
+        for(int i=0;i<180 && lib.archiveInspectBusy();++i) wait(15);
+        return !lib.archiveInspectBusy();
+    };
+    const auto selectArchive=[&](const QString &file) {
+        return call(entry,"showEntry") && click("packEntryLocal") && archive(file) &&
+            entry->property("sharedZip").toBool() && waitPreview();
+    };
+    const auto begin=[&](const QString &file) {
+        return selectArchive(file) && submit->property("enabled").toBool();
+    };
+    QString importedId, message;
+    bool done=false;
+    const auto conn=QObject::connect(&lib,&Library::sharedImportFinished,window,[&](const QString &id,const QString &note){
+        importedId=id; message=note; done=true;
+    });
+    const auto disconnect=qScopeGuard([&]{QObject::disconnect(conn);});
+    const auto finish=[&](bool success) {
+        for(int i=0;i<100 && !done;++i) wait(30);
+        return done && !lib.sharedImportBusy() && (success==!importedId.isEmpty()) && !message.isEmpty();
+    };
+    for(int theme=0;theme<5;++theme) {
+        window->setProperty("currentTheme",theme);
+        if(!begin(zip)) return 184;
+        wait(80);
+        if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-zip-import-theme-"+QString::number(theme)+".png"))) return 185;
+        if(!call(entry,"close") || lib.total()!=2) return 186;
+    }
+    const auto instances=QDir(tmp.filePath("instances"));
+    const auto entryDirs=[&]{return instances.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::Hidden);};
+    const auto initial=entryDirs();
+    const auto changedZip=tmp.filePath("changed-after-preview.zip");
+    if(!QFile::copy(zip,changedZip) || !begin(changedZip)) return 61;
+    entry->setProperty("packName",QStringLiteral("Must not use old preview"));
+    const auto priorTime=QFileInfo(changedZip).lastModified();
+    const auto priorSize=QFileInfo(changedZip).size();
+    {
+        QFile alter(changedZip);
+        if(!alter.open(QIODevice::ReadWrite) || !alter.seek(12) || alter.write("X",1)!=1 ||
+           !alter.flush() || !alter.setFileTime(priorTime,QFileDevice::FileModificationTime)) return 62;
+    }
+    done=false;
+    if(QFileInfo(changedZip).size()!=priorSize || !call(submit,"clicked") || !finish(false) ||
+       !message.contains(QStringLiteral("после предпросмотра")) || entryDirs()!=initial || lib.total()!=2 ||
+       !call(entry,"close")) return 63;
+
+    done=false;
+    if(!begin(zip)) return 187;
+    auto *pool=QThreadPool::globalInstance();
+    const auto threads=pool->maxThreadCount(); pool->setMaxThreadCount(1);
+    QSemaphore entered,release;
+    auto blocker=QtConcurrent::run([&]{entered.release();release.acquire();});
+    entered.acquire();
+    const auto zipQueued = call(submit,"clicked") && lib.sharedImportBusy() && !submit->property("enabled").toBool() &&
+        click("packEntryCancel") && lib.sharedImportStatus().value("cancelling").toBool();
+    release.release(); blocker.waitForFinished(); pool->setMaxThreadCount(threads);
+    if(!zipQueued || !finish(false) || lib.total()!=2 || entryDirs()!=initial) return 188;
+    done=false;
+    if(!call(submit,"clicked") || !finish(false) || !message.contains(QStringLiteral("названием")) ||
+       !entry->property("visible").toBool() || lib.total()!=2 || entryDirs()!=initial) return 189;
+    done=false;
+    entry->setProperty("packName",QStringLiteral("Restored ZIP"));
+    if(!call(submit,"clicked") || !finish(true) || entry->property("visible").toBool() || lib.total()!=3) return 190;
+    const auto id=importedId;
+    const auto copied=QDir(lib.ensurePackFolder(id)).filePath(QStringLiteral("game/config/настройки.toml"));
+    QFile delivered(copied);
+    if(!delivered.open(QIODevice::ReadOnly) || delivered.readAll()!=contents ||
+       !QFileInfo(QDir(lib.ensurePackFolder(id)).filePath("game/resourcepacks/empty")).isDir()) return 191;
+    const auto corrupted=tmp.filePath("truncated.zip");
+    QFile truncated(corrupted);
+    QFile good(zip);
+    if(!good.open(QIODevice::ReadOnly) || !truncated.open(QIODevice::WriteOnly) || truncated.write(good.read(70))!=70) return 192;
+    truncated.close();
+    const auto after=entryDirs();
+    done=false;
+    if(!selectArchive(corrupted) || submit->property("enabled").toBool() || entry->property("notice").toString().isEmpty() ||
+       lib.sharedImportBusy() || lib.total()!=3 || entryDirs()!=after ||
+       !call(entry,"close")) return 193;
+    Library reloaded;
+    if(!reloaded.setOwnedPath(tmp.filePath("catalog.json")) ||
+       reloaded.previewPack(id).value("name").toString()!="Restored ZIP" ||
+       reloaded.previewPack(id).value("prepared").toBool()) return 194;
+    // Prepare an ordinary ZIP with valid CRCs but a wrong inventory hash.
+    // The test distinguishes the inventory check from ZIP-envelope validation.
+    const auto wrongHash=tmp.filePath("wrong-hash.zip");
+    {
+        QFile out(wrongHash);
+        if(!out.open(QIODevice::WriteOnly)) return 197;
+        QVector<PackShareZip::Item> entries;
+        const auto append=[&](QByteArray name,const QByteArray &bytes) {
+            const PackShareZip::Item e{name,quint32(out.pos()),quint32(bytes.size()),
+                quint32(crc32(0,reinterpret_cast<const Bytef *>(bytes.constData()),uInt(bytes.size())))};
+            entries.append(e);
+            const auto header=PackShareZip::local(e);
+            return out.write(header)==header.size() && out.write(bytes)==bytes.size();
+        };
+        if(!append("wither-share.json",R"({"Format":3,"Name":"Wrong hash","Minecraft":"1.21.1","Loader":"Vanilla"})") ||
+           !append("config/sample.txt","test") ||
+           !append("wither-files.json",QByteArray(R"([{"Path":"config/sample.txt","Size":4,"Sha256":")")+QByteArray(64,'0')+R"("}])")) return 197;
+        const auto start=out.pos();
+        for(const auto &e:entries) { const auto h=PackShareZip::central(e); if(out.write(h)!=h.size()) return 197; }
+        QByteArray end;
+        using namespace PackShareZip;
+        put32(end,0x06054b50); put16(end,0); put16(end,0); put16(end,3); put16(end,3);
+        put32(end,quint32(out.pos()-start)); put32(end,quint32(start)); put16(end,0);
+        if(out.write(end)!=end.size() || !out.flush()) return 197;
+    }
+    done=false;
+    if(!begin(wrongHash) || !call(submit,"clicked") || !finish(false) ||
+       !message.contains(QStringLiteral("целостности")) || lib.total()!=3 || entryDirs()!=after ||
+       !call(entry,"close")) return 198;
+    const auto wpf=qEnvironmentVariable("WITHERCC_WPF_SHARE_ZIP");
+    if(!wpf.isEmpty()) {
+        done=false;
+        if(!begin(wpf) || !call(submit,"clicked") || !finish(true)) {
+            std::fprintf(stderr,"WPF import failed: %s\n",qPrintable(message)); return 195;
+        }
+        QFile settings(QDir(lib.ensurePackFolder(importedId)).filePath(QStringLiteral("game/config/настройки.toml")));
+        if(!settings.open(QIODevice::ReadOnly) || settings.readAll()!=QByteArray(16384,'w') ||
+           lib.previewPack(importedId).value("name").toString()!="Vanilla 1.21.1") return 196;
+    }
+    if(!reloaded.openLocalLibrary() ||
+       reloaded.addPreviewPack("Concurrent edit","1.21.1","Vanilla","","",false).isEmpty()) return 199;
+    const auto beforeConflict=entryDirs();
+    const auto visibleBefore=lib.total();
+    done=false;
+    if(!begin(zip)) return 200;
+    entry->setProperty("packName",QStringLiteral("Must not be published"));
+    if(!call(submit,"clicked") || !finish(false) || lib.total()!=visibleBefore || entryDirs()!=beforeConflict ||
+       !lib.openLocalLibrary() || lib.total()!=visibleBefore+1 || !call(entry,"close")) return 200;
+    const auto writeExternal=[&](const QString &path,const QList<QPair<QByteArray,QByteArray>> &records) {
+        QFile out(path);
+        if(!out.open(QIODevice::WriteOnly|QIODevice::NewOnly)) return false;
+        QVector<PackShareZip::Item> rows;
+        for(const auto &[name,bytes]:records) {
+            const PackShareZip::Item item{name,quint32(out.pos()),quint32(bytes.size()),
+                quint32(crc32(0,reinterpret_cast<const Bytef *>(bytes.constData()),uInt(bytes.size())))};
+            const auto header=PackShareZip::local(item);
+            if(out.write(header)!=header.size() || out.write(bytes)!=bytes.size()) return false;
+            rows.append(item);
+        }
+        const auto start=out.pos();
+        for(const auto &item:rows) { const auto h=PackShareZip::central(item); if(out.write(h)!=h.size()) return false; }
+        using namespace PackShareZip;
+        QByteArray end;
+        put32(end,0x06054b50); put16(end,0); put16(end,0); put16(end,quint16(rows.size())); put16(end,quint16(rows.size()));
+        put32(end,quint32(out.pos()-start)); put32(end,quint32(start)); put16(end,0);
+        return out.write(end)==end.size() && out.flush();
+    };
+    const auto mrpack=tmp.filePath("Пример Modrinth.mrpack"), curse=tmp.filePath("Curse sample.zip");
+    const QByteArray pendingBytes("expected42");
+    const auto mrJson=QByteArray(R"json({"formatVersion":1,"game":"minecraft","name":"Modrinth archive","versionId":"local-1","dependencies":{"minecraft":"1.21.1","fabric-loader":"0.16.9"},"files":[{"path":"mods/pending.jar","hashes":{"sha512":")json")
+        +QCryptographicHash::hash(pendingBytes,QCryptographicHash::Sha512).toHex()+R"json("},"fileSize":10,"downloads":["https://example.invalid/pending.jar"]},{"path":"mods/optional.jar","env":{"client":"optional"}},{"path":"mods/server.jar","env":{"client":"unsupported"}}]})json";
+    const auto cfJson=QByteArray(R"json({"manifestType":"minecraftModpack","manifestVersion":1,"name":"Curse archive","version":"local-1","minecraft":{"version":"1.20.1","modLoaders":[{"id":"forge-47.4.0","primary":true}]},"files":[{"projectID":15,"fileID":25,"required":true},{"projectID":16,"fileID":26,"required":false},{"projectID":1115,"fileID":2125,"required":true}],"overrides":"payload"})json");
+    if(!writeExternal(mrpack,{{"modrinth.index.json",mrJson},{"overrides/config/default.txt","both"},
+       {"client-overrides/config/default.txt","client"},{"server-overrides/config/default.txt","server"},
+       {"overrides/options.txt","guiScale:2"},{"overrides/launcher_accounts.json","private"}}) ||
+       !writeExternal(curse,{{"manifest.json",cfJson},{"payload/config/default.txt","curse"},{"overrides/config/ignore.txt","ignore"}})) return 21;
+    const auto readExternal=[](const QString &path){
+        QFile f(path); return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray{};
+    };
+    if(!begin(mrpack) || !entry->property("archiveTitle").toString().contains(QStringLiteral("Пример"))) {
+        std::fprintf(stderr,"MR preview title=%s notice=%s ready=%d\n",qPrintable(entry->property("archiveTitle").toString()),
+            qPrintable(entry->property("notice").toString()),submit->property("enabled").toBool()); return 22;
+    }
+    auto *previewInfo=entry->findChild<QObject *>("archivePreviewDetails");
+    if(!previewInfo || !previewInfo->property("text").toString().contains("Minecraft 1.21.1") ||
+       !previewInfo->property("text").toString().contains(QStringLiteral("Требуют скачивания: 1"))) return 60;
+    for(int theme=0;theme<5;++theme) {
+        window->setProperty("currentTheme",theme); wait(70);
+        if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-mrpack-import-theme-"+QString::number(theme)+".png"))) return 23;
+    }
+    const auto beforeExternal=lib.total();
+    done=false;
+    if(!call(submit,"clicked") || !finish(true) || lib.total()!=beforeExternal+1) return 24;
+    const auto mrId=importedId;
+    const auto mrInfo=lib.previewPack(mrId);
+    const auto mrRoot=lib.ensurePackFolder(mrId);
+    const auto mrNotes=readExternal(QDir(mrRoot).filePath("import-pending.json"));
+    if(mrInfo.value("archiveFormat")!="Modrinth" || mrInfo.value("pendingFiles").toInt()!=1 ||
+       mrInfo.value("prepared").toBool() || mrInfo.value("loader")!="Fabric" ||
+       readExternal(QDir(mrRoot).filePath("game/config/default.txt"))!="client" ||
+       readExternal(QDir(mrRoot).filePath("game/options.txt"))!="guiScale:2" ||
+       QFileInfo::exists(QDir(mrRoot).filePath("game/launcher_accounts.json")) ||
+       mrNotes.contains("example.invalid") || mrNotes.contains("optional.jar") || mrNotes.contains("server.jar") ||
+       !mrNotes.contains("pending.jar")) return 25;
+    if(!call(entry,"showEntry") || !click("packEntryCurse") || !archive(mrpack) || !entry->property("archiveTitle").toString().isEmpty() || !archive(curse) || !entry->property("sharedZip").toBool() || !waitPreview() || !submit->property("enabled").toBool()) return 26;
+    done=false;
+    if(!call(submit,"clicked") || !finish(true)) return 27;
+    const auto cfId=importedId;
+    const auto cfRoot=lib.ensurePackFolder(cfId);
+    Library afterArchives;
+    if(!afterArchives.setOwnedPath(tmp.filePath("catalog.json")) ||
+       afterArchives.previewPack(cfId).value("archiveFormat")!="CurseForge" ||
+       afterArchives.previewPack(cfId).value("pendingFiles").toInt()!=2 ||
+       afterArchives.previewPack(cfId).value("loader")!="Forge" ||
+       readExternal(QDir(cfRoot).filePath("game/config/default.txt"))!="curse" ||
+       QFileInfo::exists(QDir(cfRoot).filePath("game/config/ignore.txt")) ||
+       afterArchives.previewPack(mrId).value("pendingFiles").toInt()!=1) return 28;
+    const auto invalidMix=tmp.filePath("ambiguous.zip");
+    if(!writeExternal(invalidMix,{{"modrinth.index.json",mrJson},{"manifest.json",cfJson}})) return 29;
+    done=false;
+    if(!selectArchive(invalidMix) || submit->property("enabled").toBool() || entry->property("notice").toString().isEmpty() ||
+       lib.total()!=beforeExternal+2 || !call(entry,"close")) return 30;
+    const auto independent=qEnvironmentVariable("WITHERCC_INDEPENDENT_MRPACK");
+    if(!independent.isEmpty()) {
+        done=false;
+        if(!begin(independent) || !call(submit,"clicked") || !finish(true) ||
+           lib.previewPack(importedId).value("loader")!="Quilt" ||
+           readExternal(QDir(lib.ensurePackFolder(importedId)).filePath("game/config/compressed.txt"))!=QByteArray(16384,'r')) return 31;
+        std::fprintf(stderr,"Independently generated .NET deflated MRPACK imported and checked.\n");
+    }
+    const auto target=QDir(mrRoot).filePath("game/mods/pending.jar");
+    const auto validPath=tmp.filePath("local copy.jar");
+    const auto wrongPath=tmp.filePath("same size.jar");
+    const auto putPending=[](const QString &path,const QByteArray &bytes) {
+        QFile f(path);
+        return QDir().mkpath(QFileInfo(path).absolutePath()) && f.open(QIODevice::WriteOnly|QIODevice::NewOnly) &&
+            f.write(bytes)==bytes.size() && f.flush();
+    };
+    if(!putPending(validPath,pendingBytes) || !putPending(wrongPath,"wrongbytes") ||
+       lib.pendingPackFiles(cfId).value("available").toBool()) return 34;
+    auto *actions=window->findChild<QObject *>("packActions");
+    if(!actions || !QMetaObject::invokeMethod(window,"openPackAction",Q_ARG(QString,QStringLiteral("pendingFiles")),Q_ARG(QString,mrId)) ||
+       !actions->property("visible").toBool() ||
+       lib.pendingPackFiles(mrId).value("rows").toList().size()!=1) return 35;
+    for(int theme=0;theme<5;++theme) {
+        window->setProperty("currentTheme",theme); wait(70);
+        if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-pending-theme-"+QString::number(theme)+".png"))) return 36;
+    }
+    const auto choose=[&](const QString &path) {
+        bool ok=false;
+        return QMetaObject::invokeMethod(actions,"choosePendingFile",Q_RETURN_ARG(bool,ok),
+            Q_ARG(QString,QStringLiteral("mods/pending.jar")),Q_ARG(QUrl,QUrl::fromLocalFile(path))) && ok;
+    };
+    bool verifyFinished=false,verified=false;
+    const auto observed=QObject::connect(&lib,&Library::pendingFileFinished,window,[&](const QString &,bool success,const QString &why) {
+        verifyFinished=true; verified=success;
+        if(!success) std::fprintf(stderr,"Pending file: %s\n",qPrintable(why));
+    });
+    const auto removeObserver=qScopeGuard([&]{QObject::disconnect(observed);});
+    const auto verifyOutcome=[&](bool ok) {
+        for(int i=0;i<100 && !verifyFinished;++i) wait(20);
+        return verifyFinished && verified==ok && !lib.pendingFileBusy();
+    };
+    if(!choose(wrongPath) || !verifyOutcome(false) || QFileInfo::exists(target) ||
+       lib.pendingPackFiles(mrId).value("rows").toList().size()!=1) return 37;
+    verifyFinished=false;
+    if(!putPending(target,"other bytes") || !choose(validPath) || !verifyOutcome(false) ||
+       readExternal(target)!="other bytes" || !QFile::remove(target)) return 38;
+    QSemaphore inPending, releasePending;
+    pool->setMaxThreadCount(1);
+    auto pendingBlocker=QtConcurrent::run([&]{inPending.release(); releasePending.acquire();});
+    inPending.acquire();
+    verifyFinished=false;
+    auto *cancelPending=actions->findChild<QObject *>("packShareCancel");
+    const bool stopPending=choose(validPath) && !lib.cancelPendingFile(cfId) && call(cancelPending,"clicked");
+    releasePending.release(); pendingBlocker.waitForFinished(); pool->setMaxThreadCount(threads);
+    if(!stopPending || !verifyOutcome(false) || QFileInfo::exists(target)) return 39;
+    verifyFinished=false;
+    if(!choose(validPath) || !verifyOutcome(true) || readExternal(validPath)!=pendingBytes ||
+       readExternal(target)!=pendingBytes || !lib.pendingPackFiles(mrId).value("rows").toList().isEmpty() ||
+       lib.previewPack(mrId).value("pendingFiles").toInt()!=0 || lib.previewPack(mrId).value("prepared").toBool()) return 40;
+    Library afterVerified;
+    if(!afterVerified.setOwnedPath(tmp.filePath("catalog.json")) ||
+       afterVerified.previewPack(mrId).value("pendingFiles").toInt()!=0 ||
+       !afterVerified.pendingPackFiles(mrId).value("rows").toList().isEmpty() || !QFile::remove(target) ||
+       afterVerified.pendingPackFiles(mrId).value("rows").toList().size()!=1 ||
+       !QDir(mrRoot).entryList({".withercc-pending-*"},QDir::Files|QDir::Hidden).isEmpty()) return 41;
+    std::fprintf(stderr,"Pending Modrinth files: SHA-512, matching-size wrong bytes, no overwrite, cancel, reload, and deleted verified file recognized.\n");
+    const auto batchPath=tmp.filePath("batch.mrpack");
+    const QByteArray firstBytes("validated-one"), secondBytes("validated-two"), blockedBytes("requires-safe"), nestedBytes("nested-hidden");
+    const auto spec=[](const QString &path,const QByteArray &bytes) {
+        return QJsonObject{{"path",path},{"fileSize",bytes.size()},
+            {"hashes",QJsonObject{{"sha512",QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha512).toHex())}}},
+            {"downloads",QJsonArray{"https://example.invalid/local-only"}}};
+    };
+    const auto batchDoc=QJsonDocument(QJsonObject{{"formatVersion",1},{"game","minecraft"},{"name","Batch dependencies"},
+        {"dependencies",QJsonObject{{"minecraft","1.21.1"},{"fabric-loader","0.16.9"}}},
+        {"files",QJsonArray{spec("mods/one.jar",firstBytes),spec("mods/two.jar",secondBytes),spec("mods/occupied.jar",blockedBytes),
+          spec("mods/nested.jar",nestedBytes)}}}).toJson(QJsonDocument::Compact);
+    if(!writeExternal(batchPath,{{"modrinth.index.json",batchDoc}})) return 42;
+    call(actions,"close");
+    done=false;
+    if(!begin(batchPath) || !call(submit,"clicked") || !finish(true)) return 43;
+    const auto batchId=importedId, batchRoot=lib.ensurePackFolder(batchId);
+    const auto batchMods=QDir(batchRoot).filePath("game/mods");
+    const auto stagedFolder=tmp.filePath("Selected Downloads");
+    if(!putPending(QDir(stagedFolder).filePath("renamed.jar"),firstBytes) ||
+       !putPending(QDir(stagedFolder).filePath("some other.jar"),secondBytes) ||
+       !putPending(QDir(stagedFolder).filePath("original name.jar"),blockedBytes) ||
+       !putPending(QDir(stagedFolder).filePath("ignored/subfolder.jar"),nestedBytes) ||
+       !putPending(QDir(stagedFolder).filePath("wrong-content.jar"),QByteArray(firstBytes.size(),'x')) ||
+       !putPending(QDir(batchMods).filePath("occupied.jar"),"keep existing contents")) return 44;
+    if(!QMetaObject::invokeMethod(window,"openPackAction",Q_ARG(QString,QStringLiteral("pendingFiles")),Q_ARG(QString,batchId)) ||
+       !actions->property("visible").toBool()) return 45;
+    const auto chooseFolder=[&]{
+        bool ok=false;
+        return QMetaObject::invokeMethod(actions,"choosePendingFolder",Q_RETURN_ARG(bool,ok),
+            Q_ARG(QUrl,QUrl::fromLocalFile(stagedFolder))) && ok;
+    };
+    QSemaphore inBatch, releaseBatch;
+    pool->setMaxThreadCount(1);
+    auto batchBlocker=QtConcurrent::run([&]{inBatch.release(); releaseBatch.acquire();});
+    inBatch.acquire();
+    verifyFinished=false;
+    const bool stopBatch=chooseFolder() && call(cancelPending,"clicked");
+    releaseBatch.release(); batchBlocker.waitForFinished(); pool->setMaxThreadCount(threads);
+    if(!stopBatch || !verifyOutcome(false) || QFileInfo::exists(QDir(batchMods).filePath("one.jar"))) return 46;
+    verifyFinished=false;
+    if(!chooseFolder() || !verifyOutcome(true) || lib.previewPack(batchId).value("pendingFiles").toInt()!=2 ||
+       !actions->property("status").toString().contains(QStringLiteral("Конфликтов: 1")) ||
+       readExternal(QDir(batchMods).filePath("one.jar"))!=firstBytes ||
+       readExternal(QDir(batchMods).filePath("two.jar"))!=secondBytes ||
+       readExternal(QDir(batchMods).filePath("occupied.jar"))!="keep existing contents" ||
+       QFileInfo::exists(QDir(batchMods).filePath("nested.jar")) ||
+       readExternal(QDir(stagedFolder).filePath("renamed.jar"))!=firstBytes ||
+       !QDir(batchRoot).entryList({".withercc-pending-batch-*"},QDir::Dirs|QDir::Hidden).isEmpty()) return 47;
+    verifyFinished=false;
+    if(!chooseFolder() || !verifyOutcome(true) || lib.previewPack(batchId).value("pendingFiles").toInt()!=2 ||
+       !actions->property("status").toString().contains(QStringLiteral("Проверено и принято: 0"))) return 48;
+    for(int theme=0;theme<5;++theme) {
+        window->setProperty("currentTheme",theme); wait(70);
+        if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-batch-modrinth-theme-"+QString::number(theme)+".png"))) return 49;
+    }
+    const auto rewritePreservingTime=[](const QString &path,const QByteArray &bytes) {
+        const auto stamp=QFileInfo(path).lastModified();
+        QFile out(path);
+        if(!out.open(QIODevice::ReadWrite) || out.size()!=bytes.size() ||
+           out.write(bytes)!=bytes.size() || !out.flush() || !out.setFileTime(stamp,QFileDevice::FileModificationTime)) return false;
+        out.close();
+        return QFileInfo(path).lastModified()==stamp;
+    };
+    const auto first=QDir(batchMods).filePath("one.jar");
+    const auto second=QDir(batchMods).filePath("two.jar");
+    const auto nested=QDir(batchMods).filePath("nested.jar");
+    const auto receipts=QDir(batchRoot).filePath("import-verified.json");
+    const QByteArray modified(firstBytes.size(),'x');
+    if(!rewritePreservingTime(first,modified) || !QFile::remove(second) || !putPending(nested,nestedBytes) ||
+       lib.pendingPackFiles(batchId).value("rows").toList().size()!=3 ||
+       lib.verifyInstalledPendingFiles(cfId)) return 67;
+    const auto beforeScan=readExternal(receipts);
+    auto *scanButton=window->findChild<QObject *>("verifyInstalledModrinth");
+    const auto startScan=[&] {
+        verifyFinished=false;
+        return scanButton && scanButton->property("visible").toBool() &&
+            scanButton->property("enabled").toBool() && click("verifyInstalledModrinth") &&
+            lib.pendingFileBusy() && !scanButton->property("enabled").toBool();
+    };
+    QSemaphore inScan, releaseScan;
+    pool->setMaxThreadCount(1);
+    auto scanBlocker=QtConcurrent::run([&]{inScan.release(); releaseScan.acquire();});
+    inScan.acquire();
+    const auto cancelScan=startScan() && lib.cancelPendingFile(batchId);
+    releaseScan.release(); scanBlocker.waitForFinished();
+    pool->setMaxThreadCount(threads);
+    if(!cancelScan || !verifyOutcome(false) || readExternal(receipts)!=beforeScan ||
+       readExternal(first)!=modified || lib.previewPack(batchId).value("pendingFiles").toInt()!=2) return 68;
+    if(!startScan() || !verifyOutcome(true) || lib.previewPack(batchId).value("pendingFiles").toInt()!=3 ||
+       !actions->property("status").toString().contains(QStringLiteral("Совпали: 1. Нет файлов: 1. Не совпали или не читаются: 2.")) ||
+       lib.pendingPackFiles(batchId).value("rows").toList().size()!=3 || readExternal(first)!=modified ||
+       readExternal(nested)!=nestedBytes || QFileInfo::exists(second) ||
+       readExternal(QDir(batchMods).filePath("occupied.jar"))!="keep existing contents") return 69;
+    for(int theme=0;theme<5;++theme) {
+        window->setProperty("currentTheme",theme); wait(70);
+        if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-modrinth-verify-theme-"+QString::number(theme)+".png"))) return 70;
+    }
+    Library afterScan;
+    if(!afterScan.setOwnedPath(tmp.filePath("catalog.json")) ||
+       afterScan.pendingPackFiles(batchId).value("rows").toList().size()!=3 ||
+       afterScan.previewPack(batchId).value("pendingFiles").toInt()!=3 ||
+       !rewritePreservingTime(first,firstBytes) || !putPending(second,secondBytes) ||
+       !startScan() || !verifyOutcome(true) || lib.previewPack(batchId).value("pendingFiles").toInt()!=1 ||
+       lib.pendingPackFiles(batchId).value("rows").toList().size()!=1) return 71;
+    const auto occupied=QDir(batchMods).filePath("occupied.jar");
+    const auto replacementPath=QDir(stagedFolder).filePath("known-good-occupied.jar");
+    const auto wrongReplacement=QDir(stagedFolder).filePath("wrong-occupied.jar");
+    if(!putPending(replacementPath,blockedBytes) || !putPending(wrongReplacement,QByteArray(blockedBytes.size(),'x')) ||
+       !lib.pendingPackFiles(batchId).value("rows").toList().first().toMap().value("replaceable").toBool()) return 72;
+    const auto pickReplacement=[&](const QString &path) {
+        actions->setProperty("repairKey",QStringLiteral("mods/occupied.jar"));
+        bool accepted=false;
+        return QMetaObject::invokeMethod(actions,"setRepairSource",Q_RETURN_ARG(bool,accepted),Q_ARG(QUrl,QUrl::fromLocalFile(path))) && accepted;
+    };
+    const auto backups=[&]{return QDir(batchRoot).entryList({"repair-backup-*"},QDir::Dirs|QDir::NoDotAndDotDot);};
+    if(!pickReplacement(replacementPath) || lib.pendingFileBusy()) return 73;
+    for(int theme=0;theme<5;++theme) {
+        window->setProperty("currentTheme",theme); wait(70);
+        auto *confirm=window->findChild<QObject *>("confirmPendingRepair");
+        if(!confirm || !confirm->property("visible").toBool() ||
+           (!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-modrinth-repair-theme-"+QString::number(theme)+".png")))) return 74;
+    }
+    if(!click("cancelPendingRepair") || lib.pendingFileBusy() ||
+       !actions->property("repairSource").toUrl().isEmpty() || !backups().isEmpty()) return 75;
+    verifyFinished=false;
+    if(!pickReplacement(wrongReplacement) || !click("confirmPendingRepair") || !verifyOutcome(false) ||
+       readExternal(occupied)!="keep existing contents" || !backups().isEmpty()) return 76;
+    QSemaphore inRepair, releaseRepair;
+    pool->setMaxThreadCount(1);
+    auto repairBlocker=QtConcurrent::run([&]{inRepair.release(); releaseRepair.acquire();});
+    inRepair.acquire();
+    verifyFinished=false;
+    const auto cancelledRepair=pickReplacement(replacementPath) && click("confirmPendingRepair") && lib.cancelPendingFile(batchId);
+    releaseRepair.release(); repairBlocker.waitForFinished();
+    pool->setMaxThreadCount(threads);
+    if(!cancelledRepair || !verifyOutcome(false) || !backups().isEmpty() ||
+       readExternal(occupied)!="keep existing contents") return 77;
+    verifyFinished=false;
+    if(!pickReplacement(replacementPath) || !click("confirmPendingRepair") || !verifyOutcome(true) ||
+       readExternal(occupied)!=blockedBytes || readExternal(replacementPath)!=blockedBytes ||
+       lib.previewPack(batchId).value("pendingFiles").toInt()!=0 || backups().size()!=1) return 78;
+    const auto rescue=QDir(batchRoot).filePath(backups().first());
+    Library afterRepair;
+    if(readExternal(QDir(rescue).filePath("original.bak"))!="keep existing contents" ||
+       readExternal(QDir(rescue).filePath("path.txt"))!="mods/occupied.jar" ||
+       !afterRepair.setOwnedPath(tmp.filePath("catalog.json")) ||
+       !afterRepair.pendingPackFiles(batchId).value("rows").toList().isEmpty() ||
+       afterRepair.previewPack(batchId).value("pendingFiles").toInt()!=0 ||
+       !afterRepair.localPackHistory(batchId).value("rows").toList().first().toMap().value("label").toString().contains(QStringLiteral("Заменён файл Modrinth"))) return 79;
+    verifyFinished=false;
+    if(!lib.repairPendingFile(batchId,QStringLiteral("mods/occupied.jar"),QUrl::fromLocalFile(replacementPath)) ||
+       !verifyOutcome(false) || backups().size()!=1 || readExternal(occupied)!=blockedBytes) return 80;
+    const auto points=afterRepair.pendingRepairPoints(batchId);
+    if(points.size()!=1 || points.first().toMap().value("path")!="mods/occupied.jar" ||
+       !lib.pendingRepairPoints(cfId).isEmpty()) return 81;
+    const auto point=points.first().toMap().value("key").toString();
+    if(!click("pendingRollbackList") || !actions->property("showRepairPoints").toBool() ||
+       !click("preparePendingRollback") || actions->property("rollbackKey").toString()!=point) return 82;
+    for(int theme=0;theme<5;++theme) {
+        window->setProperty("currentTheme",theme); wait(70);
+        if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-modrinth-rollback-theme-"+QString::number(theme)+".png"))) return 83;
+    }
+    if(!click("cancelPendingRollback") || lib.pendingFileBusy() || !actions->property("rollbackKey").toString().isEmpty()) return 84;
+    const auto restore=[&] {
+        verifyFinished=false;
+        return click("preparePendingRollback") && click("confirmPendingRollback") && lib.pendingFileBusy();
+    };
+    const auto rescueBytes=QByteArray("keep existing contents");
+    const auto rescueFile=QDir(rescue).filePath("original.bak");
+    if(!rewritePreservingTime(rescueFile,QByteArray(rescueBytes.size(),'x')) || !restore() || !verifyOutcome(false) ||
+       readExternal(occupied)!=blockedBytes || backups().size()!=1 || !rewritePreservingTime(rescueFile,rescueBytes)) return 85;
+    if(!rewritePreservingTime(occupied,QByteArray(blockedBytes.size(),'z')) || !restore() || !verifyOutcome(false) ||
+       readExternal(occupied)!=QByteArray(blockedBytes.size(),'z') || backups().size()!=1 ||
+       !rewritePreservingTime(occupied,blockedBytes)) return 86;
+    if(!restore() || !verifyOutcome(true) || readExternal(occupied)!=rescueBytes ||
+       readExternal(rescueFile)!=rescueBytes || backups().size()!=2 ||
+       lib.previewPack(batchId).value("pendingFiles").toInt()!=1) return 87;
+    const auto savedCurrent=backups()[0]==point?backups()[1]:backups()[0];
+    Library afterRollback;
+    if(readExternal(QDir(batchRoot).filePath(savedCurrent+"/original.bak"))!=blockedBytes ||
+       !afterRollback.setOwnedPath(tmp.filePath("catalog.json")) ||
+       afterRollback.pendingPackFiles(batchId).value("rows").toList().size()!=1 ||
+       afterRollback.pendingRepairPoints(batchId).size()!=1 || !restore() || !verifyOutcome(false) ||
+       backups().size()!=2 || readExternal(occupied)!=rescueBytes) return 88;
+    std::fprintf(stderr,"Modrinth rollback: confirmation, corrupt backup, changed current file, safe rollback, restart, and repeat refusal.\n");
+    std::fprintf(stderr,"Modrinth local repair: confirmation, wrong file, cancellation, unchanged source, safeguarded prior bytes, restart, and five themes.\n");
+    std::fprintf(stderr,"Installed Modrinth verification: same-size same-timestamp changes, missing data, adopted local files, cancellation, recheck, and five themes.\n");
+    std::fprintf(stderr,"Batch Modrinth: renamed matches, conflicts left intact, same-size wrong bytes, no subfolder traversal, queued cancel, repeat and cleanup.\n");
+    call(actions,"close");
+    const auto curseData=lib.cursePackFiles(cfId);
+    const auto curseRows=curseData.value("rows").toList();
+    if(!curseData.value("available").toBool() || curseRows.size()!=2 ||
+       curseRows.first().toMap().value("project").toInt()!=15 ||
+       curseRows.first().toMap().value("file").toInt()!=25 ||
+       curseRows.last().toMap().value("project").toInt()!=1115 ||
+       curseRows.last().toMap().value("file").toInt()!=2125 ||
+       curseRows.first().toMap().value("url").toString()!="https://www.curseforge.com/projects/15" ||
+       lib.cursePackFiles(mrId).value("available").toBool()) return 51;
+    if(!QMetaObject::invokeMethod(window,"openPackAction",Q_ARG(QString,QStringLiteral("curseFiles")),Q_ARG(QString,cfId)) ||
+       !actions->property("visible").toBool()) return 52;
+    const auto shownCurse=[&]{ return actions->property("visibleCurseRows").value<QJSValue>().property("length").toInt(); };
+    if(shownCurse()!=2 || !actions->setProperty("curseQuery",QStringLiteral("2125")) ||
+       shownCurse()!=1 || !actions->setProperty("curseQuery",QStringLiteral("no match")) ||
+       shownCurse()!=0 || !actions->setProperty("curseQuery",QString{}) || shownCurse()!=2) return 53;
+    if(lib.openCurseProject(cfId,15,2125) || lib.openCurseProject(cfId,-1,25)) return 54;
+    if(QGuiApplication::platformName()=="offscreen") {
+        auto *copyAll=actions->findChild<QObject *>("curseCopyAll");
+        if(!call(copyAll,"clicked")) return 55;
+        const auto text=QGuiApplication::clipboard()->text();
+        if(!text.contains("Project ID: 15") || !text.contains("File ID: 25") || !text.contains("File ID: 2125") ||
+           text.contains("File ID: 26") || text.contains("example.invalid") ||
+           !lib.copyCursePackFiles(cfId,15,25) || !QGuiApplication::clipboard()->text().contains("File ID: 25") ||
+           QGuiApplication::clipboard()->text().contains("2125") || lib.copyCursePackFiles(cfId,15,2125)) return 55;
+        actions->setProperty("status",QString{});
+    }
+    for(int theme=0;theme<5;++theme) {
+        window->setProperty("currentTheme",theme); wait(70);
+        if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-curse-list-theme-"+QString::number(theme)+".png"))) return 56;
+    }
+    if(!call(actions,"close")) return 57;
+    QFile badList(QDir(cfRoot).filePath("import-pending.json"));
+    const auto damaged=QByteArray(R"json({"Format":1,"Provider":"CurseForge","Required":[{"Project":15,"File":25},{"Project":15,"File":25}]})json");
+    if(!badList.open(QIODevice::WriteOnly|QIODevice::Truncate) || badList.write(damaged)!=damaged.size() || !badList.flush()) return 58;
+    badList.close();
+    if(lib.cursePackFiles(cfId).value("available").toBool() ||
+       lib.copyCursePackFiles(cfId,0,0) || readExternal(badList.fileName())!=damaged ||
+       lib.previewPack(cfId).value("pendingFiles").toInt()!=2) return 58;
+    std::fprintf(stderr,"CurseForge checklist: required IDs, safe project URL construction, filter, scope, corrupt data protection, native clipboard untouched.\n");
+    std::fprintf(stderr,"Archive preview: verified metadata before publication, read-only on cancel, changed same-length archive refused.\n");
+    std::fprintf(stderr,"External archives: Modrinth and CurseForge via UI, client overrides, safe local files, pending dependencies, reload, and ambiguous input rejected.\n");
+    std::fprintf(stderr,"Wither ZIP import: cancelled, duplicate, truncated, wrong SHA-256, round-trip, reopen and catalog conflict rollback; five themes; WPF cross-import %s.\n",
+                 wpf.isEmpty()?"not requested":"passed");
+    std::fprintf(stderr,"Create, local/CurseForge import, Modrinth link/catalogue; FIFO, cancellation and cleanup; production manifest confirmation and cancellation, all themes.\n");
+    return 0;
+}

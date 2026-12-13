@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>@TITLE@ · Wither</title>
+  <style>
+    *{box-sizing:border-box}
+    html{min-height:100%;background:#100a1c;color:#f9f4ff;color-scheme:dark;font:16px/1.6 system-ui,"Segoe UI",sans-serif}
+    body{position:relative;isolation:isolate;display:grid;align-items:center;min-height:100vh;min-height:100svh;margin:0;
+      padding:clamp(20px,7vw,140px);background:#130b21;overflow-x:hidden}
+    .scene,.shade{position:absolute;inset:0;width:100%;height:100%;z-index:-2}
+    .scene{object-fit:cover;object-position:72% center}
+    .shade{z-index:-1;background:linear-gradient(90deg,#0d091bef 0%,#110b22d9 24%,#140c2b64 52%,transparent 77%),
+      linear-gradient(0deg,#0b0716af,transparent 58%)}
+    main{position:relative;width:min(100%,36rem);padding:clamp(25px,4vw,47px);border:1px solid #d5b8ff33;border-radius:26px;
+      background:linear-gradient(145deg,#2c1b42cc 0%,#130e24ee 78%);box-shadow:0 28px 90px #07041296,inset 0 1px #e2cbff1c;
+      animation:arrive .65s cubic-bezier(.15,.83,.3,1) both}
+    main::before{content:"";position:absolute;top:-1px;left:34px;width:min(58%,260px);height:1px;
+      background:linear-gradient(90deg,transparent,#dfb3ff,transparent)}
+    .brand{display:flex;align-items:center;gap:12px;color:#e8d9f9;font-size:.75rem;font-weight:800;letter-spacing:.18em}
+    .brand small{display:block;color:#b29cce;font-size:.56rem;letter-spacing:.2em}
+    .mark{display:grid;width:40px;height:40px;place-items:center;border:1px solid #be92f8;border-radius:12px;
+      background:linear-gradient(145deg,#9463d6,#442474);box-shadow:0 5px 22px #9f54fa38;color:#fff;font-size:1.04rem;letter-spacing:0}
+    .content{margin-top:clamp(22px,6vh,45px)}
+    .status{display:inline-flex;align-items:center;gap:8px;min-height:29px;padding:4px 11px;border:1px solid #b69bdf4d;
+      border-radius:999px;background:#d3afff14;color:#e4cafc;font-size:.63rem;font-weight:800;letter-spacing:.09em}
+    .ready .status{color:#c3ffe6;border-color:#76dfb548;background:#61deac14}
+    svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+    .trace{stroke-dasharray:100;animation:draw .62s .22s ease-out both}
+    h1{max-width:12em;font-size:clamp(2rem,4.7vw,3.8rem);line-height:1.04;font-weight:780;letter-spacing:-.063em;margin:19px 0 0;text-wrap:balance}
+    h1 span{display:block;color:#e1abff;text-shadow:0 0 26px #a445f466}
+    p{color:#e5d7f0;margin:20px 0 0;max-width:29rem}
+    footer{margin-top:29px;padding-top:15px;border-top:1px solid #dfbfff31;color:#c7b5d8;font-size:.82rem}
+    @keyframes arrive{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes draw{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+    @media(prefers-reduced-motion:reduce){main,.trace{animation:none}}
+    @media(max-width:680px){
+      body{justify-items:center;align-items:end;padding:clamp(114px,31vh,250px) 18px 26px}
+      main{padding:25px 22px;background:linear-gradient(145deg,#261939eb,#110c1eea)}
+      .scene{object-position:75% 30%}
+      .shade{background:linear-gradient(0deg,#0d091bea,transparent 79%)}
+      .content{margin-top:23px}
+      h1{font-size:clamp(2rem,8vw,3rem)}
+      p{font-size:.92rem;margin-top:15px}
+      footer{margin-top:21px}
+    }
+  </style>
+</head>
+<body>
+  @SCENE@
+  <div class="shade" aria-hidden="true"></div>
+  <main class="@TONE@" aria-labelledby="heading">
+    <header class="brand"><span class="mark" aria-hidden="true">W</span><span>WITHER<small>LAUNCHER</small></span></header>
+    <div class="content">
+      <div class="status"><svg viewBox="0 0 24 24" aria-hidden="true">@ICON@</svg>@STATUS@</div>
+      <h1 id="heading">@HEADING@</h1>
+      <p>@COPY@</p>
+    </div>
+    <footer>@FOOTER@</footer>
+  </main>
+</body>
+</html>

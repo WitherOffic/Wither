@@ -1,0 +1,2 @@
+#pragma once
+#define WITHER_PREVIEW_NUMBER "@WITHER_PREVIEW_NUMBER@"

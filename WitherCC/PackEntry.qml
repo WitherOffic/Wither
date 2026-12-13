@@ -1,0 +1,785 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import QtQuick.Dialogs
+
+Dialog {
+    id: view
+    required property var theme
+    required property var libraryModel
+    property var versionCatalog: null
+    property int safeRamLimit: 32768
+    property int preferredRam: 0
+    property bool english: false
+    readonly property int ramLimit: Math.max(512,Math.min(32768,safeRamLimit))
+    readonly property var ramPresets: [512,2048,4096,8192,16384,32768]
+    property int userRamMiB: 0
+    readonly property int selectedRamMiB: Math.max(512,Math.min(ramLimit,
+        userRamMiB || preferredRam || (selectedLoader === "Vanilla" ? 2048 : 4096)))
+    function memoryLabel(value: int): string { return value % 1024 === 0 ? value/1024 + " GB" : value + " MB" }
+    function ramPosition(mib: int): real {
+        for(let i=1;i<ramPresets.length;++i)
+            if(mib<=ramPresets[i]) return (i-1)*100+100*(mib-ramPresets[i-1])/(ramPresets[i]-ramPresets[i-1])
+        return 500
+    }
+    function selectRam(mib: int) { userRamMiB=Math.max(512,Math.min(ramLimit,mib)) }
+    function selectRamPosition(position: real) {
+        const i=Math.max(0,Math.min(4,Math.floor(position/100)))
+        const amount=ramPresets[i]+(position/100-i)*(ramPresets[i+1]-ramPresets[i])
+        selectRam(Math.round(amount/128)*128)
+    }
+    objectName: "packEntry"
+    property string stage: "source"
+    property string notice: ""
+    property var inspectedManifest: ({})
+    property url manifestFile: ""
+    property bool sharedZip: false
+    property var archivePreview: ({})
+    property bool mrpackDownloadAvailable: false
+    property bool friendZipOnly: false
+    function openFriendZip() {
+        if (libraryModel.readOnly || zipImporting || inspectingArchive) return
+        showEntry()
+        showArchive(false)
+        friendZipOnly = true
+        picker.open()
+    }
+    readonly property bool downloadsMrpack: mrpackDownloadAvailable && !libraryModel.fixtureMode && sharedZip && archivePreview.format === "Modrinth" && archivePreview.pending > 0
+    readonly property bool inspectingArchive: libraryModel.archiveInspectBusy
+    onClosed: {
+        if(inspectingArchive) libraryModel.cancelArchiveInspection()
+        searchDelay.stop(); libraryModel.clearLiveModpack(); catalogBusy=false
+        if (!libraryModel.fixtureMode && versionCatalog) versionCatalog.cancel()
+    }
+    property var zipProgress: ({})
+    readonly property bool zipImporting: libraryModel.sharedImportBusy
+    function syncZip() { zipProgress = libraryModel.sharedImportStatus() }
+    Timer { interval: 180; repeat: true; running: view.visible && view.zipImporting; onTriggered: view.syncZip() }
+    Connections {
+        target: view.libraryModel
+        function onArchiveInspected(file,data,error) {
+            if (view.stage !== "file" || !view.sharedZip || !view.visible) return
+            view.archivePreview = data
+            view.notice = error
+            if (data.name) view.packName = data.name
+        }
+        function onSharedImportChanged() { view.syncZip() }
+        function onLiveModpacksFinished(result) {
+            if(!view.visible || view.stage!=="catalogue" || !view.catalogBusy) return
+            view.catalogBusy=false; view.notice=result.error || ""
+            if(view.notice) return
+            view.catalogPage=result.page || 0; view.catalogNext=!!result.hasNext
+            const previous=view.catalogPage>0?view.catalogRows:[]
+            const known=new Set(previous.map(p=>p.slug))
+            view.catalogRows=previous.concat(Array.from(result.rows || []).filter(p=>!known.has(p.slug)))
+            const preferred=view.filtered.find(row=>row.slug===view.chosenSlug)
+            if (preferred || view.filtered.length) view.selectProject((preferred || view.filtered[0]).slug)
+        }
+        function onLiveModpackInspected(result) {
+            if(!view.visible || !view.catalogBusy || !["source","catalogue"].includes(view.stage)) return
+            view.catalogBusy=false; view.notice=result.error || ""
+            if(view.notice) return
+            if(!result.name || !result.versions || !result.versions.length) { view.notice="Нет проверяемых выпусков."; return }
+            view.liveProject=result; view.releaseBack=view.stage; view.releaseIndex=0
+            view.confirmed=false; view.packName=result.name
+            if (view.stage === "source") view.stage="release"
+        }
+        function onSharedImportFinished(id,message) {
+            if (!view.visible || (!view.catalogImport && (view.stage !== "file" || !view.sharedZip))) return
+            view.catalogImport=false
+            view.notice = message
+            if (id) { view.close(); view.added(id) }
+        }
+    }
+    property string packName: ""
+    property string linkText: ""
+    property string searchText: ""
+    property string archiveTitle: ""
+    property string chosenSlug: ""
+    property string releaseBack: "source"
+    property int gameIndex: 0
+    property int loaderIndex: 0
+    property int buildIndex: 0
+    property int releaseIndex: 0
+    property bool curseOnly: false
+    property bool modrinthFileOnly: false
+    property bool confirmed: false
+    property bool autoPrepare: true
+    property string gameFilter: ""
+    property string requestedGame: ""
+    readonly property bool testVersions: libraryModel.fixtureMode && !versionCatalog
+    readonly property var loaders: !testVersions ? ["Vanilla","Fabric","Forge","NeoForge","Quilt"] :
+        gameIndex === 2 ? ["Vanilla","Forge"] :
+        gameIndex === 1 ? ["Vanilla","Fabric","Forge","Quilt"] : ["Vanilla","Fabric","NeoForge","Quilt"]
+    readonly property string selectedLoader: loaders[loaderIndex] || ""
+    readonly property bool currentCatalogue: !!versionCatalog && versionCatalog.loader === selectedLoader
+    readonly property bool versionsBusy: !testVersions && !!versionCatalog?.busy
+    readonly property var fixtureGames: ["1.21.1","1.20.1","1.12.2"]
+    readonly property var games: {
+        const rows = testVersions ? fixtureGames : currentCatalogue ? Array.from(versionCatalog.games || []) : []
+        const query = gameFilter.trim().toLowerCase()
+        return query ? rows.filter(game => game.toLowerCase().includes(query)) : rows
+    }
+    readonly property string selectedGame: testVersions ? (games.includes(fixtureGames[gameIndex]) ? fixtureGames[gameIndex] : "") :
+        currentCatalogue && requestedGame && versionCatalog.game === requestedGame && games.includes(requestedGame) ? requestedGame : ""
+    readonly property var builds: !testVersions ? (selectedGame && !versionsBusy ? Array.from(versionCatalog.builds || []) : []) : (({
+        Vanilla:[], Fabric:["0.16.14","0.16.10"], Forge:gameIndex===2?["14.23.5.2860","14.23.5.2859"]:["47.4.0","47.3.0"],
+        NeoForge:["21.1.168","21.1.133"], Quilt:["0.28.1","0.27.1"]
+    })[selectedLoader] || [])
+    readonly property int recommendedBuildIndex: builds.length && /^[0-9]+(?:\.[0-9]+)*$/.test(builds[0]) ? 0 : -1
+    readonly property int effectiveBuildIndex: buildIndex >= 0 ? buildIndex : recommendedBuildIndex
+    readonly property string selectedBuild: builds[effectiveBuildIndex] || ""
+    readonly property var labelledBuilds: builds.map((name,index) => index===recommendedBuildIndex ?
+        name+" · "+(english ? "Recommended" : "Рекомендуемая") : name)
+    Timer {
+        id: exactVersionDelay; interval: 180
+        onTriggered: view.selectExactVersion()
+    }
+    onGameFilterChanged: exactVersionDelay.restart()
+    onGamesChanged: if (visible && stage === "create" && gameFilter.trim()) exactVersionDelay.restart()
+    function selectExactVersion() {
+        if (!visible || stage !== "create") return
+        const index=games.indexOf(gameFilter.trim())
+        if (index >= 0 && selectedGame !== games[index]) chooseGame(index)
+    }
+    readonly property bool createAvailable: !!packName.trim() && !!selectedGame && !!selectedLoader &&
+        (testVersions || (currentCatalogue && !versionsBusy)) && (selectedLoader === "Vanilla" || !!selectedBuild)
+    readonly property string versionsHint: {
+        if (testVersions) return "Версии приведены для предпросмотра, без запроса к Mojang."
+        if (!versionCatalog) return "Каталог версий недоступен."
+        if (versionsBusy) return "Проверяем доступные версии…"
+        if (versionCatalog.notice) return versionCatalog.notice
+        if (!games.length) return gameFilter.trim() ? "Нет совпадений по версии Minecraft." : "Для этого загрузчика нет доступных версий Minecraft."
+        if (!selectedGame) return "Выберите версию Minecraft."
+        if (selectedLoader !== "Vanilla" && !builds.length) return "Для выбранной версии Minecraft нет совместимых сборок загрузчика."
+        return selectedLoader === "Vanilla" ? "Версии Minecraft из каталога Mojang." : "Доступно совместимых версий загрузчика: " + builds.length
+    }
+    function chooseGame(index: int) {
+        if (index < 0 || index >= games.length) return
+        if (testVersions) { gameIndex=fixtureGames.indexOf(games[index]); loaderIndex=0; buildIndex=0; return }
+        if (!currentCatalogue) return
+        requestedGame=games[index]
+        buildIndex=-1
+        versionCatalog.selectGame(requestedGame)
+    }
+    function chooseLoader(index: int) {
+        if (index < 0 || index >= loaders.length) return
+        loaderIndex=index
+        buildIndex=testVersions ? 0 : -1
+        if (!testVersions && versionCatalog) versionCatalog.load(selectedLoader,requestedGame)
+    }
+    function retryVersions() {
+        buildIndex=-1
+        if (currentCatalogue) versionCatalog.retry()
+        else if (versionCatalog) versionCatalog.load(selectedLoader,requestedGame)
+    }
+    readonly property var projects: [
+        {slug:"fabulously-optimized",name:"Fabulously Optimized",summary:"Тестовый пример оптимизированной сборки.",cover:"snow", versions:[
+            {name:"6.4.0",game:"1.21.1",loader:"Fabric",build:"0.16.14"}, {name:"5.15.0",game:"1.20.1",loader:"Fabric",build:"0.16.10"}]},
+        {slug:"simply-optimized",name:"Simply Optimized",summary:"Тестовый пример лёгкой сборки.",cover:"pines",versions:[
+            {name:"1.21.1-1",game:"1.21.1",loader:"Fabric",build:"0.16.14"}, {name:"1.20.1-1",game:"1.20.1",loader:"Fabric",build:"0.16.10"}]},
+        {slug:"adrenaline",name:"Adrenaline",summary:"Тестовый пример сборки для производительности.",cover:"ruins",versions:[
+            {name:"1.21.1-2",game:"1.21.1",loader:"Fabric",build:"0.16.14"}]}
+    ]
+    readonly property bool liveCatalog: !libraryModel.fixtureMode && mrpackDownloadAvailable
+    property bool catalogBusy: false
+    property bool catalogImport: false
+    property var catalogRows: []
+    property var liveProject: null
+    property bool catalogNext: false
+    property int catalogPage: 0
+    readonly property var filtered: liveCatalog ? catalogRows : projects.filter(p => p.name.toLowerCase().includes(searchText.trim().toLowerCase()) ||
+                                                           p.slug.includes(searchText.trim().toLowerCase()))
+    readonly property var chosen: liveCatalog ? liveProject : projects.find(p=>p.slug===chosenSlug)
+    Timer { id: searchDelay; interval: 400; onTriggered: view.loadCatalog(0) }
+    readonly property string titleLabel: ({
+        source:"Добавить сборку", create:"Создать сборку", file:friendZipOnly?"Импорт сборки друга":curseOnly?"Импорт CurseForge":"Импорт сборки",
+        catalogue:"Каталог Modrinth", release:"Выбрать версию Modrinth"
+    })[stage] || "Добавить сборку"
+    signal added(string id)
+    function showEntry() {
+        if (zipImporting || inspectingArchive) return
+        friendZipOnly = false; sharedZip = false; archivePreview = ({})
+        searchDelay.stop(); libraryModel.clearLiveModpack(); catalogRows=[]; liveProject=null
+        catalogBusy=false; catalogImport=false; catalogNext=false; catalogPage=0
+        stage = "source"; notice = ""; packName = ""; linkText = ""; archiveTitle = ""
+        searchText = ""; chosenSlug = ""; gameIndex = 0; loaderIndex = 0; buildIndex = testVersions ? 0 : -1
+        requestedGame = ""; gameFilter = ""; userRamMiB=0
+        curseOnly = false; modrinthFileOnly = false; confirmed = false; autoPrepare = libraryModel.fixtureMode
+        open()
+    }
+    function openDiscordRelease(project: string, version: string, digest: string) {
+        if (view.visible || libraryModel.readOnly || !view.liveCatalog || view.zipImporting || view.inspectingArchive) return false
+        showEntry()
+        notice="Проверяем точный выпуск из Discord…"
+        catalogBusy=libraryModel.inspectDiscordPack(project,version,digest)
+        if (!catalogBusy) notice=libraryModel.jobNotice || "Не удалось открыть этот выпуск."
+        return true
+    }
+    function chooseCreate() {
+        notice = ""; stage = "create"
+        if (!testVersions && versionCatalog) { buildIndex=-1; versionCatalog.load(selectedLoader,requestedGame) }
+        if (nameField.visible) nameField.forceActiveFocus()
+    }
+    function showArchive(curse: bool) { if (zipImporting || inspectingArchive) return; sharedZip = false; archivePreview = ({}); curseOnly = curse; modrinthFileOnly = false; archiveTitle = ""; inspectedManifest = ({}); manifestFile = ""; confirmed = false; notice = ""; stage = "file" }
+    function pickArchive(file: url): bool {
+        if (zipImporting || inspectingArchive) return false
+        archivePreview = ({})
+        confirmed = false
+        if (friendZipOnly && !libraryModel.isSharedZip(file)) {
+            sharedZip = false; archiveTitle = ""; manifestFile = ""; inspectedManifest = ({})
+            notice = "Выбери ZIP-архив сборки."
+            return false
+        }
+        if (!libraryModel.fixtureMode) {
+            sharedZip = libraryModel.isLocalPackArchive(file) && (!curseOnly || libraryModel.isSharedZip(file)) &&
+                        (!modrinthFileOnly || file.toString().toLowerCase().endsWith(".mrpack"))
+            if (sharedZip) {
+                manifestFile = file; inspectedManifest = ({}); archiveTitle = file.toString().split("/").pop()
+                try { archiveTitle = decodeURIComponent(archiveTitle) } catch (_) {}
+                packName = ""; notice = ""
+                const accepted = libraryModel.inspectLocalArchive(file,curseOnly)
+                if (!accepted) notice = "Не удалось начать проверку архива."
+                return accepted
+            }
+            if (curseOnly || modrinthFileOnly) {
+                inspectedManifest = ({}); archiveTitle = ""; notice = curseOnly ? "Выбери ZIP CurseForge." : "Выбери .mrpack Modrinth."
+                return false
+            }
+            inspectedManifest = libraryModel.inspectManifest(file)
+            manifestFile = file
+            archiveTitle = inspectedManifest.name || ""
+            packName = archiveTitle
+            notice = archiveTitle ? "" : libraryModel.jobNotice
+            return !!archiveTitle
+        }
+        const name = libraryModel.previewArchiveName(file,curseOnly)
+        archiveTitle = name; confirmed = false
+        notice = name ? "" : (curseOnly ? "Выберите локальный ZIP-архив CurseForge." : "Поддерживаются локальные ZIP, MRPACK и манифесты Wither.")
+        return !!name
+    }
+    function showCatalogue() {
+        searchText=""; notice=""; chosenSlug=""; liveProject=null; stage="catalogue"
+        if(liveCatalog) loadCatalog(0)
+        else if(filtered.length) selectProject(filtered[0].slug)
+    }
+    function editCatalogueQuery(value: string) {
+        searchText=value
+        if(liveCatalog) {
+            libraryModel.clearLiveModpack(); liveProject=null; catalogBusy=true
+            searchDelay.restart()
+        } else if (!filtered.length) {
+            chosenSlug=""; releaseIndex=-1
+        } else if (!filtered.some(row=>row.slug===chosenSlug)) {
+            selectProject(filtered[0].slug)
+        }
+    }
+    function reviewCatalogueRelease() {
+        if (stage!=="catalogue" || catalogBusy || !chosen?.versions?.[releaseIndex]) return
+        releaseBack="catalogue"; confirmed=false; packName=chosen.name; stage="release"
+    }
+    function loadCatalog(page: int) {
+        if(!liveCatalog || stage!=="catalogue" || zipImporting) return
+        searchDelay.stop(); notice=""; liveProject=null
+        if(!page) { catalogRows=[]; catalogPage=0; catalogNext=false }
+        catalogBusy=libraryModel.searchLiveModpacks(searchText,page)
+        if(!catalogBusy) notice="Не удалось начать поиск сборок."
+    }
+    function selectProject(slug: string): bool {
+        if(liveCatalog) {
+            if(catalogBusy || stage!=="catalogue" || !catalogRows.some(row=>row.slug===slug)) return false
+            searchDelay.stop(); notice=""; chosenSlug=slug; liveProject=null
+            catalogBusy=libraryModel.inspectLiveModpack(slug,false)
+            if(!catalogBusy) notice=libraryModel.jobNotice || "Не удалось проверить выпуски."
+            return catalogBusy
+        }
+        if (!projects.find(p=>p.slug===slug)) { notice = "Проект отсутствует в тестовом каталоге."; return false }
+        releaseBack = stage; chosenSlug = slug; releaseIndex = 0; confirmed = false; notice = ""
+        if (stage !== "catalogue") stage="release"
+        return true
+    }
+    function findLink() {
+        if(liveCatalog) {
+            if(catalogBusy) return
+            notice=""; catalogBusy=libraryModel.inspectLiveModpack(linkText,true)
+            if(!catalogBusy) notice=libraryModel.jobNotice || "Проверь ссылку Modrinth."
+            return
+        }
+        const slug = libraryModel.previewModrinthProject(linkText)
+        if (!slug) { notice = "Введите ссылку HTTPS на сборку: modrinth.com/modpack/…"; return }
+        selectProject(slug)
+    }
+    function submit() {
+        if(zipImporting || inspectingArchive || catalogBusy) return
+        if(libraryModel.readOnly || (!libraryModel.fixtureMode && !["create","file","release"].includes(stage))) return
+        let id = ""
+        if (stage === "create" && createAvailable) {
+            id = libraryModel.createPackWithMemory(packName,selectedGame,selectedLoader,selectedBuild,selectedRamMiB,autoPrepare)
+        } else if (stage === "file" && !libraryModel.fixtureMode && sharedZip && archivePreview.fingerprint) {
+            if ((downloadsMrpack || friendZipOnly) && !confirmed) return
+            notice = libraryModel.importInspectedArchive(manifestFile,packName,curseOnly,archivePreview.fingerprint) ? "" : libraryModel.jobNotice
+            syncZip()
+            return
+        } else if (stage === "file" && !libraryModel.fixtureMode && inspectedManifest.fingerprint) {
+            id = libraryModel.importManifest(manifestFile,inspectedManifest.fingerprint,packName)
+        } else if (stage === "file" && archiveTitle && confirmed) {
+            // Fixed preview environment; no archive metadata is read here.
+            id = libraryModel.addPreviewPack(archiveTitle,"1.21.1",curseOnly?"NeoForge":"Fabric","",
+                                             curseOnly?"CurseForge":"",true)
+        } else if (stage === "release" && chosen && confirmed) {
+            const release = chosen.versions[releaseIndex]
+            if(!release) return
+            if(liveCatalog) {
+                catalogImport=libraryModel.installLiveModpack(release.id,packName)
+                notice=catalogImport ? "" : libraryModel.jobNotice
+                syncZip(); return
+            }
+            if(!libraryModel.fixtureMode) return
+            id = libraryModel.addPreviewPack(chosen.name,release.game,release.loader,release.build,"Modrinth",true)
+        } else return
+        if (!id) { notice = libraryModel.jobNotice || "Не удалось добавить сборку. Проверьте название и очередь."; return }
+        close()
+        added(id)
+    }
+    function goBack() {
+        notice = ""; confirmed = false
+        if (stage === "release") { stage = releaseBack; return }
+        if(liveCatalog) { searchDelay.stop(); libraryModel.clearLiveModpack(); catalogBusy=false; liveProject=null }
+        if (stage === "create" && !testVersions && versionCatalog) versionCatalog.cancel()
+        stage = "source"
+    }
+    parent: Overlay.overlay
+    modal: true
+    focus: true
+    closePolicy: zipImporting ? Popup.NoAutoClose : Popup.CloseOnEscape
+    width: Math.min(stage === "catalogue" ? 1160 : stage === "source" ? 520 : 590, parent ? parent.width-28 : 520)
+    height: Math.min(stage === "source" ? (linkPanel.visible ? 568 : 435) : stage === "catalogue" ? 922 : stage === "create" ? createForm.implicitHeight+179 : 465, parent ? parent.height-(stage==="create"?0:24) : 787)
+    x: parent ? Math.round((parent.width - width)/2) : 0
+    y: parent ? Math.round((parent.height - height)/2) : 0
+    leftPadding: 18; rightPadding: 18; topPadding: 9; bottomPadding: 13
+    background: Rectangle { radius: 15; color: view.theme[10]; border.color: view.theme[6] }
+    header: Item {
+        implicitHeight: 102
+        Rectangle {
+            x: 18; y: 16; width: 40; height: 40
+            radius: 10; color: view.theme[12]; border.color: view.theme[5]
+            LibraryGlyph { anchors.centerIn: parent; name: view.stage === "catalogue" ? "Layers" : view.stage === "source" || view.stage === "create" ? "Add" : "TrayDownload"; ink: view.theme[16]; width: 19; height: 19 }
+        }
+        WitherDisplayTitle {
+            color: view.theme[14]
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.leftMargin: 18; anchors.rightMargin: 18; anchors.topMargin: 70
+            text: view.titleLabel; font.pixelSize: 21; maximumLineCount: 2; elide: Text.ElideRight
+        }
+        Action { anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 12; text: "×"; Accessible.name: "Закрыть"; flatRail: true; enabled: !view.zipImporting; onClicked: view.close() }
+    }
+    footer: Item {
+        implicitHeight: 55
+        RowLayout {
+        anchors.right: parent.right; anchors.left: parent.left; anchors.bottom: parent.bottom
+        anchors.rightMargin: 7; anchors.leftMargin: 18; anchors.bottomMargin: 14
+        spacing: 6
+        Item { Layout.fillWidth: true }
+        Action { visible: !["source","create","catalogue"].includes(view.stage); enabled: !view.zipImporting && !view.inspectingArchive; text: "Назад"; onClicked: view.goBack() }
+        Action {
+            objectName: "packEntryCancel"
+            text: view.zipImporting ? "Отменить импорт" : view.stage === "catalogue" ? "Закрыть" : "Отмена"
+            enabled: !view.zipImporting || (!view.zipProgress.cancelling && !view.zipProgress.finishing)
+            onClicked: view.zipImporting ? view.libraryModel.cancelSharedImport() : view.close()
+        }
+        Action {
+            objectName: "packEntrySubmit"
+            Layout.rightMargin: 12
+            visible: (view.stage === "source" && linkPanel.visible) || ["create","file","release","catalogue"].includes(view.stage)
+            text: view.stage === "source" ? "Найти сборку" : view.stage === "create" ? "Создать" :
+                view.stage === "catalogue" ? "Установить версию" : view.stage === "release" ? "Установить" : view.curseOnly && libraryModel.fixtureMode ? "Продолжить" : "Импортировать"
+            enabled: !view.zipImporting && !view.inspectingArchive && !view.catalogBusy && (view.stage === "source" ? !!view.linkText.trim() : view.stage === "create" ? view.createAvailable :
+                view.stage === "catalogue" ? !!view.chosen?.versions?.[view.releaseIndex] :
+                view.stage === "file" && !libraryModel.fixtureMode ? (view.sharedZip ? !!view.archivePreview.fingerprint && (!(view.downloadsMrpack || view.friendZipOnly) || view.confirmed) : !!view.inspectedManifest.fingerprint && !!view.packName.trim()) :
+                view.confirmed && (view.stage === "file" ? !!view.archiveTitle : !!view.chosen))
+            highlightedAction: true
+            onClicked: view.stage === "source" ? view.findLink() : view.stage === "catalogue" ? view.reviewCatalogueRelease() : view.submit()
+        }
+        }
+    }
+    FileDialog {
+        id: picker
+        objectName: "packEntryArchivePicker"
+        title: view.friendZipOnly ? "Открыть ZIP сборки друга" : view.curseOnly ? "Открыть ZIP CurseForge" : view.modrinthFileOnly ? "Открыть .mrpack Modrinth" : "Открыть сборку"
+        nameFilters: view.friendZipOnly ? ["ZIP (*.zip)"] : view.curseOnly ? ["Архив CurseForge (*.zip)"] : view.modrinthFileOnly ? ["Пакет Modrinth (*.mrpack)"] : ["Сборки (*.zip *.mrpack *.with *.withmine.json)"]
+        onAccepted: view.pickArchive(selectedFile)
+        onRejected: if (view.friendZipOnly && !view.archiveTitle) view.close()
+    }
+    component Heading: Label { color: view.theme[14]; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
+    component Note: Label { color: view.theme[15]; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12 }
+    component Action: WButton { theme: view.theme; font.pixelSize: 12 }
+    component Field: TextField {
+        Layout.fillWidth: true; color: view.theme[14]; placeholderTextColor: view.theme[15]
+        background: Rectangle { radius: 8; color: view.theme[11]; border.color: parent.activeFocus ? view.theme[16] : view.theme[5] }
+    }
+    component Select: ComboBox {
+        Layout.fillWidth: true; palette.buttonText: view.theme[14]; palette.text: view.theme[14]; palette.window: view.theme[3]; palette.base: view.theme[3]
+        background: Rectangle { radius: 8; color: view.theme[11]; border.color: view.theme[5] }
+    }
+    component Tile: Action {
+        id: tile
+        property string glyph
+        property string detail
+        property string badge
+        implicitHeight: Math.max(61, contentItem.implicitHeight+18)
+        Layout.fillWidth: true
+        Accessible.name: text
+        contentItem: RowLayout {
+            spacing: 10
+            Rectangle {
+                Layout.preferredWidth: 27; Layout.preferredHeight: 27
+                radius: 7; color: view.theme[11]
+                LibraryGlyph { anchors.centerIn: parent; name: tile.glyph; ink: view.theme[16] }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Heading { text: tile.text; Layout.fillWidth: true; font.pixelSize: 14 }
+                    Label { visible: !!tile.badge; text: tile.badge; color: view.theme[16]; font.pixelSize: 10 }
+                }
+                Note { text: tile.detail }
+            }
+        }
+    }
+    contentItem: ScrollView {
+        id: scroll
+        contentWidth: availableWidth
+        clip: true
+        ColumnLayout {
+            width: Math.max(0,scroll.availableWidth)
+            spacing: 9
+            ColumnLayout {
+                id: sources
+                property bool modrinth: false
+                visible: view.stage === "source"
+                Layout.fillWidth: true; spacing: 7
+                Connections { target: view; function onOpened() { sources.modrinth = false } }
+                Note { text: "Выбери, откуда взять сборку Minecraft Java." }
+                Tile {
+                    objectName: "packEntryCreate"; text: "Создать с нуля"; glyph: "Add"
+                    detail: "Выбери версию Minecraft и загрузчик модов."; onClicked: view.chooseCreate()
+                }
+                Tile {
+                    objectName: "packEntryLocal"; text: "Открыть файл"; glyph: "Folder"
+                    detail: libraryModel.fixtureMode ? "Импортируй ZIP, MRPACK или манифест Wither с компьютера." : "ZIP Wither или CurseForge, .mrpack Modrinth, манифест .with."; onClicked: view.showArchive(false)
+                }
+                GridLayout {
+                    Layout.fillWidth: true; columns: scroll.availableWidth < 380 ? 1 : 2
+                    columnSpacing: 7; rowSpacing: 7
+                    Tile {
+                        objectName: "packEntryModrinth"; text: "Modrinth"; glyph: "ModrinthMark"
+                        enabled: !libraryModel.readOnly; detail: (libraryModel.fixtureMode || view.liveCatalog) ? "Каталог или ссылка на проект." : "Импорт локального файла .mrpack."; selected: sources.modrinth
+                        onClicked: { if (libraryModel.fixtureMode || view.liveCatalog) { sources.modrinth = true; linkField.forceActiveFocus() }
+                                     else { view.showArchive(false); view.modrinthFileOnly = true } }
+                    }
+                    Tile {
+                        objectName: "packEntryCurse"; text: "CurseForge"; glyph: "CurseForgeMark"; badge: "ZIP"
+                        enabled: !libraryModel.readOnly; detail: "Импорт скачанной ZIP-сборки."; onClicked: view.showArchive(true)
+                    }
+                }
+                ColumnLayout {
+                    id: linkPanel
+                    visible: sources.visible && sources.modrinth
+                    Layout.fillWidth: true; spacing: 6
+                    Action { objectName: "packEntryCatalogue"; text: "Открыть каталог Modrinth"; onClicked: view.showCatalogue() }
+                    Note { text: "Ссылка Modrinth" }
+                    Field {
+                        id: linkField; objectName: "packEntryLink"
+                        placeholderText: "https://modrinth.com/modpack/…"; maximumLength: 300
+                        text: view.linkText; onTextEdited: view.linkText = text; onAccepted: view.findLink()
+                    }
+                }
+                Note { text: libraryModel.fixtureMode ? "Архив можно перетащить в библиотеку." : "Архив или манифест можно перетащить в библиотеку." }
+            }
+            ColumnLayout {
+                id: createForm
+                visible: view.stage === "create"
+                Layout.fillWidth: true; spacing: 9
+                Note { text: view.english ? "Choose a Minecraft version and mod loader. Choose Vanilla to play without mods." : "Выбери версию Minecraft и загрузчик модов. Без модов выбери Vanilla." }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    Note { text: view.english ? "Modpack name" : "Название сборки" }
+                    Field {
+                        id: nameField; objectName: "packEntryName"; implicitHeight: 34
+                        Accessible.name: view.english ? "Modpack name" : "Название сборки"
+                        maximumLength: 84; text: view.packName; onTextEdited: view.packName = text
+                        background: Rectangle { radius: 8; color: view.theme[4]; border.color: nameField.activeFocus ? view.theme[16] : view.theme[5] }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    Note { text: view.english ? "Search by version" : "Поиск по версиям" }
+                    Field {
+                        id: versionFilter; objectName: "packEntryVersionFilter"; implicitHeight: 34
+                        Accessible.name: view.english ? "Search by version" : "Поиск по версиям"
+                        maximumLength: 64; text: view.gameFilter; onTextEdited: view.gameFilter = text; onAccepted: view.selectExactVersion()
+                        background: Rectangle { radius: 8; color: view.theme[4]; border.color: versionFilter.activeFocus ? view.theme[16] : view.theme[5] }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; Layout.preferredHeight: 33; spacing: 6
+                    CheckBox {
+                        id: snapshots; enabled: false; objectName: "packEntrySnapshots"
+                        text: view.english ? "Show snapshots" : "Показывать снапшоты"
+                        Accessible.description: view.english ? "Snapshot installation is not supported." : "Установка снапшотов не поддерживается."
+                        leftPadding: 0; spacing: 9
+                        indicator: Rectangle { width: 22; height: 22; radius: 7; anchors.verticalCenter: parent.verticalCenter; color: view.theme[10]; border.color: view.theme[5] }
+                        contentItem: Label { text: snapshots.text; leftPadding: 31; font.pixelSize: 13; color: view.theme[15]; verticalAlignment: Text.AlignVCenter }
+                    }
+                    Label { text: view.english ? "Unavailable" : "Недоступно"; font.pixelSize: 11; color: view.theme[15] }
+                    Item { Layout.fillWidth: true }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; Layout.preferredHeight: 33; spacing: 6
+                    CheckBox {
+                        id: archived; enabled: false; objectName: "packEntryArchived"
+                        text: view.english ? "Show Alpha and Beta" : "Показывать Alpha и Beta"
+                        Accessible.description: view.english ? "Alpha and Beta installation is not supported." : "Установка Alpha и Beta не поддерживается."
+                        leftPadding: 0; spacing: 9
+                        indicator: Rectangle { width: 22; height: 22; radius: 7; anchors.verticalCenter: parent.verticalCenter; color: view.theme[10]; border.color: view.theme[5] }
+                        contentItem: Label { text: archived.text; leftPadding: 31; font.pixelSize: 13; color: view.theme[15]; verticalAlignment: Text.AlignVCenter }
+                    }
+                    Label { text: view.english ? "Unavailable" : "Недоступно"; font.pixelSize: 11; color: view.theme[15] }
+                    Item { Layout.fillWidth: true }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    Note { text: view.english ? "Minecraft version" : "Версия Minecraft" }
+                    WpfSettingsChoice {
+                        theme: view.theme; Layout.fillWidth: true; implicitHeight: 34
+                        objectName: "packEntryGame"; Accessible.name: view.english ? "Minecraft version" : "Версия Minecraft"
+                        model: view.games; enabled: count > 0
+                        currentIndex: view.games.indexOf(view.selectedGame)
+                        displayText: currentIndex < 0 ? (view.versionsBusy && !count ? (view.english ? "Loading…" : "Загрузка…") : "") : currentText
+                        onActivated: index => view.chooseGame(index)
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    Note { text: view.english ? "Loader" : "Загрузчик" }
+                    WpfSettingsChoice {
+                        theme: view.theme; Layout.fillWidth: true; implicitHeight: 34
+                        objectName: "packEntryLoader"; Accessible.name: view.english ? "Loader" : "Загрузчик"
+                        model: view.loaders
+                        currentIndex: view.testVersions || !!view.requestedGame ? view.loaderIndex : -1
+                        enabled: view.testVersions || (!!view.versionCatalog && !!view.requestedGame)
+                        onActivated: index => view.chooseLoader(index)
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    visible: view.selectedLoader !== "Vanilla"
+                    Note { text: view.english ? "Loader version" : "Версия загрузчика" }
+                    WpfSettingsChoice {
+                        theme: view.theme; Layout.fillWidth: true; implicitHeight: 34
+                        objectName: "packEntryBuild"; Accessible.name: view.english ? "Loader version" : "Версия загрузчика"
+                        enabled: count > 0; model: view.labelledBuilds; currentIndex: view.effectiveBuildIndex
+                        displayText: currentIndex < 0 ? (view.versionsBusy ? (view.english ? "Loading…" : "Загрузка…") : "") : currentText
+                        onActivated: index => view.buildIndex = index
+                    }
+                }
+                CheckBox { visible: libraryModel.fixtureMode; text: "Подготовить сборку сразу"; checked: view.autoPrepare; palette.windowText: view.theme[14]; onToggled: view.autoPrepare = checked }
+                Note {
+                    objectName: "packEntryVersionsHint"; text: view.versionsHint
+                    visible: view.versionsBusy || (!view.testVersions && (!view.versionCatalog || !!view.versionCatalog.notice || !view.games.length ||
+                        (!!view.requestedGame && !view.selectedGame) || view.selectedLoader !== "Vanilla"))
+                }
+                Action {
+                    objectName: "packEntryRetryVersions"; text: "Повторить"
+                    visible: !view.testVersions && !!view.versionCatalog && !view.versionsBusy && !!view.versionCatalog.notice
+                    onClicked: view.retryVersions()
+                }
+                Rectangle {
+                    objectName: "packEntryMemoryCard"
+                    Layout.fillWidth: true; Layout.topMargin: 27; Layout.bottomMargin: 10
+                    implicitHeight: ramCardBody.implicitHeight+26
+                    radius: 16; color: view.theme[3]; border.color: view.theme[5]
+                    ColumnLayout {
+                        id: ramCardBody
+                        anchors.fill: parent; anchors.margins: 13; spacing: 7
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Note { text: view.english ? "Memory for Minecraft" : "Память при запуске"; color: view.theme[14]; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Label {
+                                objectName: "packEntryMemoryValue"
+                                text: view.memoryLabel(view.selectedRamMiB)
+                                color: view.theme[16]; font.pixelSize: 17; font.bold: true
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 4
+                            Repeater {
+                                model: view.ramPresets
+                                delegate: Action {
+                                    id: preset
+                                    required property int index
+                                    required property int modelData
+                                    objectName: "packEntryRamPreset" + index
+                                    readonly property string caption: (view.english ?
+                                        ["Life support","Just enough","Office PC","Gaming\nlaptop","Gaming PC","Flagship"] :
+                                        ["На последнем\nболте","Дедов комп","Ноутбук","Рабочая\nлошадка","Обычный ПК","Супер-ПК"])[index]
+                                    text: view.memoryLabel(modelData)
+                                    selected: view.selectedRamMiB === modelData
+                                    enabled: modelData <= view.ramLimit
+                                    Accessible.name: text + " / " + caption.replace("\n"," ")
+                                    Layout.fillWidth: true; Layout.preferredWidth: 80; Layout.minimumWidth: 0
+                                    Layout.preferredHeight: 89; padding: 3
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: preset.selected ? view.theme[13] : preset.hovered && preset.enabled ? view.theme[12] : "transparent"
+                                        border.color: preset.selected ? view.theme[6] : preset.activeFocus ? view.theme[16] : "transparent"
+                                    }
+                                    contentItem: ColumnLayout {
+                                        spacing: 1; opacity: preset.enabled ? 1 : 0.46
+                                        Image {
+                                            Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: Math.min(51,Math.max(1,preset.width-8)); Layout.preferredHeight: 40
+                                            source: "assets/pack/ram-" + preset.index + ".png"; fillMode: Image.PreserveAspectFit; smooth: false
+                                        }
+                                        Label { text: preset.text; Layout.alignment: Qt.AlignHCenter; font.pixelSize: 12; font.bold: true; color: view.theme[14] }
+                                        Text {
+                                            text: preset.caption; Layout.fillWidth: true; Layout.preferredHeight: 24
+                                            horizontalAlignment: Text.AlignHCenter; maximumLineCount: 2; wrapMode: Text.NoWrap; elide: Text.ElideRight
+                                            font.pixelSize: 10; font.weight: Font.DemiBold; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 8
+                                            color: view.theme[16]
+                                        }
+                                    }
+                                    onClicked: view.selectRam(modelData)
+                                }
+                            }
+                        }
+                        Slider {
+                            id: ramSlider; objectName: "packEntryRamSlider"
+                            Layout.fillWidth: true; Layout.leftMargin: 15; Layout.rightMargin: 15
+                            padding: 5; implicitHeight: 23
+                            Accessible.name: view.english ? "Minecraft memory limit" : "Память при запуске Minecraft"
+                            from: 0; to: view.ramPosition(view.ramLimit); stepSize: 5
+                            enabled: view.ramLimit > 512
+                            value: view.ramPosition(view.selectedRamMiB)
+                            background: Rectangle {
+                                x: ramSlider.leftPadding; y: (ramSlider.height-height)/2
+                                width: ramSlider.availableWidth; height: 6; radius: 3; color: view.theme[7]
+                            }
+                            handle: Rectangle {
+                                x: ramSlider.leftPadding + ramSlider.visualPosition*(ramSlider.availableWidth-width); y: (ramSlider.height-height)/2
+                                width: 14; height: 14; radius: 4; color: view.theme[16]; border.color: view.theme[14]
+                            }
+                            onMoved: view.selectRamPosition(value)
+                        }
+                        Note { text: view.english ? "You can change this later in modpack settings." : "Можно изменить позже в настройках сборки."; color: view.theme[16] }
+                    }
+                }
+            }
+            ColumnLayout {
+                visible: view.stage === "file"
+                Layout.fillWidth: true; spacing: 9
+                Note { text: !libraryModel.fixtureMode ? (view.mrpackDownloadAvailable ? "Выбери локальный архив или манифест. Для .mrpack Wither скачает обязательные клиентские файлы после подтверждения." : "Выбери локальный архив или манифест. Импортируются вложенные файлы.") : view.curseOnly ? "Выбери ZIP, скачанный с CurseForge. Онлайн-каталог CurseForge здесь не используется."
+                                          : "Выбери ZIP, MRPACK или манифест Wither. Версию берёт манифест, а не поля формы." }
+                Tile {
+                    text: view.archiveTitle || "Выбрать файл"
+                    detail: !libraryModel.fixtureMode ? (view.sharedZip ? (view.inspectingArchive ? "Проверяем архив…" : view.archivePreview.format || "Локальный архив") : view.archiveTitle ? "Minecraft " + view.inspectedManifest.game + "   ·   " + view.inspectedManifest.loader + (view.inspectedManifest.build ? " " + view.inspectedManifest.build : "") : view.curseOnly ? ".zip CurseForge" : view.modrinthFileOnly ? ".mrpack Modrinth" : ".zip, .mrpack или .with") : view.archiveTitle ? "Выбран локальный файл. Нажми, чтобы заменить." : "Файл только выбирается, не открывается и не распаковывается."
+                    glyph: "Folder"; enabled: !view.zipImporting && !view.inspectingArchive; onClicked: picker.open()
+                }
+                Note { objectName: "archivePreviewDetails"; visible: view.sharedZip && !!view.archivePreview.fingerprint
+                    text: "Minecraft " + view.archivePreview.game + " · " + view.archivePreview.loader +
+                          (view.archivePreview.build ? " " + view.archivePreview.build : "") +
+                          "\nВложенных файлов: " + view.archivePreview.embedded +
+                          (view.archivePreview.format !== "Wither" ? " · Требуют скачивания: " + view.archivePreview.pending : "")
+                }
+                Heading { visible: !libraryModel.fixtureMode && !!view.archiveTitle && (!view.sharedZip || !!view.archivePreview.fingerprint); text: "Название сборки" }
+                Field { objectName: "packEntryManifestName"; visible: !libraryModel.fixtureMode && !!view.archiveTitle && (!view.sharedZip || !!view.archivePreview.fingerprint); enabled: !view.zipImporting;
+                    placeholderText: view.sharedZip ? "Название из архива" : ""; maximumLength: 84; text: view.packName; onTextEdited: view.packName = text }
+                Note { visible: !libraryModel.fixtureMode && !!view.archiveTitle && (!view.sharedZip || !!view.archivePreview.fingerprint); text: view.sharedZip ? (view.downloadsMrpack ? "Wither скачает и проверит обязательные файлы .mrpack. Minecraft и загрузчик пока не устанавливаются." : "Будет создана отдельная сборка. Minecraft и загрузчик не устанавливаются.") : "Импортируется запись сборки. Minecraft и моды не скачиваются, настройки WPF не меняются." }
+                Note { visible: libraryModel.fixtureMode && !!view.archiveTitle; text: "Параметры импорта будут демонстрационными. Содержимое файла не проверяется." }
+                Rectangle {
+                    visible: view.friendZipOnly && !!view.archiveTitle
+                    Layout.fillWidth: true; radius: 8; color: "#461d2a"; border.color: "#9e4457"
+                    implicitHeight: friendRisk.implicitHeight + 18
+                    ColumnLayout {
+                        id: friendRisk
+                        x: 11; y: 9; width: parent.width - 22; spacing: 5
+                        Label { Layout.fillWidth: true; text: "ВНИМАНИЕ: СТОРОННИЕ ФАЙЛЫ"; font.bold: true; color: "#ff9ea9"; wrapMode: Text.Wrap }
+                        Label {
+                            Layout.fillWidth: true; color: "#ffd5d9"; wrapMode: Text.Wrap
+                            text: "Моды и скрипты могут содержать вредоносный код. Wither не проверяет их на вирусы. Запускай сборки только от людей, которым доверяешь."
+                        }
+                    }
+                }
+                CheckBox {
+                    objectName: "packEntryArchiveTrust"; visible: ((libraryModel.fixtureMode || view.friendZipOnly) && !!view.archiveTitle) || view.downloadsMrpack
+                    text: view.friendZipOnly ? "Понимаю риск и согласен продолжить" : view.downloadsMrpack ? "Доверяю архиву и разрешаю скачать файлы" : "Доверяю источнику сборки"
+                    enabled: !view.zipImporting; palette.windowText: view.theme[14]
+                    checked: view.confirmed; onToggled: view.confirmed = checked
+                }
+            }
+            Loader {
+                active: view.stage === "catalogue"
+                visible: active; Layout.fillWidth: true
+                Layout.preferredHeight: active ? Math.max(260,view.height-view.header.height-view.footer.height-view.topPadding-view.bottomPadding-2) : 0
+                sourceComponent: ModrinthBrowser {
+                    theme: view.theme
+                    rows: view.filtered
+                    project: view.chosen
+                    selectedKey: view.chosenSlug
+                    releaseIndex: view.releaseIndex
+                    query: view.searchText
+                    busy: view.catalogBusy
+                    notice: view.notice
+                    hasNext: view.liveCatalog && view.catalogNext
+                    onQueryEdited: text => view.editCatalogueQuery(text)
+                    onQuerySubmitted: if (view.liveCatalog) view.loadCatalog(0)
+                    onProjectPicked: key => view.selectProject(key)
+                    onReleasePicked: index => { view.releaseIndex=index; view.confirmed=false }
+                    onLoadMore: view.loadCatalog(view.catalogPage+1)
+                }
+            }
+            ColumnLayout {
+                visible: view.stage === "release" && !!view.chosen
+                Layout.fillWidth: true; spacing: 9
+                Rectangle {
+                    Layout.fillWidth: true; Layout.preferredHeight: 103; color: view.theme[3]; radius: 9; clip: true
+                    Image {
+                        anchors.fill: parent; fillMode: Image.PreserveAspectCrop
+                        source: view.chosen && view.chosen.cover ? "assets/server/covers/" + view.chosen.cover + "/sunset.jpg" : ""
+                        asynchronous: true; opacity: .43; sourceSize.width: 580
+                    }
+                    Heading { anchors.left: parent.left; anchors.leftMargin: 13; anchors.verticalCenter: parent.verticalCenter; text: view.chosen?.name || ""; font.pixelSize: 22 }
+                }
+                Heading { text: "Версия сборки" }
+                Select {
+                    objectName: "packEntryRelease"
+                    model: view.chosen?.versions?.map(v=>v.name+"  ·  Minecraft "+v.game+"  ·  "+v.loader) || []
+                    enabled: !view.zipImporting
+                    currentIndex: view.releaseIndex; onActivated: index => { view.releaseIndex=index; if(view.liveCatalog) view.confirmed=false }
+                }
+                Heading { visible: view.liveCatalog; text: "Название сборки" }
+                Field { visible: view.liveCatalog; enabled: !view.zipImporting; maximumLength: 84
+                    text:view.packName; onTextEdited: view.packName=text }
+                Note { text: view.liveCatalog ? "Скачиваются файлы выбранного выпуска. Minecraft и Java пока не устанавливаются." : "Сборка может содержать исполняемые моды. Подтверди, что доверяешь источнику." }
+                CheckBox {
+                    objectName: "packEntryReleaseTrust"; text: "Доверяю источнику сборки"; checked: view.confirmed
+                    enabled: !view.zipImporting
+                    palette.windowText: view.theme[14]; onToggled: view.confirmed = checked
+                }
+                Note { text: "Это образец интерфейса. Архив не скачивается." }
+            }
+            Note {
+                visible: view.zipImporting
+                text: view.zipProgress.cancelling ? "Отменяю импорт…" : view.zipProgress.total > 0 ?
+                      "Распаковываю и проверяю файлы · " + view.zipProgress.label : "Проверяю манифест и список файлов…"
+            }
+            ProgressBar {
+                visible: view.zipImporting; Layout.fillWidth: true
+                indeterminate: !view.zipProgress.total
+                value: view.zipProgress.fraction || 0
+                palette.highlight: view.theme[16]
+            }
+            Note { visible: !!view.notice && view.stage!=="catalogue"; text: view.notice; color: view.theme[18] }
+        }
+    }
+}

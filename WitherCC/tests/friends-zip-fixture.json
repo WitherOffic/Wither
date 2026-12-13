@@ -1,0 +1,30 @@
+{
+  "own": {
+    "id": "123456789012345678901234567890ab",
+    "name": "FixtureOne"
+  },
+  "peer": "a5e29009-dc7a-46a1-bc8f-c25485605810",
+  "roster": {
+    "sharing": false,
+    "friends": [
+      {
+        "player_id": "a5e29009-dc7a-46a1-bc8f-c25485605810",
+        "display_name": "Fixture_Friend",
+        "status": "playing",
+        "pack_title": "TerraFirmaGreg Modern — the winter expedition and deep-ocean engineering collection",
+        "session_seconds": 0,
+        "pack_seconds": 0,
+        "statistics": {
+          "total_seconds": 7260,
+          "recent_packs": [
+            {
+              "title": "Fixture pack",
+              "seconds": 3660
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "state": "Playing"
+}

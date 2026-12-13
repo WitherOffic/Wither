@@ -1,0 +1,875 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import "LibraryArtwork.js" as Wpf
+
+GridView {
+    id: page
+    required property var theme
+    required property var libraryModel
+    property var vanillaClientControl: null
+    property bool microsoftProfileReady: false
+    property bool offlineProfileReady: false
+    function launchText(id: string): string {
+        if (offlineProfileReady) {
+            const revision = vanillaClientControl?.revision
+            return vanillaClientControl?.offlineReady(id) ? "Играть локально" : "Подготовить офлайн"
+        }
+        return microsoftProfileReady ? "Запустить" : "Войти в Microsoft"
+    }
+    function runningVanilla(id: string): bool { return !!vanillaClientControl && !!id && vanillaClientControl.runningId === id }
+    function preparedVanilla(id: string): bool {
+        if (!vanillaClientControl || !id) return false
+        const update = vanillaClientControl.revision + libraryModel.count + (libraryModel.pendingFileBusy ? 1 : 0)
+        return vanillaClientControl.preparedFiles(id)
+    }
+    function localAction(id: string): string {
+        if (canInstallVanilla(id)) return "vanillaPrepare"
+        return preparedVanilla(id) ? "vanillaLaunch" : "readiness"
+    }
+    function activatePrimaryPack(id: string): bool {
+        const row=libraryModel.previewPack(id)
+        if (!id || row.id !== id || row.stage || libraryModel.readOnly || libraryModel.fixtureMode ||
+                !vanillaClientControl || activeVanilla(id) || runningVanilla(id) ||
+                vanillaClientControl.busy || vanillaClientControl.runningId !== "") return false
+        packAction(localAction(id),id)
+        return true
+    }
+    function activeVanilla(id: string): bool { return !!vanillaClientControl && !!id && vanillaClientControl.activeId === id }
+    function canInstallVanilla(id: string): bool {
+        if (!vanillaClientControl || !id) return false
+        const update = vanillaClientControl.revision + libraryModel.count + (libraryModel.pendingFileBusy ? 1 : 0)
+        return vanillaClientControl.canPrepare(id)
+    }
+    property bool motion: true
+    property bool winter: false
+    readonly property var recent: { const update = libraryModel.total + libraryModel.count + libraryModel.runningJobs + libraryModel.cleaningJobs; return libraryModel.recentPreview() }
+    readonly property var resumeChoice: {
+        const revision = vanillaClientControl?.revision
+        return microsoftProfileReady && recent.id && vanillaClientControl ? vanillaClientControl.resumeOptions(recent.id) : ({})
+    }
+    function playingLabel(seconds: real): string { const h = Math.floor(seconds/3600), m = Math.floor(seconds%3600/60); return (h ? h + " ч " : "") + (m ? m + " мин " : "") + seconds%60 + " сек" }
+    signal openRequested()
+    signal packSettings(string name, string minecraft, string loader, int memory, string id)
+    signal previewAction(string title, string kind)
+    signal archiveDropped(url file)
+    signal packAction(string kind, string id)
+    property var windowsEditionStatus: null
+    readonly property string editionState: windowsEditionStatus?.state || ""
+    readonly property string checkedEditionVersion: windowsEditionStatus?.version || ""
+    readonly property bool canInstallHorizon: edition === 2 && !!windowsEditionStatus?.horizonInstallAvailable &&
+                                             ["missing","incomplete","installFailed","cancelled"].includes(editionState)
+    readonly property string editionStateText: {
+        switch (editionState) {
+        case "checking": return "Проверка…"
+        case "installing": return "Установка Horizon…"
+        case "horizonSigningIn": return "Ожидаем вход в Microsoft…"
+        case "horizonSignInRequired": return "Требуется вход в Horizon"
+        case "horizonLaunching": return "Подготовка Horizon…"
+        case "installFailed": return "Не удалось установить"
+        case "cancelled": return "Установка отменена"
+        case "launching": return "Ожидаем запуска…"
+        case "installed": return "Установлено"
+        case "running": return "Игра запущена"
+        case "missing": return "Не установлено"
+        case "incomplete": return "Установка не завершена"
+        case "damaged": return "Проверка файлов не пройдена"
+        case "unavailable": return "Не удалось проверить"
+        case "unsupported": return edition === 2 ? "Только Windows x64" : "Только Windows"
+        default: return "Установка не проверена"
+        }
+    }
+    property bool horizonBrowserPending: false
+    function openHorizonVerification(): bool {
+        if (edition !== 2 || !visible || editionState !== "horizonSigningIn" || !windowsEditionStatus?.horizonDeviceCode) return false
+        const url = String(windowsEditionStatus.horizonDeviceUrl || "")
+        // Accept just the canonical verification destinations, never a URL containing the device code.
+        if (!/^https:\/\/(www\.)?microsoft\.com(:443)?\/(link|devicelogin)$/.test(url)) return false
+        return Qt.openUrlExternally(url)
+    }
+    function startHorizonMicrosoftSignIn() {
+        if (edition !== 2 || !visible || !windowsEditionStatus || editionState === "horizonSigningIn") return
+        horizonBrowserPending = windowsEditionStatus.signInHorizon()
+    }
+    Connections {
+        target: page.windowsEditionStatus
+        function onChanged() {
+            if (!page.horizonBrowserPending || !page.windowsEditionStatus?.horizonDeviceCode) return
+            page.horizonBrowserPending = false
+            page.openHorizonVerification()
+        }
+    }
+    onEditionStateChanged: if (editionState !== "horizonSigningIn") horizonBrowserPending = false
+    onVisibleChanged: if (!visible) horizonBrowserPending = false
+    onWindowsEditionStatusChanged: horizonBrowserPending = false
+    onRequestedEditionChanged: if (requestedEdition >= 0 && requestedEdition !== 2) horizonBrowserPending = false
+    onEditionChanged: {
+        horizonBrowserPending = false
+        windowsEditionStatus?.refresh(edition)
+    }
+    property int edition: 0
+    property var editionMotion: null
+    property int requestedEdition: -1
+    readonly property Item editionBody: headerItem ? headerItem.body : null
+    readonly property int selectedEdition: requestedEdition >= 0 ? requestedEdition : edition
+    property int filter: 0
+    property int sortMode: 0
+    property string selectedKey: ""
+    readonly property var selected: { const count = libraryModel.count; const playtimeUpdate = libraryModel.playtimeRevision; const jobs = libraryModel.runningJobs + libraryModel.queuedJobs + libraryModel.cleaningJobs; return count ? libraryModel.activePack(selectedKey) : ({}) }
+    readonly property color activeHue: theme[13]
+    readonly property color backdropTone: Qt.colorEqual(theme[16],"#D9B8FA") ? "#342a45" : Qt.tint(theme[1], Qt.rgba(activeHue.r,activeHue.g,activeHue.b,.66))
+    readonly property var editions: ["Java","Bedrock","Horizon"]
+    // Same pinned signed build as WPF WindowsEditionInstallers.HorizonWindows.GameTag; not an upstream latest claim.
+    readonly property string horizonPinnedRelease: "v0.2.97"
+    function openEditionSource() {
+        if (edition === 2) return Qt.openUrlExternally("https://playhorizon.dev/releases")
+        if (edition !== 1) return false
+        if (Qt.platform.os === "windows" && Qt.openUrlExternally("ms-windows-store://pdp/?ProductId=9NBLGGH2JHXJ")) return true
+        return Qt.openUrlExternally("https://apps.microsoft.com/detail/9nblggh2jhxj")
+    }
+    readonly property var banners: ["assets/java.jpg","assets/bedrock.jpg","assets/horizon.jpg"]
+    readonly property var titles: ["Minecraft Java Edition","Minecraft: Bedrock Edition","Horizon"]
+    readonly property var subtitles: ["Добавь сборку с нуля, из файла или по ссылке Modrinth.","Официальный Bedrock для Windows. Запуск установленной игры и переход в Microsoft Store.","Экспериментальная реализация Minecraft: Java Edition на Rust."]
+    readonly property int columns: cardSpace < 500 ? 1 : cardSpace < 710 ? 2 : cardSpace < 960 ? 3 : 4
+    readonly property real frameWidth: Window.window?.width || width + 224
+    readonly property bool narrow: frameWidth <= 870
+    readonly property bool compact: frameWidth <= 1100
+    readonly property int inset: narrow ? 13 : compact ? 19 : 26
+    readonly property real cardSpace: Math.max(0,width-2*inset-12)
+    // Resizing an inline GridView header otherwise preserves the first tile's
+    // screen coordinate and pushes the heading above the viewport.
+    onWidthChanged: {
+        if (atYBeginning || contentY <= originY + 1)
+            Qt.callLater(restoreTop)
+    }
+    function restoreTop() {
+        if (!moving && !dragging) positionViewAtBeginning()
+    }
+    readonly property real bannerMinimum: Math.max(compact ? (edition ? 220 : 219) : (edition ? 238 : 231),
+                                                   Math.min(445,235 + (frameWidth-1320)*.19))
+    readonly property string platformLabel: Qt.platform.os === "windows" ? "Windows x64" :
+                                            Qt.platform.os === "osx" ? "macOS" : "Linux"
+    readonly property var bannerTags: edition === 0 ?
+        selected.id ? ["Minecraft " + selected.game, selected.loader, selected.pendingFiles ? "Нет файлов: " + selected.pendingFiles : selected.prepared ? "Установлена" : "К установке"] :
+                      [platformLabel,"Java","Сборка не выбрана"] :
+        edition === 1 ? ["Windows",checkedEditionVersion || "Отдельно от Java",editionStateText] : ["Windows x64",checkedEditionVersion || horizonPinnedRelease,editionStateText]
+    function choosePack(id: string) { selectedKey = id }
+    function clearSearch() {
+        if (headerItem && headerItem.searchField) headerItem.searchField.clear()
+        libraryModel.search("")
+    }
+    function openPackMenu(id: string, anchor: Item) {
+        const picked = libraryModel.previewPack(id)
+        if (!picked.id || picked.stage || !anchor || page.runningVanilla(id) || page.activeVanilla(id)) return
+        choosePack(id)
+        packMenu.popup(anchor,0,anchor.height)
+    }
+    WMenu {
+        id: packMenu
+        objectName: "clientPackMenu"
+        theme: page.theme
+        width: 235
+        MenuItem { objectName: "packMenuSettingsAction"; text: "Настройки сборки"; onTriggered: page.openSelectedSettings() }
+        MenuItem { objectName: "clientReadiness"; visible: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Проверить файлы игры"; onTriggered: page.packAction("readiness",page.selectedKey) }
+        MenuItem { objectName: "clientOpenPackFolder"; visible: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Открыть папку"; onTriggered: page.libraryModel.openPackFolder(page.selectedKey) }
+        MenuItem { enabled: !page.libraryModel.readOnly; text: "Сменить обложку"; onTriggered: page.packAction("cover",page.selectedKey) }
+        MenuItem { enabled: page.libraryModel.canUpdatePack(page.selectedKey); text: "Проверить обновления"; onTriggered: page.packAction("updates",page.selectedKey) }
+        MenuItem { objectName: "clientCurseFiles"; text: "Недостающие файлы"; visible: !page.libraryModel.readOnly && page.selected.archiveFormat === "CurseForge"; onTriggered: page.packAction("curseFiles",page.selectedKey) }
+        MenuItem { objectName: "clientPendingFiles"; text: "Недостающие файлы"; visible: !page.libraryModel.readOnly && page.selected.archiveFormat === "Modrinth"; onTriggered: page.packAction("pendingFiles",page.selectedKey) }
+        MenuItem { objectName: "localPackHistory"; text: "История действий"; visible: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; onTriggered: page.packAction("localHistory",page.selectedKey) }
+        MenuItem { text: "Что изменилось?"; visible: page.selected.provider === "Modrinth"; onTriggered: page.packAction("history",page.selectedKey) }
+        MenuItem { objectName: "clientSharePack"; visible: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Поделиться сборкой"; onTriggered: page.packAction("share",page.selectedKey) }
+        MenuItem { enabled: !page.libraryModel.readOnly; text: page.libraryModel.fixtureMode ? "Восстановить" : "Резервные копии"; onTriggered: page.packAction("restore",page.selectedKey) }
+        MenuSeparator {}
+        MenuItem { enabled: !page.libraryModel.readOnly; text: "Клонировать сборку"; onTriggered: page.packAction("clone",page.selectedKey) }
+        MenuItem { objectName: "clientComparePacks"; enabled: !page.libraryModel.readOnly; text: "Сравнить сборки"; onTriggered: page.packAction("compare",page.selectedKey) }
+        MenuSeparator {}
+        MenuItem { enabled: !page.libraryModel.readOnly; text: page.libraryModel.fixtureMode ? "Удалить сборку" : "Убрать запись из библиотеки"; onTriggered: page.packAction("remove",page.selectedKey) }
+    }
+    function openSelectedSettings() {
+        if (selected.id && !selected.stage) packSettings(selected.name,selected.game,selected.loader,selected.memory,selected.id)
+    }
+    function selectEdition(i: int) {
+        if (i < 0 || i > 2 || selectedEdition === i) return
+        requestedEdition = i
+        const enter = function() {
+            const changed = page.edition !== i
+            page.edition = i
+            page.requestedEdition = -1
+            if (changed) page.forceLayout()
+            return changed
+        }
+        if (editionMotion && edition !== i)
+            editionMotion.play(i > edition ? 1 : -1, headerItem?.editionTabs.itemAt(i), enter)
+        else {
+            if (editionMotion) editionMotion.settle()
+            enter()
+        }
+    }
+    Connections {
+        target: page.libraryModel
+        function onCountChanged() { if (page.selectedKey && !page.libraryModel.activePack(page.selectedKey).id) page.selectedKey = "" }
+    }
+    onFilterChanged: libraryModel.setFilter(filter)
+    onSortModeChanged: libraryModel.setSort(sortMode)
+    clip: true
+    reuseItems: true
+    keyNavigationEnabled: false
+    boundsBehavior: Flickable.StopAtBounds
+    model: edition === 0 ? page.libraryModel : null
+    cellWidth: (cardSpace + 10) / columns
+    cellHeight: 237
+    ScrollBar.vertical: ScrollBar { width: 12; padding: 5; visible: size < 1; contentItem: Rectangle { implicitWidth: 2; radius: 1; color: page.theme[15]; opacity: parent.active ? .95 : .8 } }
+    function canDropPack(file) { return libraryModel.fixtureMode ? !!libraryModel.previewArchiveName(file,false) : !libraryModel.sharedImportBusy && (libraryModel.isPackManifest(file) || libraryModel.isLocalPackArchive(file)) }
+    DropArea {
+        anchors.fill: parent
+        enabled: page.edition === 0 && !page.libraryModel.readOnly
+        onEntered: drag => { drag.accepted = drag.hasUrls && drag.urls.length === 1 && page.canDropPack(drag.urls[0]) }
+        onDropped: drop => {
+            if (drop.hasUrls && drop.urls.length === 1 && page.canDropPack(drop.urls[0])) {
+                drop.acceptProposedAction()
+                page.archiveDropped(drop.urls[0])
+            }
+        }
+        Rectangle { anchors.fill: parent; visible: parent.containsDrag; color: "transparent"; border.color: page.theme[16]; border.width: 2; z: 2 }
+    }
+    component Action: WButton {
+        id: action
+        property bool pillAction: flatRail
+        background: Rectangle {
+            radius: action.pillAction ? 7 : 10
+            color: action.down ? page.theme[12] : action.hovered && action.enabled ? page.theme[13]
+                : action.pillAction ? (action.selected ? Wpf.tone(page.theme,"#443551") : "transparent")
+                : Wpf.tone(page.theme,action.highlightedAction ? "#d8b8ff" : "#2b2537")
+            border.color: action.activeFocus ? page.theme[16] : action.pillAction ? "transparent" : Wpf.tone(page.theme,"#50445e")
+            opacity: action.enabled ? 1 : .45
+            Behavior on color { enabled: action.animateControl; ColorAnimation { duration: action.down ? 95 : 145; easing.type: Easing.OutQuad } }
+        }
+        theme: page.theme; font.pixelSize: 12; font.weight: Font.DemiBold; implicitHeight: 36; topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+        property string glyph: ""
+        property bool centeredHeader: false
+        readonly property real naturalWidth: Math.ceil(actionMetrics.advanceWidth(text) + leftPadding + rightPadding + (glyph ? 22 : 0))
+        FontMetrics { id: actionMetrics; font: action.font }
+        contentItem: Loader {
+            sourceComponent: action.centeredHeader ? centeredGroup : ordinaryGroup
+        }
+        Component {
+            id: centeredGroup
+            Item {
+                Row {
+                    objectName: "libraryActionContents"
+                    anchors.centerIn: parent
+                    spacing: 7
+                    LibraryGlyph {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 15; height: 15; visible: !!action.glyph
+                        name: action.glyph; ink: action.highlightedAction ? page.theme[17] : page.theme[14]
+                    }
+                    Label {
+                        anchors.verticalCenter: parent.verticalCenter
+                        objectName: action.objectName + "Caption"; text: action.text; font: action.font; elide: Text.ElideRight
+                        width: Math.min(implicitWidth,Math.max(0,action.availableWidth-(action.glyph?22:0)))
+                        color: action.highlightedAction ? page.theme[17] : page.theme[14]
+                    }
+                }
+            }
+        }
+        Component {
+            id: ordinaryGroup
+            RowLayout {
+            spacing: 7
+            Item { Layout.fillWidth: true }
+            LibraryGlyph { Layout.preferredWidth: 15; Layout.preferredHeight: 15; visible: !!action.glyph; name: action.glyph; ink: action.highlightedAction ? page.theme[17] : page.theme[14] }
+            Label { visible: !!action.text; text: action.text; color: action.highlightedAction ? page.theme[17] : page.theme[14]; font: action.font; elide: Text.ElideRight; Layout.maximumWidth: Math.max(0, action.width-action.leftPadding-action.rightPadding-(action.glyph?23:0)+10) }
+            Item { Layout.fillWidth: true }
+        }
+        }
+    }
+    component Pill: Label {
+        color: page.theme[14]
+        leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
+        font.pixelSize: 11
+        background: Rectangle { radius: 11; color: Wpf.tone(page.theme,"#282132"); border.color: Wpf.tone(page.theme,"#50445e") }
+    }
+    component NoteJob: Label { color: page.theme[16]; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+    component Mark: LibraryGlyph { width: 16; height: 16; ink: page.theme[15] }
+    component EditionMark: Mark {
+        // Original WPF contours, sampled above native size for sharper output on fractional DPI.
+        textureSize: Qt.size(48,48)
+        smooth: true
+    }
+    header: Item {
+        property alias searchField: search
+        property alias body: banner
+        property alias editionTabs: editionButtons
+        width: page.width
+        implicitHeight: headerColumn.implicitHeight + headerColumn.anchors.topMargin + 10
+        ColumnLayout {
+            id: headerColumn
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.leftMargin: page.inset; anchors.rightMargin: page.inset+12; anchors.topMargin: page.narrow ? 13 : page.compact ? 19 : 22
+            spacing: 15
+            GridLayout {
+                Layout.fillWidth: true
+                columns: page.cardSpace < 540 || page.libraryModel.readOnly && page.cardSpace < 725 ? 1 : 2
+                rowSpacing: 8
+                ColumnLayout {
+                    id: libraryHeading
+                    transform: HeadingShift { watched: libraryHeading; scopeKey: String(page.edition) }
+                    Layout.fillWidth: true; spacing: 6
+                    Label { text: "ИГРА / БИБЛИОТЕКА"; color: page.theme[16]; font.letterSpacing: 1.2; font.pixelSize: 10; font.bold: true }
+                    WitherDisplayTitle { text: page.edition === 0 ? "Мои сборки" : "Клиенты Minecraft"; color: page.theme[14]; font.pixelSize: 34; font.letterSpacing: -1.0; topPadding: 3; bottomPadding: -3 }
+                    Label {
+                        text: page.edition === 0 ? "Клиентские профили Minecraft со своими файлами и настройками." :
+                              "Отдельные клиенты. Каталог серверов остаётся только для Java."
+                        color: page.theme[15]; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.WordWrap
+                    }
+                }
+                RowLayout {
+                    visible: page.edition === 0
+                    Layout.alignment: parent.columns === 1 ? Qt.AlignLeft : Qt.AlignRight
+                    spacing: 6
+                    Action { visible: page.libraryModel.readOnly; text: "Своя библиотека"; glyph: "Folder"; implicitWidth: 140; onClicked: { page.libraryModel.openLocalLibrary(); page.clearSearch(); page.selectedKey="" } }
+                    Action { objectName: "NewInstance"; centeredHeader: true; leftPadding: 7; rightPadding: 7; enabled: !page.libraryModel.readOnly; text: "Добавить сборку"; glyph: "Add"; implicitWidth: 150; implicitHeight: 36; highlightedAction: true; onClicked: page.previewAction("Добавить сборку","create") }
+                    Action { objectName: "libraryOpenUpdates"; centeredHeader: true; leftPadding: 7; rightPadding: 7; enabled: page.libraryModel.canUpdatePack(page.selectedKey); text: "Обновления"; glyph: "Refresh"; implicitWidth: 122; implicitHeight: 36; onClicked: page.previewAction("Обновления","updates") }
+                }
+            }
+            Rectangle {
+                objectName: "Editions"
+                Layout.preferredWidth: 290
+                Layout.preferredHeight: 39
+                radius: 9; color: "transparent"; border.color: Wpf.tone(page.theme,"#50445E")
+                RowLayout {
+                    id: editionBar
+                    anchors.centerIn: parent; spacing: 3
+                    Repeater {
+                        id: editionButtons
+                        model: page.editions
+                        delegate: Action {
+                            id: tab
+                            required property int index
+                            required property string modelData
+                            objectName: "libraryEdition" + String(index)
+                            text: modelData; Accessible.name: modelData
+                            selected: page.selectedEdition === index; flatRail: true; implicitHeight: 33; leftPadding: 9; rightPadding: 9
+                            implicitWidth: index === 0 ? 69 : index === 1 ? 86 : 119
+                            contentItem: RowLayout {
+                                spacing: 6
+                                EditionMark { name: tab.modelData; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
+                                Label { text: tab.text; color: page.theme[14]; font.pixelSize: 12 }
+                                Label {
+                                    visible: tab.index === 2; text: "beta"; font.pixelSize: 8; color: page.theme[14]
+                                    leftPadding: 4; rightPadding: 4; topPadding: 1; bottomPadding: 1
+                                    background: Rectangle { radius: 6; color: Wpf.tone(page.theme,"#635078") }
+                                }
+                            }
+                            onClicked: page.selectEdition(index)
+                            Keys.onLeftPressed: event => { const n=Math.max(0, page.selectedEdition-1); page.selectEdition(n); editionButtons.itemAt(n).forceActiveFocus(); event.accepted=true }
+                            Keys.onRightPressed: event => { const n=Math.min(2, page.selectedEdition+1); page.selectEdition(n); editionButtons.itemAt(n).forceActiveFocus(); event.accepted=true }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                id: banner
+                objectName: "libraryBanner"
+                Layout.fillWidth: true; Layout.preferredHeight: Math.max(page.bannerMinimum, hero.implicitHeight + 34)
+                radius: 17; color: page.theme[3]; border.color: page.theme[6]; clip: true
+                Repeater {
+                    model: page.banners
+                    delegate: Image {
+                        id: layer
+                        required property int index
+                        required property string modelData
+                        anchors.fill: parent; anchors.margins: 1
+                        source: modelData; sourceSize.width: 1440
+                        fillMode: Image.PreserveAspectCrop
+                        horizontalAlignment: Image.AlignHCenter; verticalAlignment: Image.AlignVCenter
+                        asynchronous: true
+                        opacity: index === page.edition && status === Image.Ready && packArt.status !== Image.Ready ? 1 : 0
+                        Behavior on opacity { enabled: page.motion && !(page.editionMotion?.running || page.editionMotion?.committing); NumberAnimation { duration: 230; easing.type: Easing.InOutCubic } }
+                    }
+                }
+                Item {
+                    id: packArt
+                    objectName: "libraryPackCoverTransition"
+                    anchors.fill: parent; anchors.margins: 1
+                    visible: page.edition === 0 && !!page.selected.cover && ready
+                    readonly property bool ready: base.status === Image.Ready || coming.status === Image.Ready || frozen.status === Image.Ready
+                    readonly property int status: ready && visible ? Image.Ready : Image.Null
+                    readonly property string wanted: page.edition === 0 && page.selected.cover ?
+                        "image://witherbanner/" + page.selected.cover + "/" + page.backdropTone.toString().slice(-6) + "/summer" : ""
+                    property string loading: ""
+                    property int revision: 0
+                    property var snapshotHold: null
+                    property bool basePending: false
+                    property bool fast: false
+                    property real phase: 0
+                    function startNext(url, quick) {
+                        shade.stop()
+                        phase = 0
+                        basePending = false
+                        fast = quick
+                        loading = url
+                        coming.source = url
+                        if (coming.status === Image.Ready) incomingReady()
+                    }
+                    function incomingReady() {
+                        if (!loading || loading !== wanted || basePending || shade.running) return
+                        if (!page.motion || !visible || (base.status !== Image.Ready && frozen.status !== Image.Ready)) { finish(); return }
+                        shade.restart()
+                    }
+                    function finish() {
+                        if (!loading || loading !== wanted) return
+                        phase = 1
+                        basePending = true
+                        base.source = loading
+                        if (base.status === Image.Ready) commitBase()
+                    }
+                    function commitBase() {
+                        if (!basePending || base.status !== Image.Ready || String(base.source) !== loading) return
+                        basePending = false
+                        coming.source = ""
+                        frozen.source = ""
+                        snapshotHold = null
+                        phase = 0
+                    }
+                    onWantedChanged: {
+                        const epoch = ++revision
+                        const url = wanted
+                        if (!url) {
+                            shade.stop(); phase = 0; basePending = false; loading = ""
+                            coming.source = ""; base.source = ""; frozen.source = ""; snapshotHold = null
+                        } else if (shade.running && page.motion && visible && width>1 && height>1) {
+                            const ratio=Math.min(1,Math.sqrt(1000000/(width*height)))
+                            if (!packArt.grabToImage(result => {
+                                if (epoch !== revision) return
+                                snapshotHold = result
+                                frozen.source = result.url
+                                startNext(url,true)
+                            },Qt.size(Math.round(width*ratio),Math.round(height*ratio)))) startNext(url,true)
+                        } else startNext(url,false)
+                    }
+                    Connections {
+                        target: page
+                        function onMotionChanged() { if (!page.motion && shade.running) { shade.stop(); packArt.finish() } }
+                    }
+                    Image {
+                        id: base; anchors.fill: parent
+                        sourceSize: Qt.size(Math.max(32,Math.round(width)),Math.max(32,Math.round(height)))
+                        asynchronous: true; fillMode: Image.Stretch; retainWhileLoading: true
+                        onStatusChanged: if(status===Image.Ready) packArt.commitBase()
+                    }
+                    Image { id: frozen; anchors.fill: parent; visible: status===Image.Ready; fillMode: Image.Stretch }
+                    Image {
+                        id: coming; anchors.fill: parent
+                        opacity: packArt.phase; visible: status===Image.Ready
+                        sourceSize: Qt.size(Math.max(32,Math.round(width)),Math.max(32,Math.round(height)))
+                        asynchronous: true; fillMode: Image.Stretch
+                        onStatusChanged: if(status===Image.Ready) packArt.incomingReady()
+                    }
+                    NumberAnimation {
+                        id: shade; target: packArt; property: "phase"; from: 0; to: 1
+                        duration: packArt.fast ? 270 : 320
+                        easing.type: Easing.BezierSpline; easing.bezierCurve: [0,0,.58,1,1,1]
+                        onFinished: packArt.finish()
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent; radius: 17; visible: !packArt.visible
+                    gradient: Gradient { orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: "#e0251e2b" }
+                        GradientStop { position: .46; color: "#72221a25" }
+                        GradientStop { position: 1; color: "#11181123" }
+                    }
+                }
+                WinterTrim { visible: page.winter; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.leftMargin: 8; anchors.rightMargin: 8; height: 10 }
+                Rectangle {
+                    visible: Qt.colorEqual(page.theme[16],"#00695e")
+                    x: 19; y: hero.y - (page.edition === 0 && page.selected.id ? 13 : 7)
+                    width: Math.min(hero.width + 16,Math.max(editionHeading.implicitWidth + 16,bannerActions.childrenRect.width + 32,414))
+                    height: hero.height + hero.y - y + 7
+                    radius: 10; color: Qt.alpha(page.theme[3],235/255)
+                }
+                RowLayout {
+                    id: hero
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                    anchors.leftMargin: 27; anchors.rightMargin: 15; anchors.topMargin: page.frameWidth >= 1500 ? (banner.height-height)/2 : page.edition === 0 && page.selected.id ? 24 : 14
+                    spacing: 9
+                    ColumnLayout {
+                        Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
+                        spacing: 7
+                        Label {
+                            visible: page.edition !== 0 || !page.selected.id
+                            text: page.edition === 2 ? "НЕОФИЦИАЛЬНЫЙ КЛИЕНТ · ЭКСПЕРИМЕНТ" :
+                                  page.edition === 1 ? "ОФИЦИАЛЬНЫЙ КЛИЕНТ · BEDROCK EDITION" : "JAVA EDITION"
+                            color: Wpf.tone(page.theme,"#d9bcf5"); font.letterSpacing: 1.35; font.pixelSize: 10; font.bold: true
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap
+                        }
+                        WitherDisplayTitle {
+                            id: editionHeading
+                            objectName: "libraryEditionHeading"
+                            transform: HeadingShift { watched: editionHeading; scopeKey: String(page.edition) }
+                            text: page.edition === 0 && page.selected.id ? page.selected.name : page.titles[page.edition]; color: page.theme[14]; font.pixelSize: page.compact ? 31 : 38
+                            font.letterSpacing: page.compact ? -0.75 : -1.0; Layout.fillWidth: true; Layout.minimumWidth: 0
+                        }
+                        Label {
+                            visible: page.edition !== 0 || !page.selected.id
+                            text: page.subtitles[page.edition]
+                            color: Wpf.tone(page.theme,"#c9b9d6"); font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.WordWrap
+                        }
+                        Flow {
+                            Layout.fillWidth: true; Layout.topMargin: 5; spacing: 6
+                            Repeater { model: page.bannerTags; delegate: Pill { required property string modelData; text: modelData; color: modelData === "Установлена" ? (Qt.colorEqual(page.theme[16],"#00695E") ? "#205941" : "#a9dec4") : modelData === "К установке" ? (Qt.colorEqual(page.theme[16],"#00695e") ? page.theme[18] : "#f0be82") : page.theme[14] } }
+                        }
+                        NoteJob {
+                            visible: page.edition === 0 && !!page.selected.stage
+                            text: page.selected.stage === 1 ? "В очереди на установку" : page.selected.stage === 3 ? "Отменяем…" : page.selected.stage === 4 ? "Удаляем временные файлы…" : "Подготовка сборки"
+                        }
+                        NoteJob {
+                            Layout.fillWidth: true
+                            visible: page.edition === 2 && !!page.windowsEditionStatus?.horizonDeviceCode
+                            text: "Скопируй этот код и введи его на странице Microsoft."
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: page.edition === 2 && !!page.windowsEditionStatus?.horizonDeviceCode
+                            TextField {
+                                id: horizonCodeField
+                                objectName: "libraryHorizonDeviceCode"
+                                Layout.fillWidth: true; readOnly: true; selectByMouse: true
+                                text: visible ? (page.windowsEditionStatus?.horizonDeviceCode || "") : ""
+                                Accessible.name: "Код входа Microsoft для Horizon"
+                                color: page.theme[14]; selectionColor: page.theme[16]
+                                background: Rectangle { radius: 8; color: page.theme[4]; border.color: page.theme[5] }
+                            }
+                            Action {
+                                objectName: "libraryHorizonCopyCode"
+                                text: "Скопировать код"; implicitWidth: naturalWidth
+                                onClicked: {
+                                    if (!horizonCodeField.text) return
+                                    horizonCodeField.selectAll()
+                                    horizonCodeField.copy()
+                                    horizonCodeField.deselect()
+                                }
+                            }
+                            Action {
+                                objectName: "libraryHorizonOpenMicrosoft"
+                                text: "Открыть Microsoft"; implicitWidth: naturalWidth
+                                onClicked: page.openHorizonVerification()
+                            }
+                        }
+                        Flow {
+                            id: bannerActions
+                            visible: page.edition !== 0 || (!!page.selected.id && !page.selected.stage)
+                            Layout.fillWidth: true; Layout.topMargin: 5; spacing: 6
+                            Action {
+                                objectName: "clientPrimaryPackAction"
+                                enabled: page.edition !== 0 ? !["checking","launching","installing","horizonSigningIn","horizonLaunching","unsupported","running"].includes(page.editionState) : !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
+                                text: page.edition !== 0 ? (page.editionState === "checking" ? "Проверка…" :
+                                    page.edition === 1 && page.editionState === "installed" ? "Запустить" :
+                                    page.canInstallHorizon ? "Установить Horizon" :
+                                    page.edition === 2 && page.windowsEditionStatus?.horizonInstallAvailable && page.editionState === "installed" ? "Запустить Horizon" :
+                                    page.editionState === "horizonSignInRequired" ? "Войти через Microsoft" :
+                                    ["installing","horizonSigningIn","horizonLaunching"].includes(page.editionState) ? page.editionStateText :
+                                    page.edition === 1 && ["launching","running"].includes(page.editionState) ? page.editionStateText : "Проверить установку") : !page.libraryModel.fixtureMode ? (page.runningVanilla(page.selected.id || "") ? "Игра запущена" :
+                                    page.activeVanilla(page.selected.id || "") ? "Подготовка…" :
+                                    page.canInstallVanilla(page.selected.id || "") ? "Инициализировать сборку" :
+                                    page.preparedVanilla(page.selected.id || "") ? page.launchText(page.selected.id || "") : "Проверить файлы игры") : page.selected.prepared ? "Запустить" : "Инициализировать сборку"
+                                glyph: page.edition === 0 && page.preparedVanilla(page.selected.id || "") ? (page.microsoftProfileReady || page.offlineProfileReady ? "Play" : "Windows")
+                                    : page.edition === 0 && page.selected.prepared ? "Play" : page.edition === 1 && ["installed","launching","running"].includes(page.editionState) ? "Play" : page.canInstallHorizon ? "TrayDownload" : page.edition !== 0 ? "Refresh" : "TrayDownload"
+                                highlightedAction: true; implicitHeight: 36; implicitWidth: Math.max(naturalWidth, page.edition !== 0 ? 175 : page.selected.prepared ? 110 : 208); onClicked: {
+                                    if (page.edition === 0 && page.selected.id && !page.libraryModel.fixtureMode) page.activatePrimaryPack(page.selected.id)
+                                    else if (page.edition === 0 && page.selected.id && !page.selected.prepared) page.libraryModel.preparePreview(page.selected.id)
+                                    else if (page.edition === 1 && page.editionState === "installed") page.windowsEditionStatus?.playBedrock()
+                                    else if (page.canInstallHorizon) page.windowsEditionStatus?.installHorizon()
+                                    else if (page.edition === 2 && page.editionState === "installed" && page.windowsEditionStatus?.horizonInstallAvailable) page.windowsEditionStatus?.playHorizon()
+                                    else if (page.edition === 2 && page.editionState === "horizonSignInRequired") page.startHorizonMicrosoftSignIn()
+                                    else if (page.edition !== 0) page.windowsEditionStatus?.refresh(page.edition)
+                                    else page.previewAction(text,"details")
+                                }
+                            }
+                            Action {
+                                objectName: "libraryHorizonCancel"
+                                visible: page.edition === 2 && ["installing","horizonSigningIn","horizonLaunching"].includes(page.editionState)
+                                text: "Отменить"; implicitWidth: naturalWidth
+                                onClicked: {
+                                    page.horizonBrowserPending = false
+                                    page.windowsEditionStatus?.cancelHorizon()
+                                }
+                            }
+                            Action {
+                                objectName: "libraryHorizonAccount"
+                                visible: page.edition === 2 && !!page.windowsEditionStatus?.horizonInstallAvailable &&
+                                         page.editionState === "installed"
+                                text: "Вход в Horizon"; implicitWidth: naturalWidth
+                                onClicked: page.startHorizonMicrosoftSignIn()
+                            }
+                            Action {
+                                objectName: "libraryHorizonRecheck"
+                                visible: page.edition === 2 && page.editionState === "running"
+                                text: "Проверить состояние"; glyph: "Refresh"; implicitWidth: naturalWidth
+                                onClicked: page.windowsEditionStatus?.refresh(2)
+                            }
+                            Action {
+                                objectName: "libraryBedrockRecheck"
+                                visible: page.edition === 1 && ["installed","running"].includes(page.editionState)
+                                text: "Проверить установку"; glyph: "Refresh"; implicitWidth: naturalWidth
+                                onClicked: page.windowsEditionStatus?.refresh(1)
+                            }
+                            Action {
+                                objectName: "libraryOfflineEntry"
+                                visible: page.edition === 0 && !page.libraryModel.fixtureMode && !page.microsoftProfileReady && !page.offlineProfileReady && page.preparedVanilla(page.selected.id || "")
+                                enabled: !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
+                                text: "Играть локально"; glyph: "Play"
+                                onClicked: page.packAction("offlineProfile",page.selected.id)
+                            }
+                            Action {
+                                visible: page.edition === 0 && !!page.selected.id
+                                enabled: !page.libraryModel.readOnly && !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
+                                objectName: "libraryRestorePack"
+                                text: page.libraryModel.fixtureMode ? "Восстановить" : "Резервные копии"
+                                leftPadding: 13; glyph: "History"; implicitWidth: Math.max(naturalWidth,134)
+                                onClicked: page.packAction("restore",page.selectedKey)
+                            }
+                            Action {
+                                visible: page.edition === 1 || (page.edition === 0 && !!page.selected.id)
+                                text: page.edition === 1 ? "Microsoft Store" : ""; glyph: page.edition === 0 ? "More" : ""
+                                Accessible.name: page.edition === 1 ? text : "Настройки сборки"
+                                id: more
+                                implicitWidth: page.edition === 0 ? 36 : Math.max(110,naturalWidth+20); leftPadding: 0; rightPadding: 0
+                                objectName: "libraryPackMore"
+                                enabled: !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
+                                onClicked: page.edition === 1 ? page.openEditionSource() : page.openPackMenu(page.selectedKey,more)
+                            }
+                        }
+                    }
+                    Rectangle {
+                        objectName: "libraryEditionMark"
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredWidth: 84; Layout.preferredHeight: 63; Layout.topMargin: page.edition === 0 && page.selected.id ? -9 : 0
+                        color: page.theme[3]; border.color: page.theme[6]; radius: 11
+                        Accessible.name: page.titles[page.edition]
+                        ColumnLayout {
+                            anchors.centerIn: parent; spacing: 1
+                            EditionMark { name: page.editions[page.edition]; Layout.alignment: Qt.AlignHCenter; Layout.bottomMargin: 2 }
+                            Label { text: page.edition === 2 ? "HORIZON" : "MINECRAFT"; color: page.theme[14]; font.bold: true; font.pixelSize: 11; Layout.alignment: Qt.AlignHCenter }
+                            Label { text: page.edition === 2 ? "RUST CLIENT" : page.editions[page.edition].toUpperCase() + " EDITION"; color: page.theme[15]; font.bold: true; font.pixelSize: 9; Layout.alignment: Qt.AlignHCenter }
+                        }
+                    }
+                }
+                Pill {
+                    objectName: "libraryPlaytimeChip"
+                    visible: page.edition === 0 && Number(page.selected.played || 0) > 0
+                    anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 14
+                    leftPadding: 28
+                    LibraryGlyph { name: "Clock"; width: 13; height: 13; anchors.left: parent.left; anchors.leftMargin: 9; anchors.verticalCenter: parent.verticalCenter; ink: page.theme[15] }
+                    text: page.playingLabel(Number(page.selected.played || 0)) + " в этой сборке"
+                    color: page.theme[14]; topPadding: 6; bottomPadding: 6; rightPadding: 10
+                }
+                Rectangle { anchors.fill: parent; radius: 17; color: "transparent"; border.color: page.theme[5] }
+            }
+            Rectangle {
+                objectName: "libraryContinueCard"
+                visible: page.edition === 0 && !!page.recent.id
+                Layout.fillWidth: true; Layout.preferredHeight: Math.max(66, resumeRow.implicitHeight + 18); Layout.topMargin: -5
+                color: page.theme[3]; border.color: page.theme[5]; radius: 16
+                RowLayout {
+                    id: resumeRow
+                    anchors.fill: parent; anchors.margins: 14; spacing: 8
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 3
+                        Label { Layout.fillWidth: true; elide: Text.ElideRight; color: page.theme[14]; font.pixelSize: 14; font.weight: Font.DemiBold; text: (page.resumeChoice.name ? page.resumeChoice.name + " · " : page.recent.destination ? page.recent.destination + " · " : "") + (page.recent.name || "") }
+                        Label { Layout.fillWidth: true; elide: Text.ElideRight; color: page.theme[15]; font.pixelSize: 12; text: page.resumeChoice.kind === "world" ? "Последний одиночный мир" :
+                            page.resumeChoice.kind === "server" || page.recent.destination ? "Последний сервер · Minecraft попробует подключиться при запуске" :
+                            "Последняя сборка · вернуться к карточке" }
+                    }
+                    Action {
+                        objectName: "libraryContinueButton"
+                        text: "Продолжить игру"; glyph: "Play"; highlightedAction: true; implicitHeight: 32; implicitWidth: 150
+                        onClicked: {
+                            const id = page.recent.id, token = page.resumeChoice.token
+                            page.filter = 0; search.clear(); page.choosePack(id); page.positionViewAtBeginning()
+                            if (token) page.vanillaClientControl.resume(id,token)
+                            else if (page.libraryModel.fixtureMode && page.recent.destination) page.previewAction("Продолжить игру", "details")
+                        }
+                    }
+                }
+            }
+            GridLayout {
+                visible: page.edition === 0
+                Layout.fillWidth: true
+                columns: page.cardSpace < 780 ? 1 : 2
+                rowSpacing: 7
+                RowLayout {
+                    Layout.fillWidth: page.cardSpace < 780; spacing: 7
+                    Label { text: "Библиотека"; color: page.theme[14]; font.pixelSize: 17; font.bold: true }
+                    Pill { objectName: "libraryCount"; text: page.libraryModel.count + " из " + page.libraryModel.total }
+                }
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: tools.implicitHeight
+                    implicitWidth: Math.min(page.cardSpace,filters.width+sort.width+search.width+14)
+                    Flow {
+                    id: tools
+                    width: Math.min(parent.width,filters.width+sort.width+search.width+14)
+                    anchors.right: parent.right
+                    spacing: 7
+                    Rectangle {
+                        id: filters
+                        width: 238; height: 35; radius: 9
+                        color: page.theme[4]; border.color: page.theme[5]
+                        RowLayout {
+                            id: filterBar; anchors.centerIn: parent; spacing: 1
+                            Repeater {
+                                model: ["Все","Установлены","К установке"]
+                                delegate: Action {
+                                    required property int index
+                                    required property string modelData
+                                    objectName: "libraryFilter" + String(index)
+                                    text: modelData; selected: page.filter === index; flatRail: true; implicitHeight: 28
+                                    font.pixelSize: 12; font.weight: Font.DemiBold; leftPadding: 9; rightPadding: 9
+                                    implicitWidth: index === 0 ? 43 : index === 1 ? 96 : 89
+                                    onClicked: page.filter = index
+                                }
+                            }
+                        }
+                    }
+                    ComboBox {
+                        id: sort
+                        objectName: "librarySort"
+                        width: page.cardSpace < 530 ? 149 : 188; height: 35; rightPadding: 27
+                        model: ["По имени","По последнему запуску","По наигранному времени"]
+                        currentIndex: page.sortMode
+                        Accessible.name: "Сортировка библиотеки"
+                        onActivated: index => page.sortMode = index
+                        palette.text: page.theme[14]; palette.buttonText: page.theme[14]
+                        palette.window: page.theme[3]; palette.base: page.theme[3]
+                        contentItem: Label { leftPadding: 10; rightPadding: 2; verticalAlignment: Text.AlignVCenter; color: page.theme[14]; text: sort.displayText; elide: Text.ElideRight }
+                        indicator: LibraryGlyph { x: sort.width - 24; y: (sort.height-height)/2; width: 15; height: 15; name: "Chevron"; rotation: 90; ink: page.theme[15] }
+                        background: Rectangle { radius: 9; color: page.theme[4]; border.color: sort.activeFocus ? page.theme[16] : page.theme[5] }
+                    }
+                    TextField {
+                        id: search
+                        objectName: "librarySearch"
+                        width: page.narrow ? 140 : 168; height: 35; leftPadding: 32
+                        placeholderText: "Найти сборку"; Accessible.name: placeholderText
+                        color: page.theme[14]; placeholderTextColor: page.theme[15]; selectionColor: page.theme[13]
+                        onTextChanged: page.libraryModel.search(text)
+                        Mark { name: "Search"; anchors.left: parent.left; anchors.leftMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14 }
+                        background: Rectangle { radius: 9; color: page.theme[4]; border.color: search.activeFocus ? page.theme[16] : page.theme[5] }
+                    }
+                    }
+                }
+            }
+            Rectangle {
+                objectName: "libraryEmpty"
+                visible: page.edition === 0 && (!page.libraryModel.count || page.libraryModel.error.length > 0)
+                color: page.theme[3]; border.color: page.theme[5]; radius: 12
+                Layout.fillWidth: true; implicitHeight: empty.implicitHeight + 36
+                Label {
+                    id: empty; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 18
+                    text: page.libraryModel.error || (page.libraryModel.total === 0 ? "Библиотека пока пуста" : "Сборки не найдены")
+                    color: page.libraryModel.error ? page.theme[18] : page.theme[15]; wrapMode: Text.WordWrap; font.pixelSize: 12
+                }
+            }
+            GridLayout {
+                visible: page.edition !== 0
+                Layout.fillWidth: true; columns: page.cardSpace < 640 ? 1 : 2
+                rowSpacing: 9; columnSpacing: 10
+                Repeater {
+                    model: ["Источник установки","Совместимость"]
+                    delegate: Rectangle {
+                        id: panel
+                        required property int index
+                        required property string modelData
+                        Layout.fillWidth: true; Layout.preferredWidth: 280; implicitHeight: info.implicitHeight + 28
+                        color: page.theme[3]; border.color: page.theme[5]; radius: 12
+                        ColumnLayout {
+                            id: info; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14; spacing: 8
+                            Label { text: panel.modelData; color: page.theme[14]; font.bold: true }
+                            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: page.theme[5] }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                LibraryGlyph {
+                                    name: panel.index === 0 ? "TrayDownload" : "Layers"; ink: page.theme[16]
+                                    Layout.preferredWidth: 18; Layout.preferredHeight: 18
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 3
+                                    Label {
+                                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                                        text: panel.index === 0 ? (page.edition === 1 ? "Microsoft Store" : "Horizon · подписанный выпуск") : (page.edition === 1 ? "Аддоны Bedrock" : "Отдельный профиль Horizon")
+                                        color: page.theme[14]; font.weight: Font.DemiBold
+                                    }
+                                    Label {
+                                        text: panel.index === 0 ? (page.edition === 1 ? (page.windowsEditionStatus?.detail || "Нужна установленная Minecraft: Bedrock Edition из Microsoft Store.") : (page.windowsEditionStatus?.detail || (page.editionState === "installing" && page.windowsEditionStatus?.horizonProgress >= 0 ? "Скачивание архива: " + page.windowsEditionStatus.horizonProgress + " %" : "Подписанный выпуск Horizon " + page.horizonPinnedRelease + "."))) :
+                                                                   (page.edition === 1 ? "Bedrock использует свои дополнения и форматы миров." : "Требуется совместимая лицензированная Java Edition.")
+                                        color: page.theme[15]; Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 12
+                                    }
+                                }
+                                Action {
+                                    visible: panel.index === 0; objectName: "libraryViewEditionSource"; centeredHeader: true
+                                    font.family: WitherDisplayFont.status === FontLoader.Ready ? WitherDisplayFont.name : Qt.application.font.family
+                                    font.weight: Font.ExtraBold
+                                    font.variableAxes: WitherDisplayFont.status === FontLoader.Ready ? ({ "wght": 800 }) : ({})
+                                    text: "Смотреть"
+                                    implicitWidth: Math.max(naturalWidth + 8, 108)
+                                    Layout.minimumWidth: implicitWidth
+                                    Layout.preferredWidth: implicitWidth
+                                    Layout.alignment: Qt.AlignVCenter
+                                    onClicked: page.openEditionSource()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    delegate: Item {
+        id: cell
+        required property int index
+        required property string packId
+        required property string packName
+        required property string minecraft
+        required property string loader
+        required property string loaderVersion
+        required property string provider
+        required property int memoryMiB
+        required property string packCover
+        required property bool packPrepared
+        required property double packPlayed
+        required property int packJobStage
+        required property int packJobProgress
+        required property string packJobText
+        required property string packJobBadge
+        width: page.cellWidth; height: page.cellHeight
+        LibraryCard {
+            anchors.fill: parent
+            anchors.leftMargin: page.inset
+            anchors.rightMargin: 10-page.inset
+            anchors.bottomMargin: 10
+            theme: page.theme; motion: page.motion; winter: page.winter
+            title: cell.packName; minecraft: cell.minecraft
+            loader: cell.loader; loaderVersion: cell.loaderVersion
+            provider: cell.provider; cover: cell.packCover; prepared: cell.packPrepared; playedSeconds: cell.packPlayed
+            jobStage: page.activeVanilla(cell.packId) ? 2 : cell.packJobStage
+            jobProgress: page.activeVanilla(cell.packId) ? Math.round(page.vanillaClientControl.fraction*100) : cell.packJobProgress
+            jobText: page.activeVanilla(cell.packId) ? page.vanillaClientControl.notice : cell.packJobText
+            jobBadge: page.activeVanilla(cell.packId) ? jobProgress + "%" : cell.packJobBadge
+            checkLocal: !page.libraryModel.fixtureMode
+            installLocal: page.canInstallVanilla(cell.packId)
+            playLocal: page.preparedVanilla(cell.packId)
+            gameRunning: page.runningVanilla(cell.packId)
+            onPrepare: { page.choosePack(cell.packId); if (page.libraryModel.fixtureMode) page.libraryModel.preparePreview(cell.packId); else page.packAction(page.localAction(cell.packId),cell.packId) }
+            onCancelJob: page.activeVanilla(cell.packId) ? page.vanillaClientControl.cancel() : page.libraryModel.cancelPreview(cell.packId)
+            selected: page.selectedKey === cell.packId
+            onChoose: page.choosePack(cell.packId)
+            onSettings: { page.choosePack(cell.packId); page.packSettings(cell.packName,cell.minecraft,cell.loader,Number(cell.memoryMiB),cell.packId) }
+            onOpenMenu: anchor => page.openPackMenu(cell.packId,anchor)
+            onPackAction: kind => page.packAction(kind,cell.packId)
+            onAction: (title,kind) => page.previewAction(title,kind)
+        }
+    }
+}

@@ -1,0 +1,5 @@
+Wither bundles 42 unmodified Twemoji graphics for local emoji display.
+Twemoji graphics © Twitter, Inc. and other contributors, CC BY 4.0.
+Source: https://github.com/jdecked/twemoji/tree/b6b55fef1e8636b540a6d016a4729ca8cdf2e60b/assets/72x72
+License: https://creativecommons.org/licenses/by/4.0/
+The images are resized at display time; the bundled files are unchanged.

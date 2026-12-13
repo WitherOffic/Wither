@@ -1,0 +1,352 @@
+#include "vanillalaunchplan.h"
+#include "launcherupdateconfig.h"
+#include "clientcontinue.h"
+#include "fabricprofile.h"
+#include "forgeserverprep.h"
+#include "localjava.h"
+#include <QTemporaryDir>
+#include "offlinelaunch.h"
+
+namespace {
+constexpr qint64 MiB=1024*1024;
+bool supportsQuickPlay(const QJsonArray &game,const QString &flag,const QString &placeholder,const QString &feature) {
+    const QJsonObject rule{{"action","allow"},{"features",QJsonObject{{feature,true}}}};
+    const QJsonArray pair{flag,placeholder};
+    bool found=false;
+    for(const auto &item:game) {
+        const auto group=item.toObject();
+        const auto args=group["value"].toArray();
+        if(args.isEmpty() || args.first()!=flag) continue;
+        if(found || args!=pair || group["rules"].toArray()!=QJsonArray{rule}) return false;
+        found=true;
+    }
+    return found;
+}
+bool readRules(const QJsonObject &arg,const QString &os,const QString &arch,bool &active) {
+    active=true;
+    if(!arg.contains("rules")) return true;
+    const auto list=arg["rules"];
+    if(!list.isArray() || list.toArray().size()>64) return false;
+    active=false;
+    for(const auto &value:list.toArray()) {
+        auto rule=value.toObject();
+        if(rule.contains("features")) {
+            if(!rule["features"].isObject()) return false;
+            const auto features=rule.take("features").toObject();
+            bool matches=true;
+            for(auto it=features.begin();it!=features.end();++it) {
+                if(!it.value().isBool()) return false;
+                if(it.value().toBool()) matches=false; // Standard play, absent features are false, like WPF.
+            }
+            if(!matches) continue;
+        }
+        const auto answer=PackReadiness::applicable(QJsonObject{{"rules",QJsonArray{rule}}},os,arch);
+        if(answer==PackReadiness::UnknownRule) return false;
+        if(rule.contains("os")) {
+            auto select=rule["os"].toObject();
+            if(select.contains("name") && select["name"].toString()!=os) continue;
+            if(select.contains("arch") && PackReadiness::canonicalArch(select["arch"].toString())!=arch) continue;
+        }
+        active=rule["action"]=="allow";
+    }
+    return true;
+}
+bool textArgs(const QJsonValue &group,const QString &os,const QString &arch,QStringList &out) {
+    if(!group.isArray() || group.toArray().size()>256) return false;
+    const auto add=[&](const QJsonValue &v){
+        const auto s=v.toString();
+        if(!v.isString() || s.isEmpty() || s.size()>2048 || !PackFiles::plain(s) || s.startsWith('@'))
+            return false;
+        out.append(s);
+        return true;
+    };
+    for(const auto &v:group.toArray()) {
+        if(v.isString()) {if(!add(v)) return false; continue;}
+        if(!v.isObject()) return false;
+        const auto item=v.toObject();
+        bool active;
+        if(!readRules(item,os,arch,active)) return false;
+        if(!active) continue;
+        const auto value=item["value"];
+        if(value.isString()) {if(!add(value)) return false; continue;}
+        if(!value.isArray() || value.toArray().size()>32) return false;
+        for(const auto &a:value.toArray()) if(!add(a)) return false;
+    }
+    return true;
+}
+bool expand(QString &value,const QHash<QString,QString> &fixed,const QSet<QString> &unbound) {
+    static const QRegularExpression mask(QStringLiteral(R"(\$\{([A-Za-z_][A-Za-z_0-9]*)\})"));
+    const auto source=value;
+    QString out;
+    qsizetype at=0;
+    for(auto m=mask.globalMatch(source);m.hasNext();) {
+        const auto next=m.next();
+        auto part=source.mid(at,next.capturedStart()-at);
+        if(part.contains("${")) return false;
+        out+=part;
+        const auto key=next.captured(1);
+        if(fixed.contains(key)) out+=fixed.value(key);
+        else if(unbound.contains(key)) out+=next.captured(0);
+        else return false;
+        at=next.capturedEnd();
+    }
+    const auto rest=source.mid(at);
+    if(rest.contains("${")) return false;
+    value=out+rest;
+    return !value.startsWith('@');
+}
+bool nativeBinary(const QString &leaf,const QString &os) {
+    if(os=="windows") return leaf.endsWith(".dll",Qt::CaseInsensitive);
+    if(os=="osx") return leaf.endsWith(".dylib",Qt::CaseInsensitive) || leaf.endsWith(".jnilib",Qt::CaseInsensitive);
+    return leaf.endsWith(".so",Qt::CaseInsensitive);
+}
+}
+
+bool VanillaLaunch::Plan::appendQuickPlay(const QString &kind,const QString &target,const QString &log) {
+    if(localOnly || !error.isEmpty() || (!log.isEmpty() && (!logQuickPlay || !ClientContinue::validLog(log)))) return false;
+    QString flag;
+    if(kind=="server" && multiplayerQuickPlay && !target.isEmpty() && ClientContinue::server(target)==target)
+        flag="--quickPlayMultiplayer";
+    else if(kind=="world" && singleplayerQuickPlay && ClientContinue::worldExists(workingDirectory,target))
+        flag="--quickPlaySingleplayer";
+    else if(!kind.isEmpty() || !target.isEmpty()) return false;
+    for(const auto &arg:game) {
+        const auto key=arg.section('=',0,0).toLower();
+        if(key.startsWith("--quickplay") || key=="--server" || key=="--port" || key=="--") return false;
+    }
+    if(!log.isEmpty()) game<<"--quickPlayPath"<<log;
+    if(!flag.isEmpty()) game<<flag<<target;
+    return true;
+}
+bool VanillaLaunch::Plan::appendLocalServer(quint16 port) {
+    return port && appendQuickPlay("server",QStringLiteral("127.0.0.1:%1").arg(port),{});
+}
+
+VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString &version,
+    const QByteArray &officialMetadata,const QStringList &javaHomes,int memoryMiB,ContentTransfer &task,const FabricProfile::Profile *fabric,const QString &instanceGame,const ForgeClientPrep::Profile *forge,bool localOnly) {
+    const auto failure=[](const QString &text){ Plan r;r.error=text;return r; };
+    if((fabric && forge) || task.cancelled() || !QDir::isAbsolutePath(gameRoot) || gameRoot.startsWith("//") ||
+       !PackFiles::plainDirectoryTree(gameRoot) || !WorldZip::safeName(version) || memoryMiB<512 || memoryMiB>32768)
+        return failure(QStringLiteral("Недоступна папка Minecraft или некорректен объём памяти."));
+    const auto os=PackReadiness::hostOs(), arch=PackReadiness::canonicalArch(QSysInfo::buildCpuArchitecture());
+    if(os.isEmpty() || arch.isEmpty() || gameRoot.contains(QDir::listSeparator()) || !PackFiles::plain(gameRoot))
+        return failure(QStringLiteral("Неподдерживаемая платформа или путь к игре."));
+    const auto data=QJsonDocument::fromJson(officialMetadata).object();
+    const auto base="versions/"+version+"/"+version;
+    const QDir game(gameRoot);
+    const auto localPath=game.filePath(base+".json");
+    QFile local(localPath);
+    if(officialMetadata.isEmpty() || officialMetadata.size()>2*MiB || data["id"]!=version ||
+       data["type"]!="release" || data.contains("inheritsFrom") ||
+       !PackFiles::plainDirectoryTree(QFileInfo(localPath).absolutePath()) || PackFiles::redirected(QFileInfo(local)) ||
+       !local.open(QIODevice::ReadOnly) || local.size()!=officialMetadata.size() || local.read(2*MiB+1)!=officialMetadata)
+        return failure(QStringLiteral("Локальная версия Minecraft не совпадает с официальными метаданными."));
+    Plan plan;
+    plan.javaMajor=PackReadiness::javaMajor(data);
+    for(const auto &home:javaHomes) {
+        if(LocalJava::inspect(QUrl::fromLocalFile(home),plan.javaMajor)["state"]!="match") continue;
+        auto javaHome=home;
+#ifdef Q_OS_MACOS
+        if(QDir(javaHome).exists("Contents/Home/bin/java")) javaHome=QDir(javaHome).filePath("Contents/Home");
+#endif
+#ifdef Q_OS_WIN
+        plan.javaExecutable=QDir(javaHome).filePath("bin/java.exe");
+#else
+        plan.javaExecutable=QDir(javaHome).filePath("bin/java");
+#endif
+        break;
+    }
+    if(plan.javaExecutable.isEmpty()) return failure(QStringLiteral("Не найдена Java %1 нужной архитектуры.").arg(plan.javaMajor));
+    plan.workingDirectory=game.absolutePath();
+    if(!instanceGame.isEmpty()) {
+        const QFileInfo target(instanceGame);
+        const QFileInfo runtime(gameRoot);
+        if((!forge && (!fabric || fabric->side!=FabricProfile::Side::Client)) || !target.isAbsolute() || target.fileName()!="game" ||
+           (forge && !runtime.fileName().startsWith(forge->neo?"neoforge-runtime-":"forge-runtime-")) || target.absolutePath()!=runtime.absolutePath() ||
+           !PackFiles::plainDirectoryTree(instanceGame))
+            return failure(QStringLiteral("Папка импортированной сборки недоступна."));
+        plan.workingDirectory=target.absoluteFilePath();
+    }
+    static const QRegularExpression mainClass(QStringLiteral(R"(\A[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)+\z)"));
+    plan.mainClass=data["mainClass"].toString();
+    if(plan.mainClass.size()>256 || !mainClass.match(plan.mainClass).hasMatch())
+        return failure(QStringLiteral("Некорректный главный класс Minecraft."));
+    qint64 budget=PackReadiness::Budget;
+    const auto check=[&](const QString &path,const QJsonObject &item,QByteArray *payload=nullptr){
+        return PackReadiness::check(gameRoot,path,item["size"].toInteger(-1),item["sha1"].toString(),budget,task,payload)==PackReadiness::Match;
+    };
+    QSet<QString> added,extractArchives;
+    const auto library=[&](const QJsonObject &row,bool explicitNative){
+        const auto path="libraries/"+row["path"].toString();
+        if(!check(path,row)) return false;
+        const auto full=game.filePath(path);
+        if(explicitNative) extractArchives.insert(path);
+        else if(!added.contains(path.toCaseFolded())) {added.insert(path.toCaseFolded()); plan.classpath.append(full);}
+        return true;
+    };
+    const auto libraries=data["libraries"].toArray();
+    if(!data["libraries"].isArray() || libraries.size()>1500) return failure(QStringLiteral("Некорректный список библиотек."));
+    for(const auto &item:libraries) {
+        bool active;
+        const auto row=item.toObject();
+        if(!item.isObject() || !readRules(row,os,arch,active))
+            return failure(QStringLiteral("Некорректные правила платформы в метаданных лаунчера."));
+        if(!active) continue;
+        const auto d=row["downloads"].toObject();
+        if(d.contains("artifact") && !library(d["artifact"].toObject(),false))
+            return failure(QStringLiteral("Нужная библиотека отсутствует или не прошла проверку."));
+        if(row["natives"].toObject().contains(os)){
+            const auto native=PackReadiness::nativeClassifier(row,os,arch);
+            if(native.isEmpty() || !library(d["classifiers"].toObject()[native].toObject(),true))
+                return failure(QStringLiteral("Не найдена нативная библиотека для этой платформы."));
+        }
+    }
+    if(!check(base+".jar",data["downloads"].toObject()["client"].toObject()))
+        return failure(QStringLiteral("Minecraft JAR отсутствует или повреждён."));
+    if(localOnly && !OfflineLaunch::flags(game.filePath(base+".jar"),task))
+        return failure(QStringLiteral("Эта версия Minecraft не поддерживает принудительный одиночный режим."));
+    plan.localOnly=localOnly;
+    if(fabric) {
+        QString error;
+        if(fabric->side!=FabricProfile::Side::Client || fabric->version!=version || !FabricProfile::verify(gameRoot,*fabric,task,error))
+            return failure(error.isEmpty()?QStringLiteral("%1 рассчитан на другую версию Minecraft.").arg(fabric->familyName()):error);
+        for(const auto &library:fabric->libraries) {
+            if(added.contains(library.path.toCaseFolded()))
+                continue; // Exact path passed both official digest checks; add it only once.
+            plan.classpath.append(game.filePath(library.path));
+        }
+        plan.mainClass=fabric->mainClass;
+    }
+    if(forge) {
+        const auto coordinate=[](const QString &relative) {
+            const auto parts=relative.split('/');
+            return parts.size()>3 && parts.first()=="libraries" ? parts.mid(1,parts.size()-3).join('/').toCaseFolded():QString{};
+        };
+        QSet<QString> replaced;
+        QStringList merged;
+        if(!forge->id.startsWith(forge->neo?QStringLiteral("neoforge-"):version+"-forge-") || forge->mainClass!="cpw.mods.bootstraplauncher.BootstrapLauncher" ||
+           forge->libraries.isEmpty())
+            return failure(QStringLiteral("Профиль запуска Forge не подходит к версии игры."));
+        for(const auto &rel:forge->libraries) {
+            const auto key=coordinate(rel);
+            // Multiple variants of the same coordinate can be present in Forge's own pinned library list.
+            if(key.isEmpty() || !PackReadiness::safeRelative(rel) || !rel.endsWith(".jar") ||
+               !PackFiles::plainDirectoryTree(QFileInfo(game.filePath(rel)).absolutePath()))
+                return failure(QStringLiteral("Некорректная библиотека Forge."));
+            replaced.insert(key);
+            merged.append(game.filePath(rel));
+        }
+        for(const auto &path:std::as_const(plan.classpath))
+            if(!replaced.contains(coordinate(game.relativeFilePath(path)))) merged.append(path);
+        plan.classpath=std::move(merged);
+        plan.mainClass=forge->mainClass;
+    }
+    // Match WPF: the NeoForm profile inherits the Mojang client. Only the
+    // tested Forge MCP profile omits the original JAR beside its SRG runtime.
+    if(!forge || forge->neo) plan.classpath.append(game.filePath(base+".jar"));
+    const auto index=data["assetIndex"].toObject();
+    const auto indexId=index["id"].toString();
+    QByteArray payload;
+    if(!WorldZip::safeName(indexId) || !check("assets/indexes/"+indexId+".json",index,&payload))
+        return failure(QStringLiteral("Индекс игровых ресурсов не прошёл проверку."));
+    const auto assetIndex=QJsonDocument::fromJson(payload).object();
+    const auto objectList=assetIndex["objects"];
+    if(!objectList.isObject() || assetIndex["virtual"].toBool() || assetIndex["map_to_resources"].toBool())
+        return failure(QStringLiteral("Этот профиль ресурсов пока не поддерживается."));
+    const auto objects=objectList.toObject();
+    QHash<QString,qint64> hashes;
+    if(objects.size()>50000) return failure(QStringLiteral("Слишком много объектов ресурсов."));
+    for(auto it=objects.begin();it!=objects.end();++it) {
+        const auto item=it.value().toObject();
+        const auto hash=item["hash"].toString();
+        const auto size=item["size"].toInteger(-1);
+        if(!PackReadiness::sha1(hash) || size<0 || (hashes.contains(hash) && hashes.value(hash)!=size))
+            return failure(QStringLiteral("Некорректная запись ресурса."));
+        if(hashes.contains(hash)) continue;
+        hashes.insert(hash,size);
+        if(PackReadiness::check(gameRoot,"assets/objects/"+hash.left(2)+"/"+hash,size,hash,budget,task)!=PackReadiness::Match)
+            return failure(QStringLiteral("Не прошли проверку файлы игровых ресурсов."));
+        ++plan.assets;
+    }
+    plan.natives=std::make_shared<QTemporaryDir>(QDir(QFileInfo(gameRoot).absolutePath()).filePath(".natives-XXXXXX"));
+    if(!plan.natives->isValid()) return failure(QStringLiteral("Не удалось создать временную папку платформенных библиотек."));
+    QSet<QString> names;
+    qint64 written=0;
+    for(const auto &rel:extractArchives) {
+        QFile jar(game.filePath(rel));
+        WorldZip::Layout layout;
+        if(!jar.open(QIODevice::ReadOnly) || !WorldZip::inspect(jar,layout,task,false) || layout.entries.size()>2048)
+            return failure(QStringLiteral("Нативный архив не прошёл проверку."));
+        for(const auto &entry:layout.entries) {
+            if(entry.directory || entry.path.startsWith("META-INF/",Qt::CaseInsensitive)) continue;
+            const auto leaf=entry.path.section('/',-1);
+            if(!nativeBinary(leaf,os)) continue;
+            const auto key=WorldZip::portableKey(leaf);
+            if(names.contains(key) || entry.size==0 || entry.size>64*MiB || written+entry.size>256*MiB)
+                return failure(QStringLiteral("Нативные библиотеки конфликтуют или слишком велики."));
+            QFile out(plan.natives->filePath(leaf));
+            if(!out.open(QIODevice::WriteOnly|QIODevice::NewOnly) || !WorldZip::extractFile(jar,out,entry,task,written) || !out.flush())
+                return failure(QStringLiteral("Не удалось распаковать платформенную библиотеку."));
+            names.insert(key);
+            ++plan.nativeFiles;
+        }
+    }
+    // Recent LWJGL versions provide platform jars as normal classpath artifacts;
+    // just like WPF, Java loads their resource binaries from the verified jars.
+    const auto args=data["arguments"].toObject();
+    const auto officialGame=args["game"].toArray();
+    plan.multiplayerQuickPlay=supportsQuickPlay(officialGame,"--quickPlayMultiplayer", "${quickPlayMultiplayer}","is_quick_play_multiplayer");
+    plan.singleplayerQuickPlay=supportsQuickPlay(officialGame,"--quickPlaySingleplayer", "${quickPlaySingleplayer}","is_quick_play_singleplayer");
+    plan.logQuickPlay=supportsQuickPlay(officialGame,"--quickPlayPath", "${quickPlayPath}","has_quick_plays_support");
+    if(!textArgs(args["jvm"],os,arch,plan.jvm) || !textArgs(args["game"],os,arch,plan.game) || plan.game.isEmpty())
+        return failure(QStringLiteral("Некорректные или неподдерживаемые параметры запуска."));
+    if(fabric) plan.jvm.append(fabric->jvm);
+    if(forge) {
+        QStringList jvm, gameArgs;
+        if(!textArgs(forge->arguments["jvm"],os,arch,jvm) || !textArgs(forge->arguments["game"],os,arch,gameArgs) ||
+           gameArgs.count("--launchTarget")!=1 || gameArgs.value(gameArgs.indexOf("--launchTarget")+1)!="forgeclient" ||
+           jvm.count("-p")!=1)
+            return failure(QStringLiteral("Официальные аргументы Forge не распознаны."));
+        const auto module=jvm.value(jvm.indexOf("-p")+1);
+        const auto paths=module.split("${classpath_separator}");
+        for(auto path:paths) {
+            if(!path.startsWith("${library_directory}/"))
+                return failure(QStringLiteral("Модуль Forge не относится к проверенному списку."));
+            path.replace(0,QString("${library_directory}/").size(),"libraries/");
+            if(!forge->libraries.contains(path)) return failure(QStringLiteral("Модуль Forge не относится к проверенному списку."));
+        }
+        plan.jvm.append(jvm);
+        plan.game.append(gameArgs);
+    }
+    const auto log=data["logging"].toObject()["client"].toObject();
+    if(!log.isEmpty()){
+        const auto row=log["file"].toObject();
+        const auto id=row["id"].toString();
+        if(!WorldZip::safeName(id) || !check("assets/log_configs/"+id,row))
+            return failure(QStringLiteral("Конфигурация журнала Minecraft не прошла проверку."));
+        auto argument=log["argument"].toString();
+        if(!argument.startsWith("-Dlog4j.configurationFile=") ||
+           !expand(argument,{{"path",game.filePath("assets/log_configs/"+id)}},{}))
+            return failure(QStringLiteral("Некорректный параметр журнала Minecraft."));
+        plan.jvm.append(argument);
+    }
+    const QHash<QString,QString> fixed{{"game_directory",plan.workingDirectory},{"version_name",forge?forge->id:fabric?fabric->id:version},
+        {"assets_root",game.filePath("assets")},{"assets_index_name",indexId},{"game_assets",game.filePath("assets")},
+        {"natives_directory",plan.natives->path()},{"launcher_name","Wither"},{"launcher_version",QStringLiteral(WITHER_CC_VERSION)},
+        {"classpath",plan.classpath.join(QDir::listSeparator())},{"classpath_separator",QString(QDir::listSeparator())},
+        {"library_directory",game.filePath("libraries")},{"version_type","release"},{"user_type",localOnly?"legacy":"msa"},{"user_properties","{}"}};
+    const QSet<QString> account{"auth_player_name","auth_uuid","auth_access_token","auth_session","auth_xuid","clientid"};
+    for(auto &arg:plan.jvm) if(!expand(arg,fixed,{})) return failure(QStringLiteral("Не распознан аргумент Java."));
+    for(auto &arg:plan.game) if(!expand(arg,fixed,account)) return failure(QStringLiteral("Не распознан аргумент Minecraft."));
+    if(plan.jvm.isEmpty() || !plan.jvm.contains("-cp") || !plan.game.contains("${auth_access_token}"))
+        return failure(QStringLiteral("Отсутствует classpath или параметр подтверждённого аккаунта."));
+    plan.jvm.prepend(QString("-Xmx%1M").arg(memoryMiB));
+    plan.environment=QProcessEnvironment::systemEnvironment();
+    for(const auto &key:plan.environment.keys()) {
+        const auto norm=key.toUpper();
+        if(norm=="_JAVA_OPTIONS" || norm=="JAVA_TOOL_OPTIONS" || norm=="JDK_JAVA_OPTIONS" || norm=="CLASSPATH")
+            plan.environment.remove(key);
+    }
+    if(task.cancelled()) return failure(QStringLiteral("Подготовка запуска остановлена."));
+    return plan;
+}

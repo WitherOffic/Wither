@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>WitherInstaller</AssemblyName>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>Wither Setup</Product>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/Wither.ico</ApplicationIcon>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(WitherOwnedInstallerLab)' == 'true'">
+    <AssemblyName>Wither-OwnedInstallerLab</AssemblyName>
+    <Product>Wither Owned Install Rehearsal</Product>
+    <PublishSingleFile>false</PublishSingleFile>
+    <DefineConstants>$(DefineConstants);WITHER_OWNED_INSTALL_REHEARSAL</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(WitherOwnedInstallerLab)' == 'true'">
+    <EmbeddedResource Include="$(WitherOwnedLabManifest)" LogicalName="WitherOwnedCleanLab.receipt.json" />
+  </ItemGroup>
+  <Target Name="RequireOwnedInstallerLabReceipt" BeforeTargets="PrepareForBuild" Condition="'$(WitherOwnedInstallerLab)' == 'true' and !Exists('$(WitherOwnedLabManifest)')">
+    <Error Text="A local pinned media receipt is required for the owned installer lab." />
+  </Target>
+  <Target Name="NeverPublishOwnedInstallerLab" BeforeTargets="PrepareForPublish" Condition="'$(WitherOwnedInstallerLab)' == 'true'">
+    <Error Text="The owned installer rehearsal cannot be published." />
+  </Target>
+  <ItemGroup>
+    <Resource Include="Assets/Island.jpg"/>
+    <Resource Include="Assets/Logo.png"/>
+    <Compile Remove="UninstallProgram.cs"/>
+    <EmbeddedResource Include="$(WitherBundleExe)" LogicalName="WitherBundle.exe" Condition="'$(WitherBundleExe)' != ''"/>
+    <EmbeddedResource Include="$(WitherUninstallExe)" LogicalName="WitherUninstall.exe" Condition="'$(WitherUninstallExe)' != ''"/>
+    <EmbeddedResource Include="$(WitherBundleHashes)" LogicalName="WitherBundle.sha256" Condition="'$(WitherBundleHashes)' != ''"/>
+  </ItemGroup>
+  <Target Name="VerifySetupPayload" BeforeTargets="PrepareForPublish" Condition="'$(WitherBundleExe)' == '' or '$(WitherUninstallExe)' == '' or '$(WitherBundleHashes)' == ''">
+    <Error Text="Prepare the signed-channel launcher payload first via tools/New-WitherSetupQa.ps1." />
+  </Target>
+</Project>

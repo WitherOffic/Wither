@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+    <Setup>../packaging/Windows/SetupWpf</Setup>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="windows-migration-guards.cs"/>
+    <Compile Include="$(Setup)/SetupEngine.cs;$(Setup)/SetupPayload.cs;$(Setup)/LauncherInstallLocation.cs;$(Setup)/SetupRunningLauncher.cs"/>
+  </ItemGroup>
+</Project>

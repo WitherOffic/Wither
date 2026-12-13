@@ -1,0 +1,93 @@
+<Window x:Class="WitherSetup.SetupWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+ Title="Установка Wither" Width="1060" Height="610" MinWidth="720" MinHeight="525"
+ WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize" Background="#21182a" Foreground="#F6EFFB"
+ FontFamily="Segoe UI" UseLayoutRounding="True" SnapsToDevicePixels="True">
+ <shell:WindowChrome.WindowChrome><shell:WindowChrome CaptionHeight="46" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="14" UseAeroCaptionButtons="False"/></shell:WindowChrome.WindowChrome>
+ <Window.Resources>
+  <SolidColorBrush x:Key="Ink" Color="#F6EFFB"/><SolidColorBrush x:Key="Muted" Color="#CBBBD7"/>
+  <SolidColorBrush x:Key="Accent" Color="#E8C1FF"/>
+  <Style TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+  <Style x:Key="Soft" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="14"/></Style>
+  <Style TargetType="Button"><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="Background" Value="#302437"/><Setter Property="BorderBrush" Value="#614A6E"/><Setter Property="Padding" Value="15,8"/><Setter Property="MinHeight" Value="36"/><Setter Property="FontSize" Value="13"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="Box" CornerRadius="8" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" SnapsToDevicePixels="True">
+    <Grid><Border x:Name="Hover" CornerRadius="7" Background="#45FFFFFF" Opacity="0"/><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/></Grid>
+   </Border><ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hover" Property="Opacity" Value=".42"/></Trigger>
+    <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hover" Property="Opacity" Value=".75"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".48"/></Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="White"/></Trigger>
+   </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Accent}"/><Setter Property="BorderBrush" Value="{StaticResource Accent}"/><Setter Property="Foreground" Value="#2C1639"/><Setter Property="MinWidth" Value="116"/></Style>
+  <Style x:Key="Secondary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="#2C2135"/><Setter Property="BorderBrush" Value="#52405D"/>
+   <Setter Property="MinWidth" Value="98"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Box" CornerRadius="8" Padding="{TemplateBinding Padding}"
+      Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+      BorderThickness="1" SnapsToDevicePixels="True">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Box" Property="Background" Value="#3A2A47"/>
+       <Setter TargetName="Box" Property="BorderBrush" Value="#81638F"/>
+      </Trigger>
+      <Trigger Property="IsPressed" Value="True">
+       <Setter TargetName="Box" Property="Background" Value="#473352"/>
+       <Setter TargetName="Box" Property="BorderBrush" Value="#A17AAC"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".48"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style TargetType="CheckBox"><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="Margin" Value="0,5"/></Style>
+  <Style TargetType="RadioButton"><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="Margin" Value="3"/></Style>
+  <Style TargetType="TextBox"><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="Background" Value="#19121F"/><Setter Property="BorderBrush" Value="#5B4568"/><Setter Property="FontFamily" Value="Consolas"/><Setter Property="Padding" Value="9,7"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
+ </Window.Resources>
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="47"/><RowDefinition Height="*"/><RowDefinition Height="63"/></Grid.RowDefinitions>
+  <Border Background="#221A2B" BorderBrush="#4B3956" BorderThickness="0,0,0,1">
+   <DockPanel Margin="18,0">
+    <Button x:Name="CloseButton" DockPanel.Dock="Right" Content="✕" Width="32" MinHeight="28" Padding="0" Background="Transparent" BorderBrush="Transparent" Click="CloseClick" AutomationProperties.Name="Закрыть" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+    <TextBlock DockPanel.Dock="Right" Text="Windows x64" VerticalAlignment="Center" Margin="12,0" FontSize="11" Foreground="#BEAACA"/>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Image Source="Assets/Logo.png" Width="24" Height="24" Margin="0,0,9,0"/><TextBlock Text="Установка Wither" FontWeight="SemiBold" VerticalAlignment="Center"/></StackPanel>
+   </DockPanel>
+  </Border>
+  <Grid Grid.Row="1">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="58*"/><ColumnDefinition Width="42*"/></Grid.ColumnDefinitions>
+   <Grid Grid.Column="0" Margin="31,21,30,17">
+    <Grid.RowDefinitions><RowDefinition Height="41"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <UniformGrid x:Name="Stepper" Columns="5" Rows="1"/>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,4,0">
+     <StackPanel x:Name="ContentBlock" VerticalAlignment="Center" Margin="0,12">
+      <TextBlock x:Name="Eyebrow" Foreground="#D4A9EA" FontSize="11" FontWeight="Bold" Margin="0,0,0,11"/>
+      <TextBlock x:Name="PageTitle" FontSize="39" FontWeight="Bold" LineHeight="43" Margin="0,0,0,10"/>
+      <TextBlock x:Name="PageDetail" Style="{StaticResource Soft}" LineHeight="21" Margin="0,0,0,16"/>
+      <StackPanel x:Name="OptionsPanel" />
+      <TextBlock x:Name="ErrorNotice" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" Foreground="#FFD0AE" Margin="0,9,0,0" Visibility="Collapsed"/>
+     </StackPanel>
+    </ScrollViewer>
+   </Grid>
+   <Grid Grid.Column="1" ClipToBounds="True">
+    <Grid.Background><ImageBrush ImageSource="Assets/Island.jpg" Stretch="UniformToFill" AlignmentX="Right" Viewbox="0.36,0,0.64,1" ViewboxUnits="RelativeToBoundingBox"/></Grid.Background>
+    <Border><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#12201238" Offset="0"/><GradientStop Color="#16180F26" Offset=".45"/><GradientStop Color="#F1170F22" Offset="1"/></LinearGradientBrush></Border.Background></Border>
+    <Border HorizontalAlignment="Right" VerticalAlignment="Top" Background="#C41F162E" BorderBrush="#7A5942A0" BorderThickness="1" CornerRadius="7" Padding="10,5" Margin="0,16,16,0"><TextBlock Text="W I T H E R" FontSize="10" FontWeight="Bold"/></Border>
+    <StackPanel Margin="22,0,17,25" VerticalAlignment="Bottom"><TextBlock x:Name="ArtLabel" Foreground="#E8C7FA" FontSize="10" FontWeight="Bold" Margin="0,0,0,5"/><TextBlock x:Name="ArtHeading" FontSize="25" FontWeight="Bold" Margin="0,0,0,6"/><TextBlock x:Name="ArtDetail" Foreground="#D3BDDF" FontSize="12"/></StackPanel>
+   </Grid>
+  </Grid>
+  <Border Grid.Row="2" Background="#221A2A" BorderBrush="#4B3956" BorderThickness="0,1,0,0" Padding="31,10,19,10">
+   <DockPanel>
+    <Button x:Name="ContinueButton" DockPanel.Dock="Right" Style="{StaticResource Primary}" IsDefault="True" Click="ContinueClick"/>
+    <Button x:Name="BackButton" DockPanel.Dock="Right" Content="Назад" Style="{StaticResource Secondary}" Margin="0,0,10,0" Click="BackClick"/>
+    <TextBlock x:Name="FooterStatus" VerticalAlignment="Center" FontSize="11" Foreground="#CBB5D8"/>
+   </DockPanel>
+  </Border>
+ </Grid>
+</Window>

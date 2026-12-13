@@ -1,0 +1,31 @@
+[
+  {
+    "Id": "1585d14c-6351-4f13-a919-5abe61a9ee87",
+    "Name": "Vanilla 1.21.1",
+    "Minecraft": "1.21.1",
+    "Loader": "Vanilla",
+    "CoverId": "snow",
+    "Preview": {"Prepared": true, "LastLaunch": "2026-12-10T12:00:00Z", "PlayedSeconds": 7200},
+    "MemoryMiB": 4096
+  },
+  {
+    "Id": "267aa26e-0057-43cb-bce1-56e7bc6c429b",
+    "Name": "Fabric 1.21.1",
+    "Minecraft": "1.21.1",
+    "Loader": "Fabric",
+    "CoverId": "mountains",
+    "Provider": "Modrinth",
+    "Preview": {"Prepared": true, "LastLaunch": "2026-12-10T16:00:00Z", "PlayedSeconds": 3600},
+    "LoaderVersion": "0.16.14",
+    "MemoryMiB": 4096
+  },
+  {
+    "Id": "471cfec6-dafd-46f8-b1e6-36920b836cf8",
+    "Name": "Тестовая сборка Forge",
+    "Minecraft": "1.20.1",
+    "Loader": "Forge",
+    "CoverId": "ruins",
+    "Provider": "CurseForge",
+    "MemoryMiB": 6144
+  }
+]
