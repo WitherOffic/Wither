@@ -1,6 +1,7 @@
 #include "serverloader.h"
 #include "worldzip.h"
 #include "packreadiness.h"
+#include "serverresources.h"
 #include <QJsonDocument>
 #include <QVersionNumber>
 
@@ -150,9 +151,9 @@ bool jvmFlag(const QString &arg,Heap &heap) {
     const auto m=memory.match(arg);
     if(m.hasMatch()) {
         int &field=m.captured(1)=="s"?heap.min:heap.max;
-        const int mib=m.captured(2).toInt()*(m.captured(3).toLower()=="g"?1024:1);
+        const qint64 mib=m.captured(2).toLongLong()*(m.captured(3).toLower()=="g"?1024:1);
         if(field || mib>1048576) return false;
-        field=mib;
+        field=int(mib);
         return true;
     }
     static const QRegularExpression tuning(R"(\A-XX:(?:[+-](?:UseG1GC|UseZGC|UseParallelGC|AlwaysPreTouch|DisableExplicitGC|ParallelRefProcEnabled|UnlockExperimentalVMOptions|UseStringDeduplication|PerfDisableSharedMem|UseNUMA|UseLargePages|G1UseAdaptiveIHOP)|(?:ActiveProcessorCount|MaxGCPauseMillis|G1[A-Za-z]+|InitiatingHeapOccupancyPercent|MaxTenuringThreshold|SurvivorRatio|ParallelGCThreads|ConcGCThreads)=[0-9]+[mMgG]?)\z)");
@@ -293,6 +294,9 @@ QString prepare(const QDir &root,const QJsonObject &server,const QJsonObject &ve
     const auto low=loader.min?loader.min:(min?min:personal.min);
     const auto high=loader.max?loader.max:(max?max:personal.max);
     if(high && low>high) return QStringLiteral("Итоговое значение Xms превышает Xmx.");
+    const int memoryLimit=LauncherMemory::safeLimitMiB();
+    if(!ServerResources::withinMemoryLimit(low,high,memoryLimit))
+        return QStringLiteral("Настройки Java загрузчика превышают лимит %1 МБ на этом ПК.").arg(memoryLimit);
     if(!plan.missing.isEmpty()) {
         if(!collectMissing) return QStringLiteral("Не найдена библиотека %1.").arg(plan.missing.first());
         if(!plan.exactBuild) return QStringLiteral("Для восстановления %1 нужна точная версия загрузчика и Minecraft.").arg(plan.missing.first());

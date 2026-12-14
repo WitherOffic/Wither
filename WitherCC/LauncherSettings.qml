@@ -154,7 +154,11 @@ Item {
                             Label { text: prefs.draft.memoryMode===0 ? settings.words("Авто","Auto") : prefs.amount ? String(prefs.amount/1024)+" GB" : "—"; color: settings.theme[16]; font.pixelSize: 19; font.weight: Font.DemiBold }
                         }
                         GridLayout {
-                            Layout.fillWidth: true; Layout.topMargin: 6; columns: width<250 ? 2 : width<438 ? 3 : 6; rowSpacing: 3; columnSpacing: 3
+                            id: presetGrid; readonly property int tileWidth: 94
+                            Layout.fillWidth: true; Layout.topMargin: 6; rowSpacing: 3; columnSpacing: 3
+                            columns: width >= 6*tileWidth+5*columnSpacing ? 6
+                                   : width >= 3*tileWidth+2*columnSpacing ? 3
+                                   : width >= 2*tileWidth+columnSpacing ? 2 : 1
                             Repeater {
                                 model: prefs.presets
                                 delegate: WButton {
@@ -162,15 +166,15 @@ Item {
                                     required property int index
                                     required property int modelData
                                     theme: settings.theme; flatRail: true; selected: prefs.amount===modelData && prefs.draft.memoryMode===1
-                                    Layout.fillWidth: true; Layout.preferredWidth: 52
+                                    Layout.fillWidth: true; Layout.preferredWidth: presetGrid.tileWidth; Layout.minimumWidth: 0
                                     Layout.preferredHeight: Math.max(88,63+caption.implicitHeight)
                                     Layout.minimumHeight: Layout.preferredHeight
-                                    padding: 2
+                                    padding: 2; leftPadding: 3; rightPadding: 3
                                     objectName: "settingsRamPreset-" + preset.index
                                     readonly property bool fitsMemoryLimit: modelData<=prefs.limit
                                     enabled: fitsMemoryLimit
                                     text: modelData===512 ? "512 MB" : modelData/1024+" GB"
-                                    Accessible.name: text+" / "+caption.text
+                                    Accessible.name: text+" / "+caption.text.replace("\n"," ")
                                     Accessible.description: fitsMemoryLimit ? "" :
                                         settings.words("Больше доступного лимита ОЗУ", "Exceeds the available memory budget")
                                     contentItem: ColumnLayout {
@@ -186,7 +190,7 @@ Item {
                                             Layout.preferredHeight: Math.max(30,implicitHeight)
                                             Layout.minimumHeight: Layout.preferredHeight
                                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignTop
-                                            wrapMode: Text.Wrap; elide: Text.ElideNone; textFormat: Text.PlainText
+                                            wrapMode: Text.NoWrap; elide: Text.ElideNone; textFormat: Text.PlainText
                                             font.pixelSize: 10; font.weight: Font.DemiBold
                                             color: settings.theme[16]
                                             text: (settings.en?["Life support","Just enough","Office PC","Gaming\nlaptop","Gaming PC","Flagship"]:["На последнем\nболте","Дедов комп","Ноутбук","Рабочая\nлошадка","Обычный ПК","Супер-ПК"])[preset.index]
@@ -217,7 +221,7 @@ Item {
                     Note {
                         Layout.topMargin: 5
                         text: prefs.invalid ? settings.words("Введите от 0,5 до "+prefs.limit/1024+" GB. Дробное значение должно соответствовать целым MB. 1 GB = 1024 MB.","Enter 0.5 to "+prefs.limit/1024+" GB, in whole MB. 1 GB = 1024 MB.") :
-                              prefs.draft.memoryMode===1 ? settings.words("Доступный лимит Wither: "+prefs.limit/1024+" GB с запасом для Windows. 1 GB = 1024 MB.","Wither limit: "+prefs.limit/1024+" GB, with spare memory for Windows. 1 GB = 1024 MB.") :
+                              prefs.draft.memoryMode===1 ? settings.words("Доступный лимит Wither: "+prefs.limit/1024+" GB с запасом для системы. 1 GB = 1024 MB.","Wither limit: "+prefs.limit/1024+" GB, with spare memory for the system. 1 GB = 1024 MB.") :
                               settings.words("Wither подберёт объём по загрузчику и количеству модов.","Wither selects memory based on the loader and number of mods.")
                         color: prefs.invalid ? settings.theme[18] : settings.theme[15]
                     }
@@ -254,7 +258,13 @@ Item {
                     Choice { objectName: "settingsLanguage"; Accessible.name: settings.tr("LanguageTitle"); model: ["Русский","English (beta)"]; currentIndex: prefs.draft.language; onActivated: i=>prefs.write("language",i) }
                     Note { text: settings.tr("LanguageSubtitle"); Layout.topMargin: 2; Layout.bottomMargin: 2 }
                     TextLine { Layout.topMargin: 5; text: settings.tr("WitherThemeTitle") }
-                    Choice { objectName: "settingsTheme"; Accessible.name: settings.tr("WitherThemeTitle"); model: settings.en?["Lilac Twilight","Glacier Glass","Pine Moss","Ocean Tide · light","Obsidian"]:settings.themeNames; currentIndex: prefs.draft.theme; onActivated: i=>prefs.write("theme",i) }
+                    Choice {
+                        objectName: "settingsTheme"; Accessible.name: settings.tr("WitherThemeTitle")
+                        readonly property var englishBase: ["Lilac Twilight","Glacier Glass","Pine Moss","Ocean Tide · light","Obsidian"]
+                        model: settings.en ? (prefs.seasonalAvailable ? englishBase.concat([prefs.selectedSeasonNameEn]) : englishBase) : settings.themeNames
+                        currentIndex: prefs.appearanceDraftIndex
+                        onActivated: i => prefs.chooseAppearanceTheme(i)
+                    }
                     TextLine { Layout.topMargin: 9; text: settings.tr("AnimationTitle") }
                     Choice { objectName: "settingsMotion"; Accessible.name: settings.tr("AnimationTitle"); model: [settings.tr("MotionWindows"),settings.tr("MotionAlways"),settings.tr("MotionReduced")]; currentIndex: prefs.draft.motion; onActivated: i=>prefs.write("motion",i) }
                     Toggle { objectName: "settingsWinter"; Layout.fillWidth: true; Layout.topMargin: 8; text: settings.tr("WinterDecorTitle"); checked: prefs.draft.winter; onClicked: prefs.write("winter",checked) }

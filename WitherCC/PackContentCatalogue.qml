@@ -143,7 +143,7 @@ Dialog {
                     Head { Layout.fillWidth: true; text: view.selected?.name || "Выбери проект" }
                     Note { visible: !!view.selected; text: view.selected?.desc || "" }
                     Note { visible: !!view.selected; text: view.selected ? "Minecraft "+view.selected.game+" · "+(view.selected.loader || Data.kindNames[view.kind]) : "" }
-                    ComboBox {
+                    WpfSettingsChoice { theme: view.theme;
                         id: versionPicker
                         visible: !!view.selected; Layout.fillWidth: true; objectName: "packCatalogueVersion"
                         model: view.selected?.versions || []; currentIndex: view.versionIndex

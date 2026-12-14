@@ -1,19 +1,28 @@
 #pragma once
 #include "../src/playerhead.h"
+#include <QThread>
 
 namespace PlayerHeadFixture {
 inline QString fakeId() { return QStringLiteral("1234567890ab4def8123456789abcdef"); }
 inline QString fakeHash() { return QString(64,'a'); }
-inline QByteArray wire(const QUrl &url,qint64,ContentTransfer &) {
+inline QByteArray wire(const QUrl &url,qint64,ContentTransfer &task) {
     const auto id=fakeId();
-    if(url==QUrl("https://api.mojang.com/users/profiles/minecraft/Hermit") ||
-       url==QUrl("https://sessionserver.mojang.com/session/minecraft/profile/20200000000040008000000000000001")) {
-        const QString other="20200000000040008000000000000001";
-        if(url.host()=="api.mojang.com") return QJsonDocument(QJsonObject{{"name","Hermit"},{"id",other}}).toJson();
+    const QString hermit="20200000000040008000000000000001";
+    const QString fast="20200000000040008000000000000007";
+    const auto suffix=url.path().section('/',-1);
+    const bool slowPeer=suffix=="Hermit" || suffix==hermit;
+    const bool fastPeer=suffix=="FastPal" || suffix==fast;
+    if((slowPeer || fastPeer) && (url.host()=="api.mojang.com" || url.host()=="sessionserver.mojang.com")) {
+        const QString other=slowPeer?hermit:fast;
+        const QString name=slowPeer?"Hermit":"FastPal";
+        if(url.host()=="api.mojang.com") {
+            if(slowPeer) for(int i=0;i<35 && !task.cancelled();++i) QThread::msleep(20);
+            return QJsonDocument(QJsonObject{{"name",name},{"id",other}}).toJson();
+        }
         const auto skin=QJsonObject{{"url","https://textures.minecraft.net/texture/"+fakeHash()}};
-        const auto body=QJsonDocument(QJsonObject{{"profileName","Hermit"},{"profileId",other},
+        const auto body=QJsonDocument(QJsonObject{{"profileName",name},{"profileId",other},
             {"textures",QJsonObject{{"SKIN",skin}}}}).toJson(QJsonDocument::Compact).toBase64();
-        return QJsonDocument(QJsonObject{{"id",other},{"name","Hermit"},
+        return QJsonDocument(QJsonObject{{"id",other},{"name",name},
             {"properties",QJsonArray{QJsonObject{{"name","textures"},{"value",QString::fromLatin1(body)}}}}}).toJson();
     }
     if(url==QUrl("https://api.mojang.com/users/profiles/minecraft/FreshGuest"))

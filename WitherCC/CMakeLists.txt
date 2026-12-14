@@ -23,7 +23,7 @@ if(NOT WITHER_CC_RELEASE_VERSION STREQUAL "")
         message(FATAL_ERROR "WITHER_CC_RELEASE_VERSION must be a canonical three-part version >= 0.31.0 with up to four digits per part")
     endif()
     set(WITHER_CC_RUNTIME_VERSION "${WITHER_CC_RELEASE_VERSION}")
-    if(WITHER_CC_RELEASE_VERSION STREQUAL "0.40.0")
+    if(NOT WITHER_CC_RELEASE_VERSION VERSION_LESS "0.40.0")
         set(WITHER_CC_PE_PRODUCT_SUFFIX "")
     endif()
     set(WITHER_CC_RELEASE_RESOURCE [=[VALUE "Comments", "@WITHER_CC_RELEASE_MARKER@\0"]=])
@@ -36,16 +36,19 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Quick QuickControls2 Network Concurrent Svg)
 find_package(ZLIB REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
-qt_add_executable(Wither WIN32 MACOSX_BUNDLE src/main.cpp src/settingsbridge.h src/footerapi.h src/creationversions.h src/creationversions.cpp src/winlauncherchrome.h src/winlauncherchrome.cpp src/localprofilestore.h src/journalreport.cpp src/journalreport.h src/skinpreview.cpp src/skinpreview.h src/library.cpp src/library.h src/serverconsole.cpp src/serverconsole.h)
+qt_add_executable(Wither WIN32 MACOSX_BUNDLE src/main.cpp src/settingsbridge.h src/footerapi.h src/seasonaltheme.h src/seasonalclock.h src/creationversions.h src/creationversions.cpp src/winlauncherchrome.h src/winlauncherchrome.cpp src/localprofilestore.h src/journalreport.cpp src/journalreport.h src/skinpreview.cpp src/skinpreview.h src/library.cpp src/library.h src/serverconsole.cpp src/serverconsole.h)
 target_sources(Wither PRIVATE src/discordpresence.cpp src/discordpresence.h tests/discordpresencefixture.h src/discordlink.cpp src/discordlink.h tests/discordlinkfixture.h)
 target_sources(Wither PRIVATE src/windowseditions.cpp src/windowseditions.h src/launchertray.cpp src/launchertray.h tests/launchertesttrayitems.cpp)
 file(GLOB chat_emoji_assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "assets/chat-emoji/*.png" "assets/chat-emoji/*.txt" "assets/chat-emoji/*.md")
 file(GLOB workshop_assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "assets/cosmetics/*.png" "assets/cosmetics/*.jpg")
 set_source_files_properties(WitherDisplayFont.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_qml_module(Wither URI Wither QML_FILES
-    Main.qml InstallationProgress.qml MessageNotice.qml ChatEmojiPicker.qml ChatText.qml ChatEmoji.js ShareRecipient.qml WpfSettingsChoice.qml WitherHint.qml ModrinthBrowser.qml HeadingShift.qml WorkspaceMotion.qml WMenu.qml LauncherSettings.qml LauncherSettingsState.qml LauncherSettingsStrings.js WinterTrim.qml Snowfall.qml WDialog.qml Library.qml LibraryCard.qml WitherDisplayFont.qml WitherDisplayTitle.qml LibraryGlyph.qml LibraryArtwork.js WButton.qml PackEntry.qml PackActions.qml PackContent.qml PackContentCatalogue.qml PackContentData.js PackUpdates.qml PreviewPage.qml JournalPage.qml ScreenshotsPage.qml DiagnosticsState.qml FriendsCenter.qml FriendRequestsDialog.qml FriendsState.qml FriendsDialog.qml NicknameMiniCard.qml PlayerPortrait.qml OwnProfile.qml ProfileState.qml AccountDialogs.qml SocialHero.qml ProfileDialog.qml ProgressPage.qml ProgressState.qml ProgressLogic.js ProgressCatalog.js AchievementIcon.qml RankBadge.qml WorkshopPage.qml WorkshopArt.qml WorkshopStore.qml WorkshopCatalog.js PackDialog.qml GameOptions.qml ServerPreview.qml ServerDataPages.qml ServerEntry.qml ServerEntryDialog.qml ServerSetupDialog.qml ServerCoverDialog.qml ServerCoverData.js GuideWelcome.qml GuidePortal.qml GuideOverlay.qml GuideData.js
+    Main.qml GlobalLoadingStrip.qml InstallationProgress.qml MessageNotice.qml ChatEmojiPicker.qml ChatText.qml ChatEmoji.js ShareRecipient.qml WpfSettingsChoice.qml WitherCheck.qml WitherHint.qml ModrinthBrowser.qml HeadingShift.qml WorkspaceMotion.qml WMenu.qml LauncherSettings.qml LauncherSettingsState.qml LauncherSettingsStrings.js SeasonalChrome.qml WinterTrim.qml Snowfall.qml WDialog.qml Library.qml LibraryCard.qml WitherDisplayFont.qml WitherDisplayTitle.qml LibraryGlyph.qml LibraryArtwork.js WButton.qml PackEntry.qml PackActions.qml PackContent.qml PackContentCatalogue.qml PackContentData.js PackUpdates.qml PreviewPage.qml JournalPage.qml ScreenshotsPage.qml DiagnosticsState.qml FriendsCenter.qml FriendRequestsDialog.qml FriendsState.qml FriendsDialog.qml NicknameMiniCard.qml PlayerPortrait.qml OwnProfile.qml ProfileState.qml AccountDialogs.qml SocialHero.qml ProfileDialog.qml ProgressPage.qml ProgressState.qml ProgressLogic.js ProgressCatalog.js AchievementIcon.qml RankBadge.qml WorkshopPage.qml WorkshopArt.qml WorkshopStore.qml WorkshopCatalog.js PackDialog.qml GameOptions.qml ServerPreview.qml ServerDataPages.qml ServerEntry.qml ServerEntryDialog.qml ServerSetupDialog.qml ServerCoverDialog.qml ServerCoverData.js GuideWelcome.qml GuidePortal.qml GuideOverlay.qml GuideData.js
     RESOURCES ${chat_emoji_assets} assets/social/founder-seal.svg assets/social/founder-frame.svg assets/training/mountains-sunset.png assets/training/pines-night.png assets/training/desert-sunset.png assets/training/desert-night.png assets/server/covers/mountains/dawn.jpg assets/server/covers/mountains/day.jpg assets/server/covers/mountains/sunset.jpg assets/server/covers/mountains/night.jpg assets/server/covers/ruins/dawn.jpg assets/server/covers/ruins/day.jpg assets/server/covers/ruins/sunset.jpg assets/server/covers/ruins/night.jpg assets/server/covers/pines/dawn.jpg assets/server/covers/pines/day.jpg assets/server/covers/pines/sunset.jpg assets/server/covers/pines/night.jpg assets/server/covers/desert/dawn.jpg assets/server/covers/desert/day.jpg assets/server/covers/desert/sunset.jpg assets/server/covers/desert/night.jpg assets/server/covers/snow/dawn.jpg assets/server/covers/snow/day.jpg assets/server/covers/snow/sunset.jpg assets/server/covers/snow/night.jpg assets/server/covers/mushrooms/dawn.jpg assets/server/covers/mushrooms/day.jpg assets/server/covers/mushrooms/sunset.jpg assets/server/covers/mushrooms/night.jpg assets/server/covers/coast/dawn.jpg assets/server/covers/coast/day.jpg assets/server/covers/coast/sunset.jpg assets/server/covers/coast/night.jpg assets/server/covers/swamp/dawn.jpg assets/server/covers/swamp/day.jpg assets/server/covers/swamp/sunset.jpg assets/server/covers/swamp/night.jpg assets/server/covers/cherry/dawn.jpg assets/server/covers/cherry/day.jpg assets/server/covers/cherry/sunset.jpg assets/server/covers/cherry/night.jpg assets/server/covers/islands/dawn.jpg assets/server/covers/islands/day.jpg assets/server/covers/islands/sunset.jpg assets/server/covers/islands/night.jpg assets/server/pines.jpg assets/server/mod-catalogue.png assets/pack/ram-0.png assets/pack/ram-1.png assets/pack/ram-2.png assets/pack/ram-3.png assets/pack/ram-4.png assets/pack/ram-5.png assets/pack/snow.jpg assets/social/copper.png assets/social/cherry.png assets/social/amethyst.jpg assets/social/frost.jpg assets/social/aurora.jpg assets/social/friends.jpg assets/social/profile.jpg assets/social/rank-1.png assets/java.jpg assets/bedrock.jpg assets/horizon.jpg
               assets/Inter-Variable.ttf assets/OFL-Inter.txt assets/Manrope-Variable.ttf assets/OFL-Manrope.txt assets/WitherBrand.png assets/social/friend-pack.jpg)
+file(GLOB seasonal_chrome_art CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "assets/seasonal/*.svg" "assets/seasonal/*.png")
+qt_add_resources(Wither "seasonal_chrome" PREFIX "/qt/qml/Wither" FILES ${seasonal_chrome_art})
 # The stock winter frames are already in the base bundle; keep seasonal additions separate.
 file(GLOB server_seasonal_sunsets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "assets/server/covers/*/*/sunset.jpg")
 if(server_seasonal_sunsets)
@@ -87,19 +90,40 @@ target_include_directories(Wither PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(WIN32)
     target_link_libraries(Wither PRIVATE bcrypt ncrypt crypt32 gdi32 user32)
 else()
-    find_package(OpenSSL QUIET COMPONENTS Crypto)
+    if(APPLE)
+        # macOS must ship relay AES-GCM and update Ed25519 without Homebrew at runtime.
+        set(OPENSSL_USE_STATIC_LIBS TRUE)
+        find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+        if(NOT OPENSSL_CRYPTO_LIBRARY MATCHES "[.]a$")
+            message(FATAL_ERROR "macOS Wither requires static OpenSSL 3 libcrypto.a")
+        endif()
+        foreach(_wither_arch IN LISTS CMAKE_OSX_ARCHITECTURES)
+            execute_process(
+                COMMAND /usr/bin/lipo -verify_arch "${_wither_arch}" "${OPENSSL_CRYPTO_LIBRARY}"
+                RESULT_VARIABLE _wither_crypto_arch)
+            if(NOT _wither_crypto_arch STREQUAL "0")
+                message(FATAL_ERROR "libcrypto.a has no slice for ${_wither_arch}")
+            endif()
+        endforeach()
+    else()
+        find_package(OpenSSL QUIET COMPONENTS Crypto)
+    endif()
     if(OpenSSL_FOUND)
         target_compile_definitions(Wither PRIVATE WITHER_RELAY_OPENSSL)
         target_link_libraries(Wither PRIVATE OpenSSL::Crypto)
     endif()
 endif()
 if(WIN32)
-    # Private, opt-in operations tool. Never installed and never run by CTest.
-    qt_add_executable(wither-production-check EXCLUDE_FROM_ALL tests/witherproductioncheck.cpp
-        src/minecraftauthcontroller.cpp src/minecraftauthcontroller.h src/minecraftauth.cpp
-        src/minecraftsessionstore.cpp src/witherhttp.cpp src/accountprogress.cpp src/accountprogress.h
-        src/friendsroster.cpp src/friendnickname.cpp src/unreadcounts.cpp)
-    target_link_libraries(wither-production-check PRIVATE Qt6::Gui Qt6::Network Qt6::Concurrent ZLIB::ZLIB crypt32 bcrypt)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/witherproductioncheck.cpp"
+       AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/witherproductionread.h"
+       AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/witherproductiongame.h")
+        # Private, opt-in operations tool. Never installed and never run by CTest.
+        qt_add_executable(wither-production-check EXCLUDE_FROM_ALL tests/witherproductioncheck.cpp
+            src/minecraftauthcontroller.cpp src/minecraftauthcontroller.h src/minecraftauth.cpp
+            src/minecraftsessionstore.cpp src/witherhttp.cpp src/accountprogress.cpp src/accountprogress.h
+            src/friendsroster.cpp src/friendnickname.cpp src/unreadcounts.cpp)
+        target_link_libraries(wither-production-check PRIVATE Qt6::Gui Qt6::Network Qt6::Concurrent ZLIB::ZLIB crypt32 bcrypt)
+    endif()
     enable_language(RC)
     configure_file(src/witherapp.rc.in "${CMAKE_CURRENT_BINARY_DIR}/witherapp.rc" @ONLY)
     set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/witherapp.rc" PROPERTIES
@@ -171,6 +195,10 @@ target_sources(Wither PRIVATE src/launcherupdatecheck.cpp src/launcherupdatechec
 configure_file(src/previewconfig.h.in "${CMAKE_CURRENT_BINARY_DIR}/previewconfig.h" @ONLY)
 include(CTest)
 if(BUILD_TESTING)
+    qt_add_executable(seasonal-clock-tests tests/seasonal-clock-tests.cpp src/seasonaltheme.h src/seasonalclock.h)
+    target_include_directories(seasonal-clock-tests PRIVATE src)
+    target_link_libraries(seasonal-clock-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Network)
+    add_test(NAME seasonal-server-clock COMMAND seasonal-clock-tests)
     qt_add_executable(servercurse-tests tests/servercurse-tests.cpp src/servercurseforge.cpp)
     target_link_libraries(servercurse-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Network ZLIB::ZLIB)
     add_test(NAME server-curseforge-manual COMMAND servercurse-tests)

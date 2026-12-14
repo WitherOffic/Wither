@@ -1,5 +1,5 @@
 #pragma once
-#include "packfiles.h"
+#include "javagamepath.h"
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
 #include <memory>
@@ -42,9 +42,12 @@ public:
         if(!canRemove() || !dir_->remove())
             qWarning("A Forge JVM scratch directory could not be safely removed.");
     }
-    bool configure(QProcessEnvironment &env,QStringList &args) const {
+    bool configure(QProcessEnvironment &env,QStringList &args,const QString &workingDirectory={}) const {
         if(!valid_ || !ownedDirectory()) return false;
         const auto scratch=QDir::toNativeSeparators(dir_->path());
+        const auto property=workingDirectory.isEmpty()?scratch:
+            QDir::toNativeSeparators(JavaGamePath::argument(workingDirectory,dir_->path()));
+        if(property.isEmpty()) return false;
         for(const auto &key:env.keys()) {
             const auto upper=key.toUpper();
             if(upper=="TEMP" || upper=="TMP" || upper=="TMPDIR") env.remove(key);
@@ -52,7 +55,7 @@ public:
         env.insert("TEMP",scratch);
         env.insert("TMP",scratch);
         env.insert("TMPDIR",scratch);
-        args.append("-Djava.io.tmpdir="+scratch);
+        args.append("-Djava.io.tmpdir="+property);
         return true;
     }
 };

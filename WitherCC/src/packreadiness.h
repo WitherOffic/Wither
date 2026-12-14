@@ -1,6 +1,9 @@
 #pragma once
 #include "packcontentfiles.h"
 #include <QSysInfo>
+#ifdef Q_OS_MACOS
+#include <sys/sysctl.h>
+#endif
 
 namespace PackReadiness {
 constexpr qint64 Budget=4LL*1024*1024*1024;
@@ -74,6 +77,26 @@ inline QString canonicalArch(const QString &name) {
     if(name=="arm64" || name=="aarch64") return "arm64";
     return {};
 }
+// The launcher updater uses its build architecture. Game artifacts instead
+// follow the hardware on macOS, including when Wither itself runs in Rosetta.
+inline QString gameArchitectureForHost(const QString &build,bool mac,bool armHardware,bool translated) {
+    return mac && (armHardware || translated) ? QStringLiteral("arm64") : canonicalArch(build);
+}
+inline QString gameArchitecture() {
+    const auto build=QSysInfo::buildCpuArchitecture();
+#ifdef Q_OS_MACOS
+    const auto flag=[](const char *name){
+        int value=0;
+        size_t bytes=sizeof(value);
+        return sysctlbyname(name,&value,&bytes,nullptr,0)==0 && bytes==sizeof(value) && value==1;
+    };
+    static const bool translated=flag("sysctl.proc_translated");
+    static const bool armHardware=flag("hw.optional.arm64");
+    return gameArchitectureForHost(build,true,armHardware,translated);
+#else
+    return gameArchitectureForHost(build,false,false,false);
+#endif
+}
 // Unknown selectors are not evaluated; a regex or feature flag from a local manifest cannot run in this scan.
 inline Applicability applicable(const QJsonObject &spec,const QString &os,const QString &arch) {
     if(!spec.contains("rules")) return Applies;
@@ -109,17 +132,25 @@ inline QString nativeClassifier(const QJsonObject &spec,const QString &os,const 
         if(arch!="x86" && arch!="x86_64") return {};
         classifier.replace(QStringLiteral("$" "{arch}"),arch=="x86"?"32":"64");
     }
+    if(os=="osx" && arch=="arm64" && !classifier.isEmpty() && !classifier.endsWith("-arm64")) {
+        const auto candidate=classifier+"-arm64";
+        if(spec["downloads"].toObject()["classifiers"].toObject().contains(candidate)) return candidate;
+    }
     return classifier;
 }
 
-inline QJsonObject manifestFor(const QString &instance,const QString &version,const QString &loader,QString &notice) {
+inline QJsonObject manifestFor(const QString &instance,const QString &version,const QString &loader,QString &notice,const QString &runtime={}) {
     const auto fail=[&](const QString &message){notice=message; return QJsonObject{};};
     if(!WorldZip::safeName(version)) return fail(QStringLiteral("Версия Minecraft не подходит для проверки."));
     if(loader.compare("Vanilla",Qt::CaseInsensitive)!=0)
         return fail(QStringLiteral("Проверка загрузчика %1 ещё не подключена.").arg(loader));
     if(instance.isEmpty() || !PackFiles::plainDirectoryTree(instance))
         return fail(QStringLiteral("Файлы игры в этой сборке ещё не подготовлены."));
-    const auto game=QDir(instance).filePath("game");
+    static const QRegularExpression sharedRuntimeName(QStringLiteral(R"(\A(?:vanilla|fabric|quilt|forge|neoforge)-runtime-[0-9a-f]{24}\z)"));
+    const QFileInfo shared(runtime);
+    if(!runtime.isEmpty() && (!shared.isAbsolute() || shared.absolutePath()!=QDir(instance).absolutePath() ||
+       !sharedRuntimeName.match(shared.fileName()).hasMatch())) return fail(QStringLiteral("Недопустимый путь локального Minecraft."));
+    const auto game=runtime.isEmpty()?QDir(instance).filePath("game"):runtime;
     if(!PackFiles::plainDirectoryTree(game))
         return fail(QStringLiteral("Папка игры пуста или недоступна."));
     const auto base="versions/"+version+"/"+version;
@@ -263,13 +294,13 @@ inline State presentJar(const QString &game,const QString &rel,qint64 expected) 
         (expected<0 || info.size()==expected)?Match:Unreadable;
 }
 
-inline QVariantMap scan(const QString &instance,const QString &version,const QString &loader,const QString &build,ContentTransfer &meter) {
+inline QVariantMap scan(const QString &instance,const QString &version,const QString &loader,const QString &build,ContentTransfer &meter,const QString &runtime={}) {
     if(meter.cancelled()) return {};
     QString notice;
     const auto kind=loaderKind(loader);
-    const auto obj=manifestFor(instance,version,kind.isEmpty()?loader:QStringLiteral("Vanilla"),notice);
+    const auto obj=manifestFor(instance,version,kind.isEmpty()?loader:QStringLiteral("Vanilla"),notice,runtime);
     if(obj.isEmpty()) return {{"notice",notice}};
-    const auto game=QDir(instance).filePath("game");
+    const auto game=runtime.isEmpty()?QDir(instance).filePath("game"):runtime;
     const auto base="versions/"+version+"/"+version;
     const auto profile=kind.isEmpty()?LoaderProfile{}:readLoader(game,kind,version,build);
     qint64 budget=Budget;
@@ -335,7 +366,7 @@ inline QVariantMap scan(const QString &instance,const QString &version,const QSt
         copyable(indexState,"assets/indexes/"+idxId+".json",idx["size"].toInteger(-1),idx["sha1"].toString());
     const auto declared=obj["libraries"].toArray();
     QSet<QString> libPaths;
-    const auto os=hostOs(), arch=canonicalArch(QSysInfo::buildCpuArchitecture());
+    const auto os=hostOs(), arch=gameArchitecture();
     for(qsizetype i=0;i<declared.size();++i) {
         if(meter.cancelled()) return {};
         if(i>=10000) {libraries.skip+=declared.size()-i;break;}

@@ -39,8 +39,8 @@ Dialog {
     readonly property var earned: publicData?.privateProfile ? [] : Progress.known(publicData?.awards || [])
     readonly property alias storeModel: store
     WorkshopStore { id: store; account: view.previewAccount; previewLevel: view.previewLevel; live: view.liveWorkshop; service: view.service }
-    readonly property var catalog: store.catalog
-    readonly property var previewOffer: store.find(previewId)
+    readonly property var catalog: store.displayCatalog
+    readonly property var previewOffer: store.findForPreview(previewId)
     readonly property var purchaseOffer: store.find(purchaseId)
     property var confirmedOutfit: ({})
     readonly property var outfit: liveWorkshop && previewAccount ? confirmedOutfit : ({})
@@ -59,7 +59,7 @@ Dialog {
     readonly property var filtered: catalog.filter(c=>(!slot || c.slot===slot) && (!rarity || c.rarity===rarity) && (!collection || store.owned(c.id)))
     function isEquipped(item: var): bool { return store.worn(item.slot)?.id===item.id }
     function tryOffer(id: string) {
-        const item=store.find(id)
+        const item=store.findForPreview(id)
         if (!store.account || !item || isEquipped(item)) return
         previewId=previewId===id ? "" : id
     }

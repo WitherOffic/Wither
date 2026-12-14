@@ -3,6 +3,7 @@
 #include "../src/packpending.h"
 #include "../src/modjarcache.h"
 #include "../src/modpackcatalog.h"
+#include "../src/packfiles.h"
 #include <QEventLoop>
 #include <QCoreApplication>
 #include <QEvent>
@@ -133,7 +134,9 @@ inline int run() {
     Library fresh;
     if(id.isEmpty() || calls!=2 || !fresh.setOwnedPath(catalog) || fresh.count()!=1) return 14;
     const auto p=fresh.previewPack(id);
-    const auto instance=instances+"/"+id,game=instance+"/game/";
+    const auto instance=PackFiles::ensureFolder(root.filePath("local"),id,false);
+    if(instance.isEmpty() || QFileInfo(instance).fileName()==id) return 16;
+    const auto game=instance+"/game/";
     if(p["game"]!="1.20.1" || p["loader"]!="Forge" || p["build"]!="1.20.1-47.2.0" ||
        p["pendingFiles"].toInt()!=0 || p["name"]!="New" || p["prepared"].toBool()) return 15;
     if(readFile(game+"mods/a.jar")!=mod || readFile(game+"options.txt")!="music:0" ||
@@ -156,7 +159,9 @@ inline int run() {
         calls=0; id.clear();
         if(!library.importInspectedArchive(url,name,false,fingerprint)) return false;
         loop.exec();
-        return !id.isEmpty() && readFile(instances+"/"+id+"/game/mods/a.jar")==mod;
+        const auto cachedInstance=PackFiles::ensureFolder(root.filePath("local"),id,false);
+        return !cachedInstance.isEmpty() && QFileInfo(cachedInstance).fileName()!=id &&
+               readFile(cachedInstance+"/game/mods/a.jar")==mod;
     };
     mode=Offline; // config still uses its two routes; the JAR route must not be used.
     if(!importAgain("Cached") || calls!=2 || readFile(game+"mods/a.jar")!="changed in original") return 22;

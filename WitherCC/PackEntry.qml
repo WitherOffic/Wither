@@ -69,6 +69,7 @@ Dialog {
             view.catalogBusy=false; view.notice=result.error || ""
             if(view.notice) return
             view.catalogPage=result.page || 0; view.catalogNext=!!result.hasNext
+            view.catalogueStale=false
             const previous=view.catalogPage>0?view.catalogRows:[]
             const known=new Set(previous.map(p=>p.slug))
             view.catalogRows=previous.concat(Array.from(result.rows || []).filter(p=>!known.has(p.slug)))
@@ -120,7 +121,8 @@ Dialog {
         const query = gameFilter.trim().toLowerCase()
         return query ? rows.filter(game => game.toLowerCase().includes(query)) : rows
     }
-    readonly property string selectedGame: testVersions ? (games.includes(fixtureGames[gameIndex]) ? fixtureGames[gameIndex] : "") :
+    readonly property string selectedGame: gameFilter.trim() && gameFilter.trim() !== currentChosenGame ? "" : currentChosenGame
+    readonly property string currentChosenGame: testVersions ? (games.includes(fixtureGames[gameIndex]) ? fixtureGames[gameIndex] : "") :
         currentCatalogue && requestedGame && versionCatalog.game === requestedGame && games.includes(requestedGame) ? requestedGame : ""
     readonly property var builds: !testVersions ? (selectedGame && !versionsBusy ? Array.from(versionCatalog.builds || []) : []) : (({
         Vanilla:[], Fabric:["0.16.14","0.16.10"], Forge:gameIndex===2?["14.23.5.2860","14.23.5.2859"]:["47.4.0","47.3.0"],
@@ -183,6 +185,7 @@ Dialog {
     ]
     readonly property bool liveCatalog: !libraryModel.fixtureMode && mrpackDownloadAvailable
     property bool catalogBusy: false
+    property bool catalogueStale: false
     property bool catalogImport: false
     property var catalogRows: []
     property var liveProject: null
@@ -191,7 +194,7 @@ Dialog {
     readonly property var filtered: liveCatalog ? catalogRows : projects.filter(p => p.name.toLowerCase().includes(searchText.trim().toLowerCase()) ||
                                                            p.slug.includes(searchText.trim().toLowerCase()))
     readonly property var chosen: liveCatalog ? liveProject : projects.find(p=>p.slug===chosenSlug)
-    Timer { id: searchDelay; interval: 400; onTriggered: view.loadCatalog(0) }
+    Timer { id: searchDelay; interval: 300; onTriggered: view.loadCatalog(0) }
     readonly property string titleLabel: ({
         source:"Добавить сборку", create:"Создать сборку", file:friendZipOnly?"Импорт сборки друга":curseOnly?"Импорт CurseForge":"Импорт сборки",
         catalogue:"Каталог Modrinth", release:"Выбрать версию Modrinth"
@@ -259,14 +262,14 @@ Dialog {
         return !!name
     }
     function showCatalogue() {
-        searchText=""; notice=""; chosenSlug=""; liveProject=null; stage="catalogue"
+        searchText=""; notice=""; chosenSlug=""; liveProject=null; catalogRows=[]; catalogueStale=false; stage="catalogue"
         if(liveCatalog) loadCatalog(0)
         else if(filtered.length) selectProject(filtered[0].slug)
     }
     function editCatalogueQuery(value: string) {
         searchText=value
         if(liveCatalog) {
-            libraryModel.clearLiveModpack(); liveProject=null; catalogBusy=true
+            libraryModel.clearLiveModpack(); catalogueStale=true; catalogBusy=true
             searchDelay.restart()
         } else if (!filtered.length) {
             chosenSlug=""; releaseIndex=-1
@@ -275,19 +278,19 @@ Dialog {
         }
     }
     function reviewCatalogueRelease() {
-        if (stage!=="catalogue" || catalogBusy || !chosen?.versions?.[releaseIndex]) return
+        if (stage!=="catalogue" || catalogueStale || catalogBusy || !chosen?.versions?.[releaseIndex]) return
         releaseBack="catalogue"; confirmed=false; packName=chosen.name; stage="release"
     }
     function loadCatalog(page: int) {
         if(!liveCatalog || stage!=="catalogue" || zipImporting) return
-        searchDelay.stop(); notice=""; liveProject=null
-        if(!page) { catalogRows=[]; catalogPage=0; catalogNext=false }
+        searchDelay.stop(); notice=""
+        if(!page) { catalogueStale=true; catalogPage=0; catalogNext=false }
         catalogBusy=libraryModel.searchLiveModpacks(searchText,page)
         if(!catalogBusy) notice="Не удалось начать поиск сборок."
     }
     function selectProject(slug: string): bool {
         if(liveCatalog) {
-            if(catalogBusy || stage!=="catalogue" || !catalogRows.some(row=>row.slug===slug)) return false
+            if(catalogBusy || catalogueStale || stage!=="catalogue" || !catalogRows.some(row=>row.slug===slug)) return false
             searchDelay.stop(); notice=""; chosenSlug=slug; liveProject=null
             catalogBusy=libraryModel.inspectLiveModpack(slug,false)
             if(!catalogBusy) notice=libraryModel.jobNotice || "Не удалось проверить выпуски."
@@ -363,7 +366,7 @@ Dialog {
         Rectangle {
             x: 18; y: 16; width: 40; height: 40
             radius: 10; color: view.theme[12]; border.color: view.theme[5]
-            LibraryGlyph { anchors.centerIn: parent; name: view.stage === "catalogue" ? "Layers" : view.stage === "source" || view.stage === "create" ? "Add" : "TrayDownload"; ink: view.theme[16]; width: 19; height: 19 }
+            LibraryGlyph { anchors.centerIn: parent; name: view.stage === "catalogue" ? "ModrinthMark" : view.stage === "source" || view.stage === "create" ? "Add" : "TrayDownload"; ink: view.theme[16]; width: 19; height: 19 }
         }
         WitherDisplayTitle {
             color: view.theme[14]
@@ -394,7 +397,7 @@ Dialog {
             text: view.stage === "source" ? "Найти сборку" : view.stage === "create" ? "Создать" :
                 view.stage === "catalogue" ? "Установить версию" : view.stage === "release" ? "Установить" : view.curseOnly && libraryModel.fixtureMode ? "Продолжить" : "Импортировать"
             enabled: !view.zipImporting && !view.inspectingArchive && !view.catalogBusy && (view.stage === "source" ? !!view.linkText.trim() : view.stage === "create" ? view.createAvailable :
-                view.stage === "catalogue" ? !!view.chosen?.versions?.[view.releaseIndex] :
+                view.stage === "catalogue" ? !view.catalogueStale && !!view.chosen?.versions?.[view.releaseIndex] :
                 view.stage === "file" && !libraryModel.fixtureMode ? (view.sharedZip ? !!view.archivePreview.fingerprint && (!(view.downloadsMrpack || view.friendZipOnly) || view.confirmed) : !!view.inspectedManifest.fingerprint && !!view.packName.trim()) :
                 view.confirmed && (view.stage === "file" ? !!view.archiveTitle : !!view.chosen))
             highlightedAction: true
@@ -417,7 +420,7 @@ Dialog {
         Layout.fillWidth: true; color: view.theme[14]; placeholderTextColor: view.theme[15]
         background: Rectangle { radius: 8; color: view.theme[11]; border.color: parent.activeFocus ? view.theme[16] : view.theme[5] }
     }
-    component Select: ComboBox {
+    component Select: WpfSettingsChoice { theme: view.theme;
         Layout.fillWidth: true; palette.buttonText: view.theme[14]; palette.text: view.theme[14]; palette.window: view.theme[3]; palette.base: view.theme[3]
         background: Rectangle { radius: 8; color: view.theme[11]; border.color: view.theme[5] }
     }
@@ -512,16 +515,6 @@ Dialog {
                         background: Rectangle { radius: 8; color: view.theme[4]; border.color: nameField.activeFocus ? view.theme[16] : view.theme[5] }
                     }
                 }
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 4
-                    Note { text: view.english ? "Search by version" : "Поиск по версиям" }
-                    Field {
-                        id: versionFilter; objectName: "packEntryVersionFilter"; implicitHeight: 34
-                        Accessible.name: view.english ? "Search by version" : "Поиск по версиям"
-                        maximumLength: 64; text: view.gameFilter; onTextEdited: view.gameFilter = text; onAccepted: view.selectExactVersion()
-                        background: Rectangle { radius: 8; color: view.theme[4]; border.color: versionFilter.activeFocus ? view.theme[16] : view.theme[5] }
-                    }
-                }
                 RowLayout {
                     Layout.fillWidth: true; Layout.preferredHeight: 33; spacing: 6
                     CheckBox {
@@ -553,11 +546,45 @@ Dialog {
                     Note { text: view.english ? "Minecraft version" : "Версия Minecraft" }
                     WpfSettingsChoice {
                         theme: view.theme; Layout.fillWidth: true; implicitHeight: 34
+                        id: gamePicker
                         objectName: "packEntryGame"; Accessible.name: view.english ? "Minecraft version" : "Версия Minecraft"
-                        model: view.games; enabled: count > 0
+                        Accessible.description: view.english ? "Type to filter, or choose a version from the list." : "Введи часть версии или выбери её из списка."
+                        editable: true
+                        model: view.games
+                        enabled: !view.zipImporting && !view.inspectingArchive && (view.testVersions || view.currentCatalogue)
                         currentIndex: view.games.indexOf(view.selectedGame)
-                        displayText: currentIndex < 0 ? (view.versionsBusy && !count ? (view.english ? "Loading…" : "Загрузка…") : "") : currentText
-                        onActivated: index => view.chooseGame(index)
+                        contentItem: TextField {
+                            id: gameEditor
+                            objectName: "packEntryGameEditor"
+                            Accessible.name: gamePicker.Accessible.name
+                            text: view.gameFilter || view.selectedGame
+                            placeholderText: view.versionsBusy && !gamePicker.count
+                                ? (view.english ? "Loading…" : "Загрузка…")
+                                : (view.english ? "Type or choose a version" : "Введи или выбери версию")
+                            maximumLength: 64
+                            selectByMouse: true
+                            font: gamePicker.font
+                            padding: 0
+                            color: view.theme[14]
+                            placeholderTextColor: view.theme[15]
+                            verticalAlignment: Text.AlignVCenter
+                            background: null
+                            onTextEdited: {
+                                view.gameFilter = text
+                                if (view.games.length > 0) gamePicker.popup.open()
+                                else gamePicker.popup.close()
+                            }
+                            Keys.onPressed: event => {
+                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !gamePicker.popup.visible) {
+                                    view.selectExactVersion()
+                                    event.accepted = true
+                                }
+                            }
+                        }
+                        onActivated: index => {
+                            view.chooseGame(index)
+                            view.gameFilter = ""
+                        }
                     }
                 }
                 ColumnLayout {
@@ -584,7 +611,7 @@ Dialog {
                         onActivated: index => view.buildIndex = index
                     }
                 }
-                CheckBox { visible: libraryModel.fixtureMode; text: "Подготовить сборку сразу"; checked: view.autoPrepare; palette.windowText: view.theme[14]; onToggled: view.autoPrepare = checked }
+                WitherCheck { theme: view.theme; visible: libraryModel.fixtureMode; text: "Подготовить сборку сразу"; checked: view.autoPrepare; palette.windowText: view.theme[14]; onToggled: view.autoPrepare = checked }
                 Note {
                     objectName: "packEntryVersionsHint"; text: view.versionsHint
                     visible: view.versionsBusy || (!view.testVersions && (!view.versionCatalog || !!view.versionCatalog.notice || !view.games.length ||
@@ -612,8 +639,8 @@ Dialog {
                                 color: view.theme[16]; font.pixelSize: 17; font.bold: true
                             }
                         }
-                        RowLayout {
-                            Layout.fillWidth: true; spacing: 4
+                        GridLayout {
+                            Layout.fillWidth: true; rowSpacing: 4; columnSpacing: 4; columns: width >= 500 ? 6 : width >= 248 ? 3 : width >= 164 ? 2 : 1
                             Repeater {
                                 model: view.ramPresets
                                 delegate: Action {
@@ -629,7 +656,7 @@ Dialog {
                                     enabled: modelData <= view.ramLimit
                                     Accessible.name: text + " / " + caption.replace("\n"," ")
                                     Layout.fillWidth: true; Layout.preferredWidth: 80; Layout.minimumWidth: 0
-                                    Layout.preferredHeight: 89; padding: 3
+                                    Layout.preferredHeight: 89; padding: 3; leftPadding: 3; rightPadding: 3
                                     background: Rectangle {
                                         radius: 10
                                         color: preset.selected ? view.theme[13] : preset.hovered && preset.enabled ? view.theme[12] : "transparent"
@@ -643,8 +670,8 @@ Dialog {
                                         }
                                         Label { text: preset.text; Layout.alignment: Qt.AlignHCenter; font.pixelSize: 12; font.bold: true; color: view.theme[14] }
                                         Text {
-                                            text: preset.caption; Layout.fillWidth: true; Layout.preferredHeight: 24
-                                            horizontalAlignment: Text.AlignHCenter; maximumLineCount: 2; wrapMode: Text.NoWrap; elide: Text.ElideRight
+                                            objectName: "packEntryRamPresetCaption" + preset.index; text: preset.caption; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: 26
+                                            horizontalAlignment: Text.AlignHCenter; maximumLineCount: 2; wrapMode: Text.NoWrap; elide: preset.index === 0 ? Text.ElideNone : Text.ElideRight
                                             font.pixelSize: 10; font.weight: Font.DemiBold; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 8
                                             color: view.theme[16]
                                         }
@@ -710,7 +737,7 @@ Dialog {
                         }
                     }
                 }
-                CheckBox {
+                WitherCheck { theme: view.theme;
                     objectName: "packEntryArchiveTrust"; visible: ((libraryModel.fixtureMode || view.friendZipOnly) && !!view.archiveTitle) || view.downloadsMrpack
                     text: view.friendZipOnly ? "Понимаю риск и согласен продолжить" : view.downloadsMrpack ? "Доверяю архиву и разрешаю скачать файлы" : "Доверяю источнику сборки"
                     enabled: !view.zipImporting; palette.windowText: view.theme[14]
@@ -729,6 +756,7 @@ Dialog {
                     releaseIndex: view.releaseIndex
                     query: view.searchText
                     busy: view.catalogBusy
+                    stale: view.catalogueStale
                     notice: view.notice
                     hasNext: view.liveCatalog && view.catalogNext
                     onQueryEdited: text => view.editCatalogueQuery(text)
@@ -761,7 +789,7 @@ Dialog {
                 Field { visible: view.liveCatalog; enabled: !view.zipImporting; maximumLength: 84
                     text:view.packName; onTextEdited: view.packName=text }
                 Note { text: view.liveCatalog ? "Скачиваются файлы выбранного выпуска. Minecraft и Java пока не устанавливаются." : "Сборка может содержать исполняемые моды. Подтверди, что доверяешь источнику." }
-                CheckBox {
+                WitherCheck { theme: view.theme;
                     objectName: "packEntryReleaseTrust"; text: "Доверяю источнику сборки"; checked: view.confirmed
                     enabled: !view.zipImporting
                     palette.windowText: view.theme[14]; onToggled: view.confirmed = checked

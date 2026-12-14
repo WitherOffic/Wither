@@ -1,5 +1,6 @@
 #pragma once
 #include "skinpreview.h"
+#include "offlineplayer.h"
 #include "witherscope.h"
 #include <QDir>
 #include <QFile>
@@ -64,8 +65,7 @@ signals:
     void localModeSaved(bool active);
 private:
     static bool validName(const QString &s){
-        static const QRegularExpression allowed(QStringLiteral("\\A[A-Za-z0-9_]{3,16}\\z"));
-        return allowed.match(s).hasMatch();
+        return OfflinePlayer::validName(s);
     }
     QString path_;
     const SkinPreview &skin_;

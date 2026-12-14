@@ -18,6 +18,7 @@ Item {
     property bool winter: false
     property bool checkLocal: false
     property bool installLocal: false
+    property bool clientBlocked: false
     property bool playLocal: false
     property bool gameRunning: false
     required property bool motion
@@ -35,12 +36,14 @@ Item {
     objectName: "libraryCard"
     readonly property string source: provider.toLowerCase() === "modrinth" ? "Modrinth" :
                                      provider.toLowerCase() === "curseforge" ? "CurseForge" : ""
+    readonly property string runtimeMetadata: [minecraft, [loader, loaderVersion].filter(s => s.length).join(" ")].filter(s => s.length).join(" \u00b7 ")
     ItemDelegate {
         id: tile
         anchors.fill: parent
         padding: 0
         hoverEnabled: true
         text: card.title
+        Accessible.description: card.runtimeMetadata
         onClicked: card.choose()
         onPressAndHold: { if (card.jobStage === 0 && !card.gameRunning) card.openMenu(tile) }
         readonly property bool animateCard: card.motion && visible && !!tile.Window.window?.interfaceMotion
@@ -53,7 +56,7 @@ Item {
         contentItem: ColumnLayout {
             spacing: 0
             Rectangle {
-                Layout.fillWidth: true; Layout.preferredHeight: 82
+                Layout.fillWidth: true; Layout.preferredHeight: footer.stacked ? 66 : 82
                 color: card.theme[11]
                 radius: 11; topLeftRadius: 11; topRightRadius: 11; bottomLeftRadius: 0; bottomRightRadius: 0
                 clip: true
@@ -131,7 +134,8 @@ Item {
 
                         WitherDisplayTitle {
                             objectName: "libraryPackCardTitle"
-                            text: card.title; font.pixelSize: 13; color: card.theme[14]
+                            text: card.title
+        Accessible.description: card.runtimeMetadata; font.pixelSize: 13; color: card.theme[14]
                             Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: Math.max(34, implicitHeight)
                             maximumLineCount: 2; elide: Text.ElideRight
                             WitherHint { visible: titleHover.hovered && parent.truncated; text: card.title }
@@ -139,7 +143,16 @@ Item {
                         }
                         RowLayout {
                             Layout.fillWidth: true
-                            Label { text: card.minecraft + " · " + card.loader; textFormat: Text.PlainText; font.pixelSize: 11; color: card.theme[15]; Layout.fillWidth: true; elide: Text.ElideRight }
+                            Label {
+                                id: runtimeMeta
+                                objectName: "libraryPackCardRuntime"
+                                text: card.runtimeMetadata; textFormat: Text.PlainText
+                                font.pixelSize: 11; color: card.theme[15]
+                                Layout.fillWidth: true; Layout.minimumWidth: 0
+                                elide: Text.ElideRight
+                                WitherHint { visible: runtimeHover.hovered && runtimeMeta.truncated; text: runtimeMeta.text }
+                                HoverHandler { id: runtimeHover }
+                            }
                             Label {
                                 visible: card.playedSeconds > 0
                                 text: (card.playedSeconds >= 3600 ? Math.floor(card.playedSeconds/3600) + " ч " : "") + Math.floor(card.playedSeconds%3600/60) + " мин"
@@ -149,20 +162,42 @@ Item {
                     }
                 }
                 RowLayout {
-                    Layout.fillWidth: true; Layout.topMargin: 12; spacing: 5; visible: card.jobStage === 0 && !card.gameRunning
+                    Layout.fillWidth: true; Layout.topMargin: 2; spacing: 5; visible: card.jobStage === 0 && !card.gameRunning
                     WButton { text: "Обложка"; theme: card.theme; implicitHeight: 27; font.pixelSize: 11; font.weight: Font.DemiBold; leftPadding: 7; rightPadding: 7; onClicked: card.packAction("cover") }
                     WButton { text: "Удалить"; theme: card.theme; implicitHeight: 27; font.pixelSize: 11; font.weight: Font.DemiBold; leftPadding: 7; rightPadding: 7; onClicked: card.packAction("remove") }
                 }
-                RowLayout {
-                    Layout.fillWidth: true; Layout.minimumHeight: 39; spacing: 8; visible: card.jobStage === 0
+                Item {
+                    id: footer
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; visible: card.jobStage === 0
+                    Layout.preferredHeight: stacked ? buttonHeight + 3 + packStatus.implicitHeight : buttonHeight
+                    readonly property real buttonHeight: 34
+                    // Preserve the usual row when it fits. On narrow cards give the
+                    // status its own line without widening the grid or shrinking the button.
+                    readonly property bool stacked: visible && primary.visible && primary.width + 8 + packStatus.implicitWidth > width
                     WButton {
+                        id: primary
+                        objectName: "libraryPackCardPrimary"
                         theme: card.theme; text: card.checkLocal ? (card.gameRunning ? "Игра идёт" : card.playLocal ? "Играть" : card.installLocal ? "Подготовить" : "Проверить") : card.prepared ? "Играть" : "Подготовить"
                         wpfGlyph: !card.checkLocal ? "Play" : ""
-                        highlightedAction: true; visible: !card.selected || card.prepared || card.playLocal; enabled: !card.gameRunning
-                        Layout.preferredWidth: 108; Layout.preferredHeight: 39
+                        highlightedAction: true; visible: !card.selected || card.prepared || card.playLocal; enabled: !card.gameRunning && !card.clientBlocked
+                        readonly property real fullCaptionWidth: Math.ceil(primaryMetrics.advanceWidth(text)) +
+                            leftPadding + rightPadding + (wpfGlyph ? 22 : 0)
+                        width: Math.min(footer.width, Math.max(108, fullCaptionWidth))
+                        height: footer.buttonHeight
+                        FontMetrics { id: primaryMetrics; font: primary.font }
                         onClicked: { if (card.checkLocal || !card.prepared) card.prepare(); else { card.choose(); card.action(text,"details") } }
                     }
-                    Label { text: (card.prepared || card.playLocal) ? "● Готова к запуску" : "● К установке"; font.pixelSize: 11; color: card.prepared ? card.theme[15] : card.theme[18]; Layout.fillWidth: true; elide: Text.ElideRight }
+                    Label {
+                        id: packStatus
+                        objectName: "libraryPackCardStatus"
+                        text: (card.checkLocal ? card.playLocal : card.prepared) ? "● Готова к запуску" : "● К установке"; font.pixelSize: 11; color: card.prepared ? card.theme[15] : card.theme[18];  
+                        x: primary.visible && !footer.stacked ? primary.width + 8 : 0
+                        y: footer.stacked ? primary.height + 3 : (footer.height - height) / 2
+                        width: Math.max(0, footer.width - x)
+                        elide: Text.ElideRight
+                        WitherHint { visible: packStatus.truncated && packStatusHover.hovered; text: packStatus.text }
+                        HoverHandler { id: packStatusHover }
+                    }
                 }
                 RowLayout {
                     visible: card.jobStage !== 0

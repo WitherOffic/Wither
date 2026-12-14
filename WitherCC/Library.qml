@@ -10,6 +10,7 @@ GridView {
     property var vanillaClientControl: null
     property bool microsoftProfileReady: false
     property bool offlineProfileReady: false
+    property string localLaunchFeedbackId: ""
     function launchText(id: string): string {
         if (offlineProfileReady) {
             const revision = vanillaClientControl?.revision
@@ -32,6 +33,7 @@ GridView {
         if (!id || row.id !== id || row.stage || libraryModel.readOnly || libraryModel.fixtureMode ||
                 !vanillaClientControl || activeVanilla(id) || runningVanilla(id) ||
                 vanillaClientControl.busy || vanillaClientControl.runningId !== "") return false
+        if (offlineProfileReady && preparedVanilla(id)) localLaunchFeedbackId = id
         packAction(localAction(id),id)
         return true
     }
@@ -145,6 +147,24 @@ GridView {
     function restoreTop() {
         if (!moving && !dragging) positionViewAtBeginning()
     }
+    // GridView can move its coordinate origin when the tour changes edition
+    // or when the first row is removed. Save distance from the header, not contentY.
+    function guideScrollOffset(): real {
+        forceLayout()
+        return !headerItem || atYBeginning ? 0 : Math.max(0, contentY - headerItem.y)
+    }
+    function restoreGuideScroll(offset: real) {
+        cancelFlick()
+        forceLayout()
+        positionViewAtBeginning()
+        // With no delegates, Qt can leave the viewport at a stale beginning
+        // after changing models. The inline header is our actual top anchor.
+        if (headerItem) contentY = headerItem.y
+        if (offset > 0) {
+            contentY += Math.min(offset, Math.max(0, contentHeight - height))
+            returnToBounds()
+        }
+    }
     readonly property real bannerMinimum: Math.max(compact ? (edition ? 220 : 219) : (edition ? 238 : 231),
                                                    Math.min(445,235 + (frameWidth-1320)*.19))
     readonly property string platformLabel: Qt.platform.os === "windows" ? "Windows x64" :
@@ -184,7 +204,7 @@ GridView {
         MenuItem { enabled: !page.libraryModel.readOnly; text: "Клонировать сборку"; onTriggered: page.packAction("clone",page.selectedKey) }
         MenuItem { objectName: "clientComparePacks"; enabled: !page.libraryModel.readOnly; text: "Сравнить сборки"; onTriggered: page.packAction("compare",page.selectedKey) }
         MenuSeparator {}
-        MenuItem { enabled: !page.libraryModel.readOnly; text: page.libraryModel.fixtureMode ? "Удалить сборку" : "Убрать запись из библиотеки"; onTriggered: page.packAction("remove",page.selectedKey) }
+        MenuItem { enabled: !page.libraryModel.readOnly; text: "Удалить сборку…"; onTriggered: page.packAction("remove",page.selectedKey) }
     }
     function openSelectedSettings() {
         if (selected.id && !selected.stage) packSettings(selected.name,selected.game,selected.loader,selected.memory,selected.id)
@@ -622,7 +642,10 @@ GridView {
                                 visible: page.edition === 0 && !page.libraryModel.fixtureMode && !page.microsoftProfileReady && !page.offlineProfileReady && page.preparedVanilla(page.selected.id || "")
                                 enabled: !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
                                 text: "Играть локально"; glyph: "Play"
-                                onClicked: page.packAction("offlineProfile",page.selected.id)
+                                onClicked: {
+                                    page.localLaunchFeedbackId = page.selected.id
+                                    page.packAction("offlineProfile",page.selected.id)
+                                }
                             }
                             Action {
                                 visible: page.edition === 0 && !!page.selected.id
@@ -642,6 +665,15 @@ GridView {
                                 enabled: !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
                                 onClicked: page.edition === 1 ? page.openEditionSource() : page.openPackMenu(page.selectedKey,more)
                             }
+                        }
+                        Label {
+                            objectName: "libraryLocalLaunchStatus"
+                            Layout.fillWidth: true
+                            visible: page.edition === 0 && page.offlineProfileReady && page.localLaunchFeedbackId !== "" &&
+                                     page.localLaunchFeedbackId === page.selected.id && text !== ""
+                            text: page.vanillaClientControl?.notice || ""
+                            color: page.theme[15]
+                            wrapMode: Text.Wrap
                         }
                     }
                     Rectangle {
@@ -735,7 +767,8 @@ GridView {
                             }
                         }
                     }
-                    ComboBox {
+                    WpfSettingsChoice {
+                        theme: page.theme
                         id: sort
                         objectName: "librarySort"
                         width: page.cardSpace < 530 ? 149 : 188; height: 35; rightPadding: 27
@@ -743,11 +776,7 @@ GridView {
                         currentIndex: page.sortMode
                         Accessible.name: "Сортировка библиотеки"
                         onActivated: index => page.sortMode = index
-                        palette.text: page.theme[14]; palette.buttonText: page.theme[14]
-                        palette.window: page.theme[3]; palette.base: page.theme[3]
-                        contentItem: Label { leftPadding: 10; rightPadding: 2; verticalAlignment: Text.AlignVCenter; color: page.theme[14]; text: sort.displayText; elide: Text.ElideRight }
-                        indicator: LibraryGlyph { x: sort.width - 24; y: (sort.height-height)/2; width: 15; height: 15; name: "Chevron"; rotation: 90; ink: page.theme[15] }
-                        background: Rectangle { radius: 9; color: page.theme[4]; border.color: sort.activeFocus ? page.theme[16] : page.theme[5] }
+                        menuMinimumWidth: 201
                     }
                     TextField {
                         id: search
@@ -862,7 +891,8 @@ GridView {
             installLocal: page.canInstallVanilla(cell.packId)
             playLocal: page.preparedVanilla(cell.packId)
             gameRunning: page.runningVanilla(cell.packId)
-            onPrepare: { page.choosePack(cell.packId); if (page.libraryModel.fixtureMode) page.libraryModel.preparePreview(cell.packId); else page.packAction(page.localAction(cell.packId),cell.packId) }
+            clientBlocked: !!page.vanillaClientControl && (page.vanillaClientControl.busy || page.vanillaClientControl.runningId !== "")
+            onPrepare: { page.choosePack(cell.packId); if (page.libraryModel.fixtureMode) page.libraryModel.preparePreview(cell.packId); else page.activatePrimaryPack(cell.packId) }
             onCancelJob: page.activeVanilla(cell.packId) ? page.vanillaClientControl.cancel() : page.libraryModel.cancelPreview(cell.packId)
             selected: page.selectedKey === cell.packId
             onChoose: page.choosePack(cell.packId)

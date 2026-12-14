@@ -1,5 +1,7 @@
+#include "../src/packfiles.h"
 #include "../src/vanillagameprocess.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QThread>
@@ -11,13 +13,24 @@
 int main(int argc,char **argv) {
     QCoreApplication app(argc,argv);
     const auto args=app.arguments();
-    if(args.contains("fixture.Offline") || ((args.contains("net.minecraft.client.main.Main") || args.contains("net.fabricmc.loader.impl.launch.knot.KnotClient")) && args.contains("Local_Wither"))) {
+    const auto russian=QStringLiteral("\u0401\u0436\u0438\u043A_101");
+    const bool bridgeMode=args.contains("dev.wither.offline.WitherOfflineNameBridge");
+    if(bridgeMode || args.contains("fixture.Offline") || ((args.contains("net.minecraft.client.main.Main") || args.contains("net.fabricmc.loader.impl.launch.knot.KnotClient")) &&
+            (args.contains("Local_Wither") || args.contains(russian)))) {
         const auto value=[&](const QString &key){return args.value(args.indexOf(key)+1);};
-        if(value("--username")!="Local_Wither" || value("--accessToken")!="0" ||
-           value("--uuid")!="7d8e1e76ad7c3fa79ada2680680195d2" ||
+        if(bridgeMode) {
+            const auto directory=value("-cp").section(QDir::listSeparator(),0,0);
+            QFile bytecode(QDir(directory).filePath("dev/wither/offline/WitherOfflineNameBridge.class"));
+            if(args.value(args.indexOf("dev.wither.offline.WitherOfflineNameBridge")+1)!="040104360438043a005f003100300031" ||
+               value("--username")!="WitherOfflinePlaceholder" || !bytecode.open(QIODevice::ReadOnly) ||
+               QCryptographicHash::hash(bytecode.readAll(),QCryptographicHash::Sha256).toHex()!="f4632ffe431380c30924e70e3cf272ada0823a51ad9c20993893a36373680e93") return 25;
+        }
+        const bool cyrillic=bridgeMode || value("--username")==russian;
+        if((!cyrillic && value("--username")!="Local_Wither") || value("--accessToken")!="0" ||
+           value("--uuid")!=(cyrillic?"cf82fc4a2aa23e2997c069ed2d8e362b":"7d8e1e76ad7c3fa79ada2680680195d2") ||
            value("--userType")!="legacy" || args.count("--disableMultiplayer")!=1 ||
            args.count("--disableChat")!=1 || args.contains("--server") || args.contains("test-secret")) return 24;
-        std::puts("offline verified"); return 0;
+        std::puts(cyrillic?"offline Cyrillic verified":"offline verified"); return 0;
     }
     if(args.contains("fixture.Hold")) {QThread::msleep(750);return 0;}
     if(args.contains("fixture.Main")) {
@@ -30,7 +43,11 @@ int main(int argc,char **argv) {
         return 0;
     }
     QTemporaryDir root;
-    if(!root.isValid() || !QDir().mkpath(root.filePath("game"))) return 1;
+    if(!root.isValid()) return 1;
+    const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto instance=PackFiles::newInstancePath(root.path(),id,QString::fromUtf8("Террафирма Prime"));
+    if(instance.isEmpty() || !QDir().mkpath(QDir(instance).filePath("game")) ||
+       !PackFiles::bindInstanceOwner(instance,id) || PackFiles::instancePath(root.path(),id)!=instance) return 1;
     {
         ClientJournal journal;
         if(!journal.open(QDir(root.path()),"test-secret")) return 7;
@@ -54,7 +71,7 @@ int main(int argc,char **argv) {
     }
     VanillaLaunch::Plan plan;
     plan.javaExecutable=app.applicationFilePath();
-    plan.workingDirectory=root.filePath("game");
+    plan.workingDirectory=QDir(PackFiles::instancePath(root.path(),id)).filePath("game");
     plan.mainClass="fixture.Main";
     plan.game={"--accessToken","${auth_access_token}"};
     plan.environment=QProcessEnvironment::systemEnvironment();
@@ -89,9 +106,17 @@ int main(int argc,char **argv) {
         QObject::connect(&process,&VanillaGameProcess::finished,&app,[&](int code,const QString &error){
             QFile journal(process.journal());
             app.exit(code==0 && error.isEmpty() && journal.open(QIODevice::ReadOnly) &&
-                     journal.readAll().contains("offline verified")?0:32);
+                     journal.readAll().contains(args.contains("--russian")?"offline Cyrillic verified":"offline verified")?0:32);
         });
-        if(!process.startOffline(offline,"Local_Wither") || process.startOffline(offline,"Local_Wither")) return 33;
+        const auto nick=args.contains("--russian")?russian:QStringLiteral("Local_Wither");
+#ifdef Q_OS_WIN
+        if(args.contains("--russian")) {
+            if(process.startOffline(offline,nick)) return 35; // Unverified loader must not receive a mangled name.
+            offline.mainClass="net.minecraft.client.main.Main";
+            offline.jvm<<"-cp"<<"fixture-classpath";
+        }
+#endif
+        if(!process.startOffline(offline,nick) || process.startOffline(offline,nick)) return 33;
         QTimer::singleShot(4000,&app,[&]{app.exit(34);});
         return app.exec();
     }
@@ -108,7 +133,7 @@ int main(int argc,char **argv) {
             app.exit(0);return;
         }
         completedJournal=journal.fileName();
-        if(code!=0 || !error.isEmpty() || !journal.open(QIODevice::ReadOnly)) {app.exit(3);return;}
+        if(code!=0 || !error.isEmpty() || !completedJournal.startsWith(instance+"/wither-journals/") || !journal.open(QIODevice::ReadOnly)) {app.exit(3);return;}
         const auto text=journal.readAll();
         if(text.contains("test-secret") || text.count("[REDACTED]")!=2 ||
            !text.contains("Minecraft exit: 0")) {app.exit(4);return;}

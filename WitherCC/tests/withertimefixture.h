@@ -129,7 +129,14 @@ public:
                                headers.contains("\r\nauthorization: bearer wither-session-fixture")) {
                         ++friendsReads;
                         const QByteArray roster=R"({"sharing":false,"friends":[{"player_id":"20200000-0000-4000-8000-000000000001","display_name":"Hermit","status":"playing","pack_title":"Hermit pack","session_seconds":15,"pack_seconds":3600,"statistics":{"total_seconds":7200}},{"player_id":"20200000-0000-4000-8000-000000000002","display_name":"Silent","status":"hidden"}]})";
-                        body=!signedVisualFixture.isEmpty() ? QJsonDocument(signedVisualFixture["roster"].toObject()).toJson(QJsonDocument::Compact) :
+                        if(nickPublicExtras) {
+                            auto payload=QJsonDocument::fromJson(roster).object();
+                            auto rows=payload.value("friends").toArray();
+                            rows.append(QJsonObject{{"player_id","20200000-0000-4000-8000-000000000007"},
+                                {"display_name","FastPal"},{"status","online"}});
+                            payload["friends"]=rows;
+                            body=QJsonDocument(payload).toJson(QJsonDocument::Compact);
+                        } else body=!signedVisualFixture.isEmpty() ? QJsonDocument(signedVisualFixture["roster"].toObject()).toJson(QJsonDocument::Compact) :
                              relayOutgoing ? roster : requestAccepted ? R"({"sharing":false,"friends":[{"player_id":"20200000-0000-4000-8000-000000000003","display_name":"FellowOne","status":"offline"}]})" :
                              friendsReads==2 ? R"({"sharing":true,"friends":[]})" :
                              friendsReads==3 ? R"({"sharing":false,"friends":[{"player_id":"20200000-0000-4000-8000-000000000002","display_name":"Silent","status":"hidden","pack_title":"not allowed"}]})" : roster;

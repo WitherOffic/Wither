@@ -36,6 +36,7 @@ ScrollView {
     property bool screenshotShareAvailable: false
     signal screenshotShare(string id,string name)
     property string backgroundOverride: ""
+    property url ownFace: ""
     property var ownOutfit: ({})
     property var ownOverview: ({})
     property string frameOverride: ""
@@ -169,6 +170,8 @@ ScrollView {
             libraryModel: view.libraryModel
             social: view.friendsState
             profile: view.accountState
+            ownFace: view.ownFace
+            rosterViewport: view.scroll
             tab: view.tab
             artwork: view.backgroundOverride
             ownFrame: view.frameOverride; ownRank: view.progressState.rank

@@ -17,6 +17,8 @@ ColumnLayout {
     required property int tab
     property string artwork: ""
     property url ownFrame: ""
+    property url ownFace: ""
+    property Flickable rosterViewport: null
     property var ownRank: null
     readonly property var ownEquipped: profile.online && !social.fixtureMode ? (social.service?.shopState?.equipped || ({})) : ({})
     readonly property bool ownSeal: ownEquipped["1"]==="founder-frame" || ownEquipped["5"]==="nick-founder"
@@ -47,10 +49,37 @@ ColumnLayout {
     readonly property var selected: social.selected
     readonly property string activeFriend: selected ? selected.id : ""
     // The roster and friend header stay on screen on Activity and Messages too.
-    readonly property string watchedPortrait: visible && tab>=0 && tab<=2 && profile.online && !social.fixtureMode &&
-        selected?.status!=="hidden" ? activeFriend : ""
-    onWatchedPortraitChanged: social.service?.watchRosterPortrait(watchedPortrait)
-    Component.onDestruction: if(watchedPortrait) social.service?.watchRosterPortrait("")
+    readonly property bool watchPortraits: visible && tab>=0 && tab<=2 && profile.online &&
+        !social.fixtureMode && !!social.service
+    function requestRosterPortraits() {
+        if (!watchPortraits || !rosterViewport) return
+        const ids = []
+        if (selected && selected.status!=="hidden") ids.push(selected.id)
+        // The delegates are laid out inside PreviewPage's outer Flickable. Preload
+        // a few rows above and below it, not the whole account roster.
+        for (let i=0; i<rosterEntries.count && ids.length<16; ++i) {
+            const row = rosterEntries.itemAt(i)
+            if (!row || row.height<=0 || row.modelData.status==="hidden" || ids.includes(row.modelData.id)) continue
+            const top = row.mapToItem(rosterViewport,0,0).y
+            if (top + row.height >= -175 && top <= rosterViewport.height + 175) ids.push(row.modelData.id)
+        }
+        social.service.watchRosterPortraits(ids)
+    }
+    Timer { id: portraitLayout; interval: 35; onTriggered: center.requestRosterPortraits() }
+    onWatchPortraitsChanged: {
+        if (watchPortraits) portraitLayout.restart()
+        else {
+            portraitLayout.stop()
+            social.service?.watchRosterPortraits([])
+        }
+    }
+    onHeightChanged: if(watchPortraits) portraitLayout.restart()
+    Component.onDestruction: social.service?.watchRosterPortraits([])
+    Connections {
+        target: center.rosterViewport
+        function onContentYChanged() { if(center.watchPortraits && !portraitLayout.running) portraitLayout.start() }
+        function onHeightChanged() { if(center.watchPortraits) portraitLayout.restart() }
+    }
     function attachmentSize(bytes: real): string {
         if (bytes>=1000000000) return (bytes/1000000000).toFixed(2)+" ГБ"
         if (bytes>=1000000) return (bytes/1000000).toFixed(1)+" МБ"
@@ -164,7 +193,7 @@ ColumnLayout {
                     }
                 }
             }
-            CheckBox {
+            WitherCheck { theme: center.theme;
                 id: codeTrust
                 objectName: "FriendsPackCodeTrust"
                 Layout.fillWidth: true
@@ -214,7 +243,7 @@ ColumnLayout {
                 text: lanDialog.internet ? "Код раскрывает твой публичный IP и действует до часа. Проверь конфиги сборки на личные данные и отправь код только доверенному другу. Нужен доступный входящий порт. Не закрывай раздел «Друзья», пока друг скачивает." : "Передавай только доверенному другу. Проверь конфиги сборки на личные данные. Код даёт доступ к одному ZIP максимум на час. Wither не меняет роутер и брандмауэр."
             }
             Label { color: center.theme[15]; text: "Сборка" }
-            ComboBox {
+            WpfSettingsChoice { theme: center.theme
                 id: lanPack
                 objectName: "FriendsLanPack"
                 Layout.fillWidth: true
@@ -224,7 +253,7 @@ ColumnLayout {
                 displayText: currentIndex<0 ? "Выбери сборку" : currentText
             }
             Label { color: center.theme[15]; text: "Адрес локальной сети" }
-            ComboBox {
+            WpfSettingsChoice { theme: center.theme
                 id: lanAddress
                 objectName: "FriendsLanAddress"
                 Layout.fillWidth: true
@@ -262,7 +291,7 @@ ColumnLayout {
                         inputMethodHints: Qt.ImhDigitsOnly
                     }
                 }
-                CheckBox {
+                WitherCheck { theme: center.theme;
                     id: shareApproval
                     objectName: "FriendsInternetShareApproval"
                     text: "Разрешаю передачу файла и раскрытие IP"
@@ -406,7 +435,7 @@ ColumnLayout {
                 Layout.fillWidth: true; color: center.theme[15]; wrapMode: Text.Wrap
                 text: "В сборке могут быть моды, которые выполняют код. Скачивай только от того, кому доверяешь. Wither сначала скачает и проверит архив, затем покажет параметры импорта. Сборка не запустится автоматически."
             }
-            CheckBox {
+            WitherCheck { theme: center.theme;
                 id: trustArchive
                 objectName: "FriendsAttachmentTrust"
                 Layout.fillWidth: true
@@ -682,6 +711,7 @@ ColumnLayout {
         social.service.loadChat(true)
     }
     onActiveFriendChanged: {
+        if(watchPortraits) portraitLayout.restart()
         if (chatPackPicker && chatPackPicker.visible && chatPackPicker.fixedPeer!==activeFriend) chatPackPicker.reject()
         if (compose) loadDraft()
         if (liveChatOpen) updateLiveChat()
@@ -733,7 +763,7 @@ ColumnLayout {
                 center.profile.online ? (center.social.liveNotice || "Загрузка списка друзей…") : "Войди через Microsoft, чтобы подключить друзей."
         showRank: !!center.ownRank || center.actionsAvailable
         rankLevel: center.ownRank?.level || 1
-        face: center.profile.online ? (center.profile.accountSkins[center.profile.account]?.face || "") : ""
+        face: center.profile.online ? center.ownFace : ""
         frame: center.ownFrame; founderFrame: center.profile.online && center.ownEquipped["1"]==="founder-frame"
         creator: center.ownSeal; founderName: center.ownEquipped["5"]==="nick-founder"
         WButton {
@@ -742,8 +772,8 @@ ColumnLayout {
             theme: center.theme; enabled: center.actionsAvailable || center.liveFriendActions
             leftPadding: 11; rightPadding: 11; gameStyle: true
             anchors.rightMargin: 21; anchors.bottomMargin: 17
-            ToolTip.text: center.social.activityVisible ? "Скрыть активность" : "Показывать друзьям"
-            ToolTip.visible: hovered; ToolTip.delay: 500
+            WitherHint { theme: center.theme; text: center.social.activityVisible ? "Скрыть активность" : "Показывать друзьям"
+                visible: parent.hovered }
             implicitHeight: 30; font.pixelSize: 12; font.weight: Font.Bold
             text: center.available && center.social.activityVisible ? "Активность видна друзьям" : "Активность скрыта"
             contentItem: Row {
@@ -878,7 +908,11 @@ ColumnLayout {
                 WButton { theme: center.theme; gameStyle: true; font.pixelSize: 12; font.weight: Font.Bold; leftPadding: 9; rightPadding: 9; implicitHeight: 25; text: "В сети · " + (center.available ? center.social.onlineCount : 0); selected: center.social.onlineOnly; onClicked: center.social.onlineOnly=true }
             }
             Repeater {
+                id: rosterEntries
                 model: center.orderedFriends
+                onModelChanged: if(center.watchPortraits) portraitLayout.restart()
+                onItemAdded: if(center.watchPortraits) portraitLayout.restart()
+                onItemRemoved: if(center.watchPortraits) portraitLayout.restart()
                 delegate: ColumnLayout {
                     id: entry
                     required property int index

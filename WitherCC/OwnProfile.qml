@@ -87,7 +87,7 @@ ColumnLayout {
             spacing: 9
             Quiet { Layout.fillWidth: true; text: "Новые профили открыты по умолчанию. Отключи показ, если не хочешь, чтобы другие игроки Wither находили твой профиль по нику." }
             Quiet { Layout.fillWidth: true; text: "Видны уровень, XP, достижения, игровое время, любимая сборка и активность за семь дней. Переписка, друзья, файлы и адреса серверов не показываются." }
-            CheckBox {
+            WitherCheck { theme: page.theme;
                 id: visibilityDraft
                 objectName: "liveProfileVisibilityDraft"
                 text: "Показывать мой публичный профиль"

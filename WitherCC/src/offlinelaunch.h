@@ -30,6 +30,12 @@ public:
         };
         return source;
     }
+    // A user-requested refresh must not read the possibly damaged offline cache.
+    // Strict offline mode must never receive the upstream document source.
+    VanillaPrepare::Source forLaunch(const QString &path,VanillaPrepare::Source upstream,
+                                     bool offline,bool refresh) {
+        return !offline || refresh ? record(std::move(upstream)) : read(path);
+    }
     bool save(const QString &path) {
         QMutexLocker lock(&gate_);
         const QFileInfo f(path);

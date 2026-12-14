@@ -197,6 +197,9 @@ bool ServerRuntime::start(const QString &directory,const QJsonObject &server,con
     const int min=number("MinRam"),max=number("MaxRam"),threads=number("Threads");
     if(min<0 || max<0 || min>1048576 || max>1048576 || (max && min>max) || threads<0 || threads>1024)
         return reject(tr("Проверь ограничения памяти и число потоков."));
+    const int memoryLimit=LauncherMemory::safeLimitMiB();
+    if(!ServerResources::withinMemoryLimit(min,max,memoryLimit))
+        return reject(tr("Лимит памяти сервера на этом ПК: %1 МБ. Уменьши Xms или Xmx.").arg(memoryLimit));
     if(server.contains("Entry") && !server["Entry"].isString()) return reject(tr("Некорректный Entry сервера."));
     const auto entry=QDir::fromNativeSeparators(server["Entry"].toString().trimmed());
     const bool direct=entry.endsWith(".jar",Qt::CaseInsensitive);

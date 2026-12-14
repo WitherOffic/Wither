@@ -7,11 +7,17 @@ Dialog {
     id: view
     required property var theme
     required property var libraryModel
+    property int safeRamLimit: 4096
+    readonly property int ramLimit: Math.max(512,Math.min(32768,safeRamLimit))
     property string draftName: ""
     property int backupDays: 0
     property int draftBackupDays: 0
-    function draftMemory(mib: int) { previewMemory=mib; memoryEntry=String(memoryInMiB ? mib : mib/1024) }
+    function draftMemory(mib: int) { previewMemory=Math.max(512,Math.min(ramLimit,mib)); memoryEntry=String(memoryInMiB ? previewMemory : previewMemory/1024) }
     function commitSettings(memoryOnly: bool): bool {
+        if (proposedMiB < 512 || proposedMiB > ramLimit) {
+            status = qsTr("Выбери от 512 МБ до %1 ГБ.").arg(ramLimit / 1024)
+            return false
+        }
         if(!libraryModel.savePackSettingsWithBackups(packId,memoryOnly?packName:draftName,proposedMiB,memoryOnly?-1:draftBackupDays)){status=libraryModel.jobNotice;return false}
         const saved=libraryModel.previewPack(packId)
         packName=saved.name; memoryMiB=saved.memory; draftMemory(saved.memory)
@@ -140,7 +146,8 @@ Dialog {
         }
         return ok
     }
-    property string memoryEntry: String(memoryMiB / 1024)
+    property string memoryEntry: String(Math.max(512,Math.min(ramLimit,memoryMiB)) / 1024)
+    onRamLimitChanged: if (visible && previewMemory > ramLimit) draftMemory(ramLimit)
     property bool memoryInMiB: false
     property int previewMemory: 0
     readonly property int proposedMiB: parseMemory(memoryEntry,memoryInMiB)
@@ -149,7 +156,7 @@ Dialog {
         if (!/^\d+(?:\.\d{1,10})?$/.test(text)) return 0
         const n = Number(text) * (isMiB ? 1 : 1024)
         const rounded = Math.round(n)
-        if (!Number.isFinite(n) || n < 512 || n > 32768 || n !== rounded) return 0
+        if (!Number.isFinite(n) || n < 512 || n > ramLimit || n !== rounded) return 0
         return rounded
     }
     function openGameOptions() {
@@ -163,12 +170,14 @@ Dialog {
     property string status: ""
     readonly property var nav: ["Основное","Моды","Ресурспаки","Шейдеры","Миры"]
     readonly property var displayed: Content.rowsFor(contentDraft,section,query,0)
-    function show(kind) { draftName=packName; backupDays=libraryModel.previewPack(packId).backupDays || 0; draftBackupDays=backupDays; mode = kind; previewMemory = 0; memoryInMiB = false; memoryEntry = String(memoryMiB / 1024); section = 0; query = ""; status = ""; open() }
+    function show(kind) { draftName=packName; backupDays=libraryModel.previewPack(packId).backupDays || 0; draftBackupDays=backupDays; mode = kind; memoryInMiB = false; draftMemory(memoryMiB); section = 0; query = ""; status = ""; open() }
     onSectionChanged: query = ""
     modal: true
     closePolicy: Popup.CloseOnEscape
     width: Math.min(mode === "settings" ? 850 : 660, parent.width - 30)
-    height: Math.min(mode === "settings" ? 760 : mode === "game-options" ? (optionSection === "resources" ? 460 : advancedSection ? 455 : shaderSection ? 290 : 710) : 575, parent.height - 30)
+    height: Math.min(mode === "settings" ? 760 : mode === "game-options" ?
+        (!optionSection ? (width >= 595 ? 465 : 610) : optionSection === "resources" ? 490 :
+         advancedSection ? 505 : shaderSection ? 325 : 600) : 575, parent.height - 30)
     x: (parent.width - width) / 2
     y: (parent.height - height) / 2
     padding: view.mode === "settings" ? 18 : 14
@@ -184,9 +193,26 @@ Dialog {
         }
         RowLayout {
             visible: view.mode !== "settings"
-            anchors.fill: parent; anchors.leftMargin: 15; anchors.rightMargin: 15
-            Head { text: ({settings:"Настройки сборки", "game-options":view.optionSection ? optionsEditor.item?.titleFor?.(view.optionSection) || "Настройки Minecraft" : "Настройки Minecraft"})[view.mode] }
-            WButton { theme: view.theme; text: "×"; Accessible.name: "Закрыть"; onClicked: view.close() }
+            anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10
+            spacing: 10
+            Rectangle {
+                Layout.preferredWidth: 32; Layout.preferredHeight: 32
+                radius: 8; color: view.theme[12]
+                LibraryGlyph { anchors.centerIn: parent; name: "Settings"; ink: view.theme[16]; width: 17; height: 17 }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 1
+                Label {
+                    visible: !!view.optionSection; Layout.fillWidth: true
+                    text: "НАСТРОЙКИ MINECRAFT"; color: view.theme[15]
+                    font.pixelSize: 9; font.letterSpacing: 1
+                }
+                Head {
+                    font.pixelSize: view.optionSection ? 14 : 16
+                    text: view.optionSection ? optionsEditor.item?.titleFor?.(view.optionSection) || "Настройки Minecraft" : "Настройки Minecraft"
+                }
+            }
+            WButton { theme: view.theme; text: "×"; flatRail: true; Accessible.name: "Закрыть"; onClicked: view.close() }
         }
         Head { visible: view.mode === "settings"; x: 19; y: 72; text: "Настройки сборки"; font.pixelSize: 21 }
         WButton {
@@ -194,10 +220,22 @@ Dialog {
             theme: view.theme; text: "×"; Accessible.name: "Закрыть"; flatRail: true; onClicked: view.close()
         }
     }
-    footer: RowLayout {
-        spacing: 5
-        Item { Layout.fillWidth: true }
+    footer: Rectangle {
+        objectName: "packDialogFooter"
+        color: "transparent"
+        implicitHeight: footerButtons.implicitHeight + 20
+        Rectangle {
+            visible: view.mode === "game-options"
+            width: parent.width - 28; height: 1; x: 14
+            color: view.theme[5]
+        }
+        RowLayout {
+            id: footerButtons
+            anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 14; anchors.rightMargin: 14; spacing: 7
+        Item { Layout.fillWidth: true; visible: view.mode !== "game-options" }
         WButton {
+            objectName: "packDialogBack"
             theme: view.theme; text: view.mode === "game-options" ? "Назад" : "Закрыть"
             onClicked: {
                 if (view.mode === "game-options") {
@@ -214,6 +252,7 @@ Dialog {
             theme: view.theme; text: "Сохранить"; highlightedAction: true
             onClicked: if(view.commitSettings(false)) view.close()
         }
+        Item { Layout.fillWidth: true; visible: view.mode === "game-options" }
         WButton {
             objectName: "saveGameOptions"
             visible: view.mode === "game-options" && view.optionSection !== "" && !view.running && !view.confirmOptionsRestore
@@ -223,6 +262,7 @@ Dialog {
                 view.optionsAvailable && (view.advancedSection ? Object.keys(view.advancedDraft).length>0 : view.optionSection === "resources" ? view.resourceOptionsAvailable && view.resourceDraftChanged :
                     optionsEditor.item?.invalidKeys?.length === 0 && Object.keys(view.optionDraft).length>0))
             onClicked: view.commitGameOptions()
+        }
         }
     }
     contentItem: Loader {
@@ -244,7 +284,7 @@ Dialog {
         }
     }
     component Field: TextField { Layout.fillWidth: true; color: view.theme[14]; placeholderTextColor: view.theme[15]; background: Rectangle { radius: 7; color: view.theme[11]; border.color: parent.activeFocus ? view.theme[16] : view.theme[5] } }
-    component Select: ComboBox { Layout.fillWidth: true; palette.buttonText: view.theme[14]; background: Rectangle { radius: 7; color: view.theme[11]; border.color: view.theme[5] } }
+    component Select: WpfSettingsChoice { theme: view.theme; Layout.fillWidth: true }
     component Plate: Rectangle {
         id: plate
         default property alias entries: group.data
@@ -269,16 +309,30 @@ Dialog {
                     implicitHeight: 170
                     color: view.theme[3]; border.color: view.theme[5]; radius: 11; clip: true
                     Image {
-                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-                        anchors.margins: 13
-                        width: parent.width * 0.57
-                        source: "assets/pack/snow.jpg"; asynchronous: true; fillMode: Image.PreserveAspectCrop; clip: true; sourceSize.width: 900
+                        objectName: "packHeroArtwork"
+                        anchors.fill: parent; anchors.margins: 1
+                        source: "assets/pack/snow.jpg"; asynchronous: true
+                        fillMode: Image.PreserveAspectCrop; horizontalAlignment: Image.AlignRight
+                        sourceSize.width: 192
+                        smooth: true; mipmap: true; opacity: .76
                     }
                     Rectangle {
                         anchors.fill: parent; radius: 11
                         gradient: Gradient { orientation: Gradient.Horizontal
-                            GradientStop { position: 0.36; color: view.theme[3] }
-                            GradientStop { position: 0.80; color: "#1615141d" }
+                            GradientStop { position: 0.00; color: view.theme[3] }
+                            GradientStop { position: 0.31; color: view.theme[3] }
+                            GradientStop { position: 0.55; color: Qt.alpha(view.theme[3],.80) }
+                            GradientStop { position: 0.86; color: Qt.alpha(view.theme[3],.12) }
+                            GradientStop { position: 1.00; color: Qt.alpha(view.theme[3],.25) }
+                        }
+                    }
+                    Rectangle {
+                        anchors.fill: parent; radius: 11; border.color: view.theme[5]
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: Qt.alpha(view.theme[3],.22) }
+                            GradientStop { position: .36; color: "transparent" }
+                            GradientStop { position: .64; color: "transparent" }
+                            GradientStop { position: 1; color: Qt.alpha(view.theme[3],.58) }
                         }
                     }
                     ColumnLayout {
@@ -366,12 +420,15 @@ Dialog {
                                             Image { anchors.horizontalCenter: parent.horizontalCenter; source: "assets/pack/ram-" + index + ".png"; width: 43; height: 28; fillMode: Image.PreserveAspectFit; asynchronous: true }
                                             Label { anchors.horizontalCenter: parent.horizontalCenter; text: modelData === 0.5 ? "512 МБ" : modelData + " ГБ"; color: view.theme[14] }
                                         }
-                                        enabled: !view.libraryModel.readOnly; onClicked: view.draftMemory(Math.round(modelData * 1024))
+                                        objectName: "packMemoryPreset-" + index
+                                        enabled: !view.libraryModel.readOnly && modelData * 1024 <= view.ramLimit
+                                        opacity: enabled ? 1 : .35
+                                        onClicked: if (enabled) view.draftMemory(Math.round(modelData * 1024))
                                     }
                                 }
                             }
                             Slider {
-                                id: memory; Layout.fillWidth: true; from: 0.5; to: 32; stepSize: 0.5; value: (view.previewMemory || view.memoryMiB) / 1024
+                                id: memory; objectName: "packMemorySlider"; Layout.fillWidth: true; from: 0.5; to: view.ramLimit / 1024; stepSize: 0.5; value: Math.min(view.ramLimit,view.previewMemory || view.memoryMiB) / 1024
                                 enabled: !view.libraryModel.readOnly; onMoved: view.draftMemory(Math.round(value * 1024))
                                 background: Rectangle {
                                     x: memory.leftPadding; y: (memory.height - height) / 2
@@ -388,7 +445,7 @@ Dialog {
                                 Note { text: "Точное значение"; Layout.fillWidth: false }
                                 Field { objectName: "packSettingsMemoryInput"; text: view.memoryEntry; maximumLength: 14; readOnly: view.libraryModel.readOnly; onTextEdited: { view.memoryEntry=text; if(view.proposedMiB) view.previewMemory=view.proposedMiB }
                                     Accessible.name: "Точное количество памяти" }
-                                Select { Layout.fillWidth: false; Layout.preferredWidth: 75; model: ["ГБ","МиБ"]; currentIndex: view.memoryInMiB ? 1 : 0
+                                Select { Layout.fillWidth: false; Layout.preferredWidth: 75; menuMinimumWidth: 75; model: ["ГБ","МиБ"]; currentIndex: view.memoryInMiB ? 1 : 0
                                     onActivated: function(index) {
                                         const current=view.proposedMiB
                                         view.memoryInMiB=index===1
@@ -397,13 +454,17 @@ Dialog {
                                 }
                                 WButton { objectName: "packSettingsApplyMemory"; theme: view.theme; text: "Применить"; enabled: !!view.packId && !view.libraryModel.readOnly && view.proposedMiB > 0 && view.proposedMiB!==view.memoryMiB; onClicked: view.commitSettings(true) }
                             }
-                            Note { visible: view.proposedMiB === 0; text: "Введите от 512 МиБ до 32 ГБ."; color: view.theme[18] }
+                            Note {
+                                text: view.proposedMiB === 0 ? qsTr("Допустимо от 512 МБ до %1 ГБ.").arg(view.ramLimit / 1024)
+                                                            : qsTr("Лимит на этом ПК: %1 ГБ с запасом для системы.").arg(view.ramLimit / 1024)
+                                color: view.proposedMiB === 0 ? view.theme[18] : view.theme[15]
+                            }
                         }
                         Plate {
                             visible: view.section === 0
                             Head { text: "Ежедневные резервные копии" }
                             Select { objectName: "WitherInstanceBackupRetention"; Layout.maximumWidth: 350; Layout.alignment: Qt.AlignHCenter; implicitHeight: 32
-                                background: Rectangle { radius: 8; color: view.theme[4]; border.color: view.theme[5] }
+                                menuMinimumWidth: 170
                                 enabled: !view.libraryModel.readOnly; currentIndex: view.draftBackupDays
                                 Accessible.name: "Ежедневные резервные копии"
                                 model: ["Отключено","Хранить: 1 день","Хранить: 2 дня","Хранить: 3 дня","Хранить: 4 дня","Хранить: 5 дней","Хранить: 6 дней","Хранить: 7 дней"]

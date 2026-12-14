@@ -1,6 +1,8 @@
 #pragma once
 #include "library.h"
 #include "packsharezip.h"
+#include "packshareimport.h"
+#include "vanillaclientcontrol.h"
 #include <QSemaphore>
 #include <QScopeGuard>
 #include <QThreadPool>
@@ -101,6 +103,11 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     if(sample.isEmpty() || instance.isEmpty() || !QDir().mkpath(QDir(game).filePath("config")) ||
        !QDir().mkpath(QDir(game).filePath("resourcepacks/empty"))) return 181;
     const QByteArray contents(16000,'x');
+    if(!QDir(game).mkpath("libraries") || !QDir(game).mkpath("natives") || !QDir(game).mkpath("versions")) return 218;
+    for(const auto &rel:QStringList{"libraries/windows.jar","natives/windows.dll","versions/windows.json"}) {
+        QFile foreign(QDir(game).filePath(rel));
+        if(!foreign.open(QIODevice::WriteOnly) || foreign.write("not portable")!=12) return 219;
+    }
     QFile sampleFile(QDir(game).filePath(QStringLiteral("config/настройки.toml")));
     if(!sampleFile.open(QIODevice::WriteOnly) || sampleFile.write(contents)!=contents.size()) return 182;
     sampleFile.close();
@@ -189,7 +196,44 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     Library reloaded;
     if(!reloaded.setOwnedPath(tmp.filePath("catalog.json")) ||
        reloaded.previewPack(id).value("name").toString()!="Restored ZIP" ||
-       reloaded.previewPack(id).value("prepared").toBool()) return 194;
+       reloaded.previewPack(id).value("prepared").toBool() || reloaded.previewPack(id).value("archiveFormat")!="Wither") return 194;
+    const auto personalGame=QDir(reloaded.ensurePackFolder(id)).filePath("game");
+    const auto portableOnly=[](const QString &game){
+        return QDir(game).exists("config") && !QFileInfo::exists(QDir(game).filePath("libraries")) &&
+               !QFileInfo::exists(QDir(game).filePath("versions")) && !QFileInfo::exists(QDir(game).filePath("natives"));
+    };
+    VanillaClientControl zipClient(reloaded,tmp.path());
+    if(!portableOnly(personalGame) || !zipClient.canPrepare(id) || zipClient.preparedFiles(id)) return 220;
+    // Same prepared form consumed after the friend relay verifies/downloads a ZIP.
+    const auto recipient=tmp.filePath("recipient");
+    if(!QDir().mkpath(recipient)) return 221;
+    Library friendLib;
+    if(!friendLib.setOwnedPath(QDir(recipient).filePath("catalog.json"))) return 222;
+    VanillaClientControl friendClient(friendLib,recipient);
+    const QStringList loaders{"Vanilla","Fabric","Quilt","Forge","NeoForge"};
+    const QStringList builds{"","0.16.14","0.27.1","47.4.13","21.1.209"};
+    for(qsizetype index=0;index<loaders.size();++index) {
+        const auto loader=loaders[index], build=builds[index];
+        const auto friendZip=tmp.filePath("friend-"+loader+".zip");
+        ContentTransfer deliver;
+        if(!PackShareZip::write(instance,QUrl::fromLocalFile(friendZip),{{"Format",3},{"Name","Friend "+loader},
+           {"Minecraft",loader=="Forge"?"1.20.1":"1.21.1"},{"Loader",loader},{"LoaderVersion",build.isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(build)},
+           {"Source",QJsonValue::Null}},deliver).isEmpty()) return 223;
+        ContentTransfer receive;
+        const auto staged=PackShareImport::read(recipient,friendZip,{}, {},receive);
+        const auto received=friendLib.commitFriendPack(recipient,staged,"Friend "+loader,2048);
+        const auto info=friendLib.previewPack(received);
+        const bool contentOk=!received.isEmpty() && portableOnly(QDir(friendLib.ensurePackFolder(received)).filePath("game"));
+        const bool prepare=friendClient.canPrepare(received), prepared=friendClient.preparedFiles(received);
+        if(received.isEmpty() || info.value("archiveFormat")!="Wither" || info.value("build").toString()!=build ||
+           !contentOk || !prepare || prepared) {
+            std::fprintf(stderr,"Friend ZIP loader=%s consumed=%d format=%s build=%s content=%d canPrepare=%d prepared=%d archive=%s notice=%s\n",
+                qPrintable(loader),!received.isEmpty(),qPrintable(info.value("archiveFormat").toString()),qPrintable(info.value("build").toString()),
+                contentOk,prepare,prepared,qPrintable(staged.error),qPrintable(friendLib.jobNotice()));
+            return 224;
+        }
+    }
+    std::puts("Wither ZIP and friend imports: runtime preparation enabled for five exact loader fixtures; Windows-only runtime files excluded.");
     // Prepare an ordinary ZIP with valid CRCs but a wrong inventory hash.
     // The test distinguishes the inventory check from ZIP-envelope validation.
     const auto wrongHash=tmp.filePath("wrong-hash.zip");

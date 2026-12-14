@@ -94,7 +94,7 @@ WitherTime::~WitherTime() {
     if(requestsTask_) requestsTask_->cancel();
     if(publicFriendTask_) publicFriendTask_->cancel();
     if(publicPortraitTask_) publicPortraitTask_->cancel();
-    if(rosterPortraitTask_) rosterPortraitTask_->cancel();
+    for(const auto &task:rosterPortraitTasks_) task->cancel();
     if(publicActionTask_) publicActionTask_->cancel();
     if(verifiedTask_) verifiedTask_->cancel();
     if(ownOverviewTask_) ownOverviewTask_->cancel();
@@ -217,7 +217,7 @@ void WitherTime::reset() {
     clearGameInviteSend();
     gameInviteNonces_.clear();
     closePublicFriend();
-    watchRosterPortrait({});
+    watchRosterPortraits({});
     portraitCache_.clear();
     ++rosterPortraitRevision_;
     emit rosterPortraitChanged();
@@ -241,6 +241,7 @@ void WitherTime::reset() {
     }
     emit chatAccountCleared();
     friendsNeedsSession_=friendsOpen_;
+    startupRosterRequested_=false;
     friendsNotice_.clear();
     emit friendsChanged();
     friendsSharingConfirmedUntil_={};
@@ -298,7 +299,7 @@ void WitherTime::watchFriends(bool open) {
         clearGameInvitations();
         clearGameInviteSend();
         closePublicFriend();
-        watchRosterPortrait({});
+        watchRosterPortraits({});
         watchNicknameLookup(false);
         friendsNeedsSession_=false;
         friendsPoll_.stop();
@@ -408,7 +409,8 @@ bool WitherTime::runFriendAction(const QString &action,const QString &value) {
 }
 
 void WitherTime::refreshFriends() {
-    if(!friendsOpen_ || !trackingAllowed() || friendsTask_) return;
+    const bool startup=!friendsOpen_ && publicExtras_ && !startupRosterRequested_;
+    if((!friendsOpen_ && !startup) || !trackingAllowed() || friendsTask_) return;
     if(!session_ || session_->expires<=QDateTime::currentDateTimeUtc().addSecs(15)) {
         friendsNeedsSession_=true;
         friendsNotice_=tr("Подключаем центр друзей…");
@@ -417,6 +419,7 @@ void WitherTime::refreshFriends() {
         return;
     }
     friendsNeedsSession_=false;
+    startupRosterRequested_=true;
     friendsPoll_.stop();
     const auto task=std::make_shared<ContentTransfer>();
     friendsTask_=task;
@@ -425,11 +428,11 @@ void WitherTime::refreshFriends() {
     const auto owner=owner_;
     struct RosterResponse { WitherHttp::Result wire; QHash<QUuid,int> levels; };
     auto *watcher=new QFutureWatcher<RosterResponse>(this);
-    connect(watcher,&QFutureWatcher<RosterResponse>::finished,this,[this,watcher,task,owner,used=token]{
+    connect(watcher,&QFutureWatcher<RosterResponse>::finished,this,[this,watcher,task,owner,used=token,startup]{
         const auto response=watcher->result();
         const auto &result=response.wire;
         watcher->deleteLater();
-        if(friendsTask_!=task || !friendsOpen_ || !trackingAllowed() || owner!=owner_ || task->cancelled()) return;
+        if(friendsTask_!=task || (!friendsOpen_ && !startup) || !trackingAllowed() || owner!=owner_ || task->cancelled()) return;
         friendsTask_.reset();
         const auto parsed=result.ok ? parseFriendsRoster(result.body) : std::nullopt;
         // A read already in flight at the time of a mutation cannot reconfirm sharing.
@@ -457,13 +460,19 @@ void WitherTime::refreshFriends() {
         if(result.status==401 && session_ && session_->token==used) session_.reset();
         if(!chatPeer_.isNull() && !canReadChat(chatPeer_)) clearChat();
         if(publicLookupNick_.isEmpty() && !publicFriendPeer_.isNull() && rosterNickname(publicFriendPeer_).isEmpty()) closePublicFriend();
+        if(startup && wantedRosterPortraits_.isEmpty()) {
+            QStringList peers;
+            for(const auto &row:friendsRoster_.value("friends").toList())
+                peers.append(row.toMap().value("id").toString());
+            watchRosterPortraits(peers);
+        } else drainRosterPortraits();
         emit friendsChanged();
-        friendsPoll_.start(parsed?30000:60000);
+        if(friendsOpen_) friendsPoll_.start(startup?0:(parsed?30000:60000));
     });
     emit friendsChanged();
     const bool pulse=friendsPulseEnabled_ && friendsRoster_["sharing"].toBool() &&
         (!presenceUnsupportedUntil_.isValid() || presenceUnsupportedUntil_<=QDateTime::currentDateTimeUtc());
-    watcher->setFuture(QtConcurrent::run([api=api_,token,task,pulse,owner,verified=rosterProgressEnabled_]{
+    watcher->setFuture(QtConcurrent::run([api=api_,token,task,pulse,owner,verified=rosterProgressEnabled_ && !startup]{
         RosterResponse response;
         if(pulse) response.wire=api.friendAction(QStringLiteral("pulse"),{{"include_friends",true}},token,*task);
         if(task->cancelled()) return response;
@@ -716,7 +725,7 @@ void WitherTime::clearPublicExtras() {
 }
 
 QString WitherTime::rosterPortraitName(const QUuid &peer) const {
-    if(!publicExtras_ || !canReadChat(peer)) return {};
+    if(!publicExtras_ || peer.isNull() || !trackingAllowed()) return {};
     const auto id=peer.toString(QUuid::WithoutBraces);
     for(const auto &value:friendsRoster_.value("friends").toList()) {
         const auto row=value.toMap();
@@ -733,32 +742,54 @@ QString WitherTime::rosterPortrait(const QString &peer) const {
     return !name.isEmpty() && saved.first>QDateTime::currentMSecsSinceEpoch() ? saved.second : QString{};
 }
 
-void WitherTime::watchRosterPortrait(const QString &peer) {
-    const QUuid id(peer);
-    const auto nick=rosterPortraitName(id);
-    if(rosterPortraitTask_) {
-        if(id==rosterPortraitPeer_ && !nick.isEmpty()) return;
-        rosterPortraitTask_->cancel();
-        rosterPortraitTask_.reset();
+void WitherTime::watchRosterPortraits(const QStringList &peers) {
+    constexpr qsizetype maxWanted=16;
+    QList<QUuid> wanted;
+    for(const auto &peer:peers) {
+        const QUuid id(peer);
+        if(!wanted.contains(id) && !rosterPortraitName(id).isEmpty()) wanted.append(id);
+        if(wanted.size()>=maxWanted) break;
     }
-    rosterPortraitPeer_=nick.isEmpty()?QUuid{}:id;
-    const auto key=nick.toLower();
-    if(key.isEmpty() || portraitCache_.value(key).first>QDateTime::currentMSecsSinceEpoch()) return;
-    auto task=rosterPortraitTask_=std::make_shared<ContentTransfer>();
-    auto *watcher=new QFutureWatcher<QString>(this);
-    connect(watcher,&QFutureWatcher<QString>::finished,this,[this,watcher,task,id,key,owner=owner_]{
-        const auto face=watcher->result();
-        watcher->deleteLater();
-        if(rosterPortraitTask_!=task || owner_!=owner || task->cancelled()) return;
-        rosterPortraitTask_.reset();
-        if(rosterPortraitPeer_!=id || rosterPortraitName(id).toLower()!=key) return;
-        rememberPortrait(key,face);
-        ++rosterPortraitRevision_;
-        emit rosterPortraitChanged();
-    });
-    watcher->setFuture(QtConcurrent::run([nick,task,source=portraitSource_] {
-        return PlayerHead::lookup(nick,*task,source);
-    }));
+    wantedRosterPortraits_=std::move(wanted);
+    if(wantedRosterPortraits_.isEmpty())
+        for(const auto &task:rosterPortraitTasks_) task->cancel();
+    drainRosterPortraits();
+}
+
+void WitherTime::drainRosterPortraits() {
+    // Cancel hidden or removed friends immediately; let an eligible in-flight
+    // request finish on scroll/selection changes instead of starting it over.
+    for(auto it=rosterPortraitTasks_.cbegin();it!=rosterPortraitTasks_.cend();++it)
+        if(rosterPortraitName(it.key()).isEmpty()) it.value()->cancel();
+    constexpr qsizetype maxActive=3;
+    const auto now=QDateTime::currentMSecsSinceEpoch();
+    const auto wanted=wantedRosterPortraits_;
+    for(const auto &id:wanted) {
+        if(rosterPortraitTasks_.size()>=maxActive) return;
+        const auto nick=rosterPortraitName(id);
+        const auto key=nick.toLower();
+        if(key.isEmpty() || rosterPortraitTasks_.contains(id) || portraitCache_.value(key).first>now) continue;
+        auto task=std::make_shared<ContentTransfer>();
+        rosterPortraitTasks_.insert(id,task);
+        auto *watcher=new QFutureWatcher<QString>(this);
+        connect(watcher,&QFutureWatcher<QString>::finished,this,[this,watcher,task,id,key,owner=owner_]{
+            const auto face=watcher->result();
+            watcher->deleteLater();
+            if(rosterPortraitTasks_.value(id)!=task) return;
+            rosterPortraitTasks_.remove(id);
+            if(owner_==owner && !task->cancelled() && rosterPortraitName(id).toLower()==key) {
+                rememberPortrait(key,face);
+                ++rosterPortraitRevision_;
+                emit rosterPortraitChanged();
+            }
+            // Keep cancelled jobs counted until they actually finish and publish
+            // each successful head immediately, not after the slowest peer.
+            drainRosterPortraits();
+        });
+        watcher->setFuture(QtConcurrent::run([nick,task,source=portraitSource_] {
+            return PlayerHead::lookup(nick,*task,source);
+        }));
+    }
 }
 
 void WitherTime::loadPublicPortrait(const QString &nickname) {
@@ -2398,6 +2429,7 @@ void WitherTime::fetch() {
         if(task_!=task || !active_ || owner_!=owner || task->cancelled()) return;
         task_.reset();
         session_=result.session;
+        if(session_ && publicExtras_ && !friendsOpen_ && !startupRosterRequested_) refreshFriends();
         if(session_ && !presenceTask_ && !presencePoll_.isActive()) scheduleBackgroundPresence(0);
         if(shopWaiting_) {
             shopWaiting_=false;

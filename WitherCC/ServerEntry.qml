@@ -243,7 +243,7 @@ ScrollView {
                 color: view.theme[14]; placeholderTextColor: view.theme[15]; selectByMouse: true
                 background: Rectangle { color: view.theme[11]; border.color: parent.activeFocus ? view.theme[16] : view.theme[5]; radius: 8 }
             }
-            ComboBox {
+            WpfSettingsChoice { theme: view.theme;
                 Layout.preferredWidth: view.compact ? 151 : 165; Layout.minimumWidth: 122
                 Layout.preferredHeight: 36; rightPadding: 28
                 indicator: LibraryGlyph { name: "Chevron"; ink: view.theme[15]; width: 15; height: 15; rotation: 90; x: parent.width-23; anchors.verticalCenter: parent.verticalCenter }

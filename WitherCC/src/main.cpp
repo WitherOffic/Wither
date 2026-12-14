@@ -9,6 +9,7 @@
 #include "launcherupdateconfig.h"
 #include "settingsbridge.h"
 #include "footerapi.h"
+#include "seasonaltheme.h"
 #include "creationversions.h"
 #include "modrinthart.h"
 #include "winlauncherchrome.h"
@@ -98,6 +99,7 @@
 #include <QQmlApplicationEngine>
 #include "previewconfig.h"
 #include <QQmlComponent>
+#include <QQmlError>
 #include <QSaveFile>
 #include <QVariant>
 #include <QQuickStyle>
@@ -425,8 +427,8 @@ int main(int argc, char **argv) {
             if(!staging.setOwnedPath(lab.filePath("pack-catalog.json"))) return report("Could not write isolated catalogue.",136);
             const QString version="1.20.1";
             const auto id=staging.addPreviewPack(QStringLiteral("Vanilla 1.20.1 · тест"),version,"Vanilla","","",false);
-            if(id.isEmpty() || !QDir().mkpath(lab.filePath("instances/"+id))) return report("Could not create the isolated client pack.",137);
-            const auto game=lab.filePath("instances/"+id+"/game");
+            if(id.isEmpty() || staging.ensurePackFolder(id).isEmpty()) return report("Could not create the isolated client pack.",137);
+            const auto game=QDir(staging.ensurePackFolder(id)).filePath("game");
             const auto host=lab.filePath("local-vanilla-server");
             auto source=VanillaPrepare::official();
             ContentTransfer serverTask,clientTask,planTask;
@@ -1042,6 +1044,7 @@ int main(int argc, char **argv) {
     const bool realCatalogue=interactive && !mrpackLive && !vanillaUi && !clientUi && !authUi && !localSmoke;
     CreationVersions serverVersions(true,realCatalogue), gameVersions(false,realCatalogue);
     FooterApi footerApi(realCatalogue);
+    SeasonalTheme seasonalTheme(realCatalogue);
     LocalProfileStore localProfile(authUi ? authFixtureScope->filePath("local-profile.json") :
         (offlineUi || profileLab || (interactive && !mrpackLive && !vanillaUi && !clientUi)) ? scope.path("local-profile.json") : QString{},skin);
     vanillaClient.setOfflineProfile([&localProfile]{
@@ -1148,7 +1151,7 @@ int main(int argc, char **argv) {
     const bool nativeChrome=WinLauncherChrome::available() && (interactive || args.isSet("interface-motion-ui-test"));
     std::unique_ptr<ScreenshotGallery> screenshotGallery;
     if(timeFixture.relayOutgoing) {
-        const auto game=authFixtureScope->filePath("instances/"+firstPack+"/game");
+        const auto game=QDir(library.ensurePackFolder(firstPack)).filePath("game");
         if(!QDir().mkpath(game+"/screenshots") || !QDir().mkpath(game+"/config")) return 665;
         QImage photo(72,40,QImage::Format_RGB32); photo.fill(Qt::green);
         const auto ext=timeFixture.relayFixture["format"]=="jpeg"?QStringLiteral(".jpg"):QStringLiteral(".png");
@@ -1254,7 +1257,7 @@ int main(int argc, char **argv) {
         }
     }
     engine.setInitialProperties({{QStringLiteral("discordBridge"),discord?QVariant::fromValue(static_cast<QObject *>(discord.get())):QVariant{}},
-        {QStringLiteral("windowsEditionStatus"),QVariant::fromValue(&editionsStatus)},{QStringLiteral("visualVersion"),visualVersion},{QStringLiteral("useNativeChrome"),nativeChrome},{QStringLiteral("localProfileStore"),QVariant::fromValue(&localProfile)},{QStringLiteral("profileFixtureMode"),!discordLinkUi && !interactive && !profileLab && !offlineUi && !bedrockHoursUi && !trayItemsUi},{QStringLiteral("settingsBridge"),QVariant::fromValue(&settingsBridge)},{QStringLiteral("footerApiProvider"),QVariant::fromValue(&footerApi)},{QStringLiteral("serverCreationVersions"),(realCatalogue || selectorFixture) ? QVariant::fromValue(&serverVersions) : QVariant{}},{QStringLiteral("gameCreationVersions"),(realCatalogue || selectorFixture) ? QVariant::fromValue(&gameVersions) : QVariant{}},{QStringLiteral("settingsInitial"),settingsBridge.load()},{QStringLiteral("journalReport"),QVariant::fromValue(&journalReport)},{QStringLiteral("skinRenderer"),QVariant::fromValue(&skin)},{QStringLiteral("libraryModel"), QVariant::fromValue(&library)}, {QStringLiteral("serverConsoleModel"), QVariant::fromValue(console)}, {QStringLiteral("serverPlayersModel"), QVariant::fromValue(&serverPlayers)}, {QStringLiteral("vanillaServerControl"), realServer ? QVariant::fromValue(&vanillaServer) : QVariant{}},
+        {QStringLiteral("windowsEditionStatus"),QVariant::fromValue(&editionsStatus)},{QStringLiteral("visualVersion"),visualVersion},{QStringLiteral("useNativeChrome"),nativeChrome},{QStringLiteral("localProfileStore"),QVariant::fromValue(&localProfile)},{QStringLiteral("profileFixtureMode"),!discordLinkUi && !interactive && !profileLab && !offlineUi && !bedrockHoursUi && !trayItemsUi},{QStringLiteral("settingsBridge"),QVariant::fromValue(&settingsBridge)},{QStringLiteral("footerApiProvider"),QVariant::fromValue(&footerApi)},{QStringLiteral("seasonalThemeProvider"),QVariant::fromValue(&seasonalTheme)},{QStringLiteral("serverCreationVersions"),(realCatalogue || selectorFixture) ? QVariant::fromValue(&serverVersions) : QVariant{}},{QStringLiteral("gameCreationVersions"),(realCatalogue || selectorFixture) ? QVariant::fromValue(&gameVersions) : QVariant{}},{QStringLiteral("settingsInitial"),settingsBridge.load()},{QStringLiteral("journalReport"),QVariant::fromValue(&journalReport)},{QStringLiteral("skinRenderer"),QVariant::fromValue(&skin)},{QStringLiteral("libraryModel"), QVariant::fromValue(&library)}, {QStringLiteral("serverConsoleModel"), QVariant::fromValue(console)}, {QStringLiteral("serverPlayersModel"), QVariant::fromValue(&serverPlayers)}, {QStringLiteral("vanillaServerControl"), realServer ? QVariant::fromValue(&vanillaServer) : QVariant{}},
         {QStringLiteral("vanillaClientControl"),(realClient || importedRuntimeUi || trayItemsUi) ? QVariant::fromValue(&vanillaClient) : QVariant{}},
         {QStringLiteral("minecraftAuth"),realAuth ? QVariant::fromValue(&minecraftAuth) : QVariant{}},
         {QStringLiteral("witherTime"),witherTime ? QVariant::fromValue(witherTime.get()) : QVariant{}},
@@ -1332,7 +1335,9 @@ int main(int argc, char **argv) {
         auto *button=window->findChild<QQuickItem *>("libraryInstallFooter");
         auto *mouse=window->findChild<QQuickItem *>("installationProgressHover");
         auto *popup=window->findChild<QObject *>("installationProgressPane");
-        if(!library.fixtureMode() || !button || !mouse || !popup) return 183;
+        auto *strip=window->findChild<QQuickItem *>("globalLoadingStrip");
+        auto *fill=window->findChild<QQuickItem *>("globalLoadingFill");
+        if(!library.fixtureMode() || !button || !mouse || !popup || !strip || !fill) return 183;
         const auto pause=[](int ms){ QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit); loop.exec(); };
         // Wait for the state change, not a single animation delay under CPU load.
         const auto settled=[&](auto ready,int timeout=2200){
@@ -1361,7 +1366,7 @@ int main(int argc, char **argv) {
                    pane.right()>=badge.left() && pane.left()<=badge.right() && pane.left()>=0;
         };
         pause(60);
-        if(button->metaObject()->indexOfSignal("clicked()")>=0 || popup->property("visible").toBool()) return 184;
+        if(button->metaObject()->indexOfSignal("clicked()")>=0 || popup->property("visible").toBool() || strip->isVisible()) return 184;
         hover(true);
         if(!settled([&]{return popup->property("visible").toBool() &&
                                popup->property("rowCount").toInt()==0 && aligned();})) {
@@ -1377,7 +1382,11 @@ int main(int argc, char **argv) {
             return 187;
         }
         auto *rows=window->findChild<QAbstractItemModel *>("installationProgressRows");
-        if(!rows) return 188;
+        if(!rows || !strip->isVisible() || qAbs(strip->height()-3)>0.1 ||
+           !strip->property("label").toString().contains("Progress fixture 1")) {
+            std::fputs("Global loading strip did not show the current install title.\n",stderr);
+            return 188;
+        }
         int progressRole=-1,activeRole=-1;
         const auto roles=rows->roleNames();
         for(auto it=roles.cbegin();it!=roles.cend();++it) {
@@ -1388,7 +1397,9 @@ int main(int argc, char **argv) {
            rows->data(rows->index(3,0),progressRole).toDouble()>=0) return 189;
         library.advancePreview(); library.advancePreview();
         if(!settled([&]{const auto fraction=rows->data(rows->index(0,0),progressRole).toDouble();
-                         return fraction>0 && fraction<1;})) {
+                         return fraction>0 && fraction<1 && strip->property("measured").toBool() &&
+                             qAbs(strip->property("fraction").toDouble()-fraction)<0.001 &&
+                             qAbs(fill->width()-strip->width()*fraction)<1;})) {
             std::fputs("Installation progress fraction did not update.\n",stderr);
             return 190;
         }
@@ -1404,6 +1415,12 @@ int main(int argc, char **argv) {
             std::fputs("Installation progress did not close on pointer leave.\n",stderr);
             return 192;
         }
+        for(int i=0;i<16;++i) library.advancePreview();
+        if(!settled([&]{return !strip->isVisible() && window->property("activeInstallCount").toInt()==0;})) {
+            std::fputs("Global loading strip remained visible after all fixture installs finished.\n",stderr);
+            return 192;
+        }
+        std::puts("PASS 3px global loading strip follows the real install title and measured fraction, and hides when idle.");
         std::puts("PASS hover-only progress opens directly above the footer at both sizes, shows active/queued progress, and hides on leave.");
         return 0;
     }
@@ -1763,7 +1780,7 @@ int main(int argc, char **argv) {
         QElapsedTimer prepareTime;
         QObject::connect(&vanillaClient,&VanillaClientControl::finished,&app,[&](bool ok,int count,int java){
             std::fprintf(stderr,"%s\n",qUtf8Printable(vanillaClient.notice()));
-            const QDir game(vanillaTest->filePath("instances/"+id+"/game"));
+            const QDir game(QDir(library.ensurePackFolder(id)).filePath("game"));
             const bool assets=game.exists("assets/objects") && !vanillaClient.canPrepare(id);
             if(!ok || !assets || (clientFixture ? count!=3 : count<=100) || java<8) {app.exit(280);return;}
             if(cachePair) {
@@ -1972,6 +1989,12 @@ int main(int argc, char **argv) {
                 form->property("draftMax").toString()!="2048" || form->property("draftMin").toString()!="" ||
                 vanillaServer.saveLaunchSettings(first,saved.revision,17,0,4096,0)) {verify(551);return;}
             const auto other=vanillaServer.launchSettings();
+            const auto limit=other["memoryLimit"].toInt();
+            if(limit!=LauncherMemory::safeLimitMiB() || form->property("ramLimit").toInt()!=limit ||
+               !field("LaunchMaxRam",QString::number(limit+1)) || save->property("enabled").toBool() ||
+               vanillaServer.saveLaunchSettings(second,other["revision"].toString(),0,0,limit+1,0) ||
+               ServerResources::read(secondDir,17).revision!="default" || !click(autoSelect)) {verify(554);return;}
+            std::fprintf(stderr,"Host RAM cap: %d MiB; over-limit draft and save refused.\n",limit);
             if(vanillaServer.saveLaunchSettings(second,other["revision"].toString(),21,0,4096,0) ||
                vanillaServer.saveLaunchSettings(second,other["revision"].toString(),0,4096,2048,0) ||
                !field("LaunchMinRam","4096") || save->property("enabled").toBool() || !click(autoSelect) ||
@@ -2295,6 +2318,25 @@ int main(int argc, char **argv) {
     if(args.isSet("winter-motion-ui-test")) {
         auto *root=engine.rootObjects().first();
         auto *snow=root->findChild<QObject *>("witherSnowfall");
+        bool seasonalWarnings=false;
+        const auto seasonWarningWatch=QObject::connect(&engine,&QQmlEngine::warnings,&app,[&seasonalWarnings](const QList<QQmlError> &entries){
+            for(const auto &error:entries)
+                if(error.url().fileName()==QStringLiteral("SeasonalChrome.qml")) seasonalWarnings=true;
+        });
+        const auto removeSeasonWarningWatch=qScopeGuard([&]{QObject::disconnect(seasonWarningWatch);});
+        QQmlComponent seasonFixture(&engine);
+        seasonFixture.setData(R"QML(
+import QtQuick
+QtObject {
+    property bool available: !!seasonId
+    property string seasonId: ""
+    property string seasonKey: seasonId + "-fixture"
+    property double endsUtcMs: 0
+}
+)QML",QUrl());
+        std::unique_ptr<QObject> simulatedSeason(seasonFixture.create());
+        if (!simulatedSeason || !root->setProperty("seasonalThemeProvider",QVariant::fromValue(simulatedSeason.get())))
+            return 146;
         if(!snow || !root->setProperty("winter",true) || !root->setProperty("guideMotion",true)) return 146;
         QTimer::singleShot(280,&app,[&]{
             const auto phase=snow->property("phase").toDouble();
@@ -2303,10 +2345,152 @@ int main(int argc, char **argv) {
                 if(snow->property("phase").toDouble()!=phase || !root->setProperty("winter",false) || snow->property("visible").toBool()) {
                     app.exit(148);return;
                 }
+                auto *chrome=root->findChild<QObject *>("seasonalChrome");
+                auto *sidebar=root->findChild<QObject *>("seasonalSidebar");
+                auto *backdrop=root->findChild<QObject *>("seasonalWorkspace");
+                auto *ridge=backdrop ? backdrop->findChild<QObject *>("seasonalRidgeImage") : nullptr;
+                auto *glow=backdrop ? backdrop->findChild<QObject *>("seasonalZenithImage") : nullptr;
+                auto *festoon=chrome ? chrome->findChild<QObject *>("seasonalFestoonImage") : nullptr;
+                auto *window=qobject_cast<QQuickWindow *>(root);
+                auto *libraryPage=root->findChild<QObject *>("libraryPage");
+                auto *badge=qobject_cast<QQuickItem *>(root->findChild<QObject *>("seasonalChromeBadge"));
+                auto *switcher=qobject_cast<QQuickItem *>(root->findChild<QObject *>("WorkspaceSwitcher"));
+                const auto refShots=qEnvironmentVariable("WITHER_SEASONAL_SHOT_DIR");
+                auto *settings=root->findChild<QObject *>("launcherSettingsState");
+                bool reducedMotionSaved=false;
+                if(!chrome || !sidebar || !settings || !backdrop || !ridge || !glow || !festoon || !window || !libraryPage || !badge || !switcher ||
+                   !QMetaObject::invokeMethod(settings,"setAppearance",Q_RETURN_ARG(bool,reducedMotionSaved),
+                       Q_ARG(QString,QStringLiteral("motion")),Q_ARG(QVariant,QVariant(2))) ||
+                   !reducedMotionSaved) {app.exit(150);return;}
+                auto settle=[](int delay=35) {
+                    QEventLoop loop;
+                    QTimer::singleShot(delay,&loop,&QEventLoop::quit);
+                    loop.exec();
+                };
+                const auto capture=[&](const QString &name) {
+                    return refShots.isEmpty() || (QDir().mkpath(refShots) &&
+                        window->grabWindow().save(QDir(refShots).filePath(name)));
+                };
+                const auto badgeCentered=[&] {
+                    auto *row=badge->findChild<QQuickItem *>("seasonalBadgeLine");
+                    auto *title=badge->findChild<QQuickItem *>("seasonalBadgeTitle");
+                    auto *date=badge->findChild<QQuickItem *>("seasonalExpiryLabel");
+                    if(!row || !title || !date || !row->isVisible()) return false;
+                    const auto mid=badge->mapToScene(badge->boundingRect().center());
+                    const auto rowMid=row->mapToScene(row->boundingRect().center());
+                    const auto titleMid=title->mapToScene(title->boundingRect().center());
+                    const auto dateMid=date->mapToScene(date->boundingRect().center());
+                    return qAbs(mid.x()-rowMid.x())<=1 && qAbs(mid.y()-rowMid.y())<=1 &&
+                        qAbs(mid.y()-titleMid.y())<=1 && (!date->isVisible() || qAbs(mid.y()-dateMid.y())<=1);
+                };
+                window->resize(1360,878);
+                root->setProperty("currentPage",QStringLiteral("library"));
+                settle();
+                if(!capture(QStringLiteral("plain-java.png"))) {app.exit(154);return;}
+                for(const auto &event:SeasonalClock::calendar()) {
+                    const auto *id=event.id;
+                    simulatedSeason->setProperty("endsUtcMs",double(event.ends));
+                    simulatedSeason->setProperty("seasonId",QString::fromLatin1(id));
+                    for(int i=0;i<15 && (ridge->property("status").toInt()!=1 ||
+                        glow->property("status").toInt()!=1 || festoon->property("status").toInt()!=1);++i) settle();
+                    settle();
+                    if(root->property("activeSeasonId").toString()!=QString::fromLatin1(id) ||
+                       !settings->property("seasonalActive").toBool() ||
+                       root->property("appearanceThemeCount").toInt()!=6 ||
+                       chrome->property("animated").toBool() || sidebar->property("animated").toBool()) {
+                        std::fprintf(stderr,"Season integration failed: %s active=%s state=%d optionCount=%d motion=%d/%d fixtureAvailable=%d fixtureId=%s fixtureKey=%s stateId=%s stateKey=%s\n",
+                            id, qUtf8Printable(root->property("activeSeasonId").toString()), settings->property("seasonalActive").toBool(),
+                            root->property("appearanceThemeCount").toInt(),chrome->property("animated").toBool(),sidebar->property("animated").toBool(),
+                            simulatedSeason->property("available").toBool(),qUtf8Printable(simulatedSeason->property("seasonId").toString()),
+                            qUtf8Printable(simulatedSeason->property("seasonKey").toString()),qUtf8Printable(settings->property("currentSeasonId").toString()),
+                            qUtf8Printable(settings->property("currentSeasonKey").toString()));
+                        app.exit(151);return;
+                    }
+                    const auto phase=backdrop->property("phase").toDouble();
+                    settle();
+                    if(backdrop->property("animated").toBool() || !backdrop->property("visible").toBool() ||
+                       ridge->property("status").toInt()!=1 || glow->property("status").toInt()!=1 ||
+                       festoon->property("status").toInt()!=1 || backdrop->property("phase").toDouble()!=phase ||
+                       !root->property("seasonalExpiry").toString().contains(
+                            QString::fromLatin1(event.id)=="summer" || QString::fromLatin1(event.id)=="spring" ||
+                            QString::fromLatin1(event.id)=="winter" ? QStringLiteral("31") : QStringLiteral("30"))) {
+                        std::fprintf(stderr,"Codex layered artwork/date check failed: %s (%d %d %d).\n",id,
+                                     ridge->property("status").toInt(),glow->property("status").toInt(),festoon->property("status").toInt());
+                        app.exit(154);return;
+                    }
+                    if(!badgeCentered() || !capture(QString::fromLatin1(id)+QStringLiteral("-java.png"))) {app.exit(154);return;}
+                    // Exercise actual Quick frame delivery with the same motion
+                    // flag used by the rest of the launcher, then verify freeze.
+                    root->setProperty("guideMotion",true);
+                    const auto origin=backdrop->property("phase").toDouble();
+                    for(int i=0;i<8 && backdrop->property("phase").toDouble()<=origin+.04;++i) settle();
+                    if(!backdrop->property("animated").toBool() || backdrop->property("phase").toDouble()<=origin+.04) {
+                        std::fprintf(stderr,"Codex season animation did not advance: %s.\n",id);
+                        app.exit(154);return;
+                    }
+                    root->setProperty("guideMotion",false);
+                    const auto stopped=backdrop->property("phase").toDouble();
+                    settle(65);
+                    if(backdrop->property("animated").toBool() || backdrop->property("phase").toDouble()!=stopped) {
+                        std::fprintf(stderr,"Codex season animation did not freeze: %s.\n",id);
+                        app.exit(154);return;
+                    }
+                    if(library.count()>0 && !refShots.isEmpty()) {
+                        const auto testPack=library.data(library.index(0),Library::PackId);
+                        libraryPage->setProperty("selectedKey",testPack);
+                        for(int i=0;i<15 && ridge->property("status").toInt()!=1;++i) settle();
+                        settle();
+                        if(backdrop->property("sceneVariant").toString()!=QStringLiteral("pack-scene") ||
+                           ridge->property("status").toInt()!=1 ||
+                           !capture(QString::fromLatin1(id)+QStringLiteral("-packs.png"))) {app.exit(154);return;}
+                        libraryPage->setProperty("selectedKey",QString{});
+                    }
+                    if(!refShots.isEmpty() || QByteArrayView(id)=="winter") {
+                        libraryPage->setProperty("edition",2);
+                        settle(80);
+                        if(QByteArrayView(id)=="winter") {
+                            auto *tab=root->findChild<QQuickItem *>("gameModeButton");
+                            const auto shot=window->grabWindow();
+                            const auto point=tab?tab->mapToScene(QPointF(tab->width()*.81,7))*window->devicePixelRatio():QPointF{};
+                            if(!tab || !shot.rect().contains(point.toPoint())) {app.exit(154);return;}
+                            const auto pixel=shot.pixelColor(point.toPoint());
+                            if(pixel.green()<=pixel.red()+20 || pixel.blue()<=pixel.red()+30) {
+                                std::fprintf(stderr,"Winter Horizon control is not blue: %s.\n",qUtf8Printable(pixel.name()));
+                                app.exit(154);return;
+                            }
+                        }
+                        if(!capture(QString::fromLatin1(id)+QStringLiteral("-horizon.png"))) {app.exit(154);return;}
+                        libraryPage->setProperty("edition",0);
+                    }
+                    root->setProperty("currentPage",QStringLiteral("server-catalogue"));
+                    for(int i=0;i<15 && ridge->property("status").toInt()!=1;++i) settle();
+                    settle();
+                    if(!backdrop->property("serverScene").toBool() || ridge->property("status").toInt()!=1 ||
+                       glow->property("visible").toBool() ||
+                       !capture(QString::fromLatin1(id)+QStringLiteral("-servers.png"))) {app.exit(154);return;}
+                    root->setProperty("currentPage",QStringLiteral("library"));
+                    window->resize(800,530);
+                    settle(70);
+                    const auto fittedBadge=badge->mapRectToScene(badge->boundingRect());
+                    const auto switchRect=switcher->mapRectToScene(switcher->boundingRect());
+                    if(!badge->isVisible() || !badgeCentered() || fittedBadge.width()<48 || fittedBadge.right()>switchRect.left()-4 ||
+                       !capture(QString::fromLatin1(id)+QStringLiteral("-800.png"))) {
+                        std::fprintf(stderr,"Codex compact badge geometry failed: %s %.1f..%.1f vs %.1f.\n",
+                                     id,fittedBadge.left(),fittedBadge.right(),switchRect.left());
+                        app.exit(154);return;
+                    }
+                    window->resize(1360,878);
+                }
+                simulatedSeason->setProperty("seasonId",QString{});
+                settle();
+                if(!root->property("activeSeasonId").toString().isEmpty() ||
+                   root->property("appearanceThemeCount").toInt()!=5) {app.exit(152);return;}
+                if(seasonalWarnings) {std::fputs("SeasonalChrome QML warning during season transition.\n",stderr);app.exit(153);return;}
+                std::puts("Four themes activate from server fixture, reduce motion and disappear without a lease.");
                 app.exit(0);
             });
         });
-        QTimer::singleShot(5000,&app,[&]{app.exit(149);});
+        QTimer::singleShot(15000,&app,[&]{app.exit(149);});
         return app.exec();
     }
     if(args.isSet("local-join-ui-test")) {
@@ -3082,7 +3266,7 @@ QtObject {
             report(message);
             if(!ok || library.previewPack(id).value("pendingFiles",-1).toInt()!=0) {app.exit(267);return;}
             if(mrpackCacheUi) {
-                const auto folder=mrpackScope->filePath("instances/"+id+"/game");
+                const auto folder=QDir(library.ensurePackFolder(id)).filePath("game");
                 const auto hashes=snapshot(folder);
                 const auto requests=mrpackNetwork.load();
                 const auto jars=mrpackJarNetwork.load();
@@ -3114,7 +3298,7 @@ QtObject {
             if(!importedRuntimeUi) {app.exit(0);return;}
             if(!importedId.isEmpty()) return;
             importedId=id;
-            gamePath=mrpackScope->filePath("instances/"+id+"/game");
+            gamePath=QDir(library.ensurePackFolder(id)).filePath("game");
             if(!QDir(gamePath).mkpath("saves/fixture-world")) {app.exit(396);return;}
             QFile sentinel(QDir(gamePath).filePath("saves/fixture-world/wither-check.txt"));
             if(!sentinel.open(QIODevice::WriteOnly|QIODevice::NewOnly) || sentinel.write("test world")!=10) {app.exit(396);return;}
@@ -3472,6 +3656,53 @@ QtObject {
             auto *empty = window->findChild<QObject *>("libraryEmpty");
             if (!empty || !empty->property("visible").toBool()) { app.exit(100); return; }
             if (!click("libraryContinueButton") || library.count() != 3 || page->property("selectedKey").toString() != QStringLiteral("267aa26e-0057-43cb-bce1-56e7bc6c429b")) { app.exit(124); return; }
+            for (const int width : {800, 1180}) {
+                window->resize(width, width == 800 ? 530 : 730);
+                wait(60);
+                const auto *footerProfile = visual(visual,window->contentItem(),"footerOpenAchievements");
+                if (!footerProfile) {std::fprintf(stderr,"Library footer profile fixture is not visible.\n"); app.exit(125); return;}
+                qreal lastRight=0;
+                for (const char *name : {"footerRunningServers","libraryInstallFooter","footerDiskSpace","footerApi"}) {
+                    const auto *item=visual(visual,window->contentItem(),name);
+                    // The running-server counter is intentionally absent when there are no profiles.
+                    if(!item && QByteArrayView(name)=="footerRunningServers") continue;
+                    const auto rect=item?item->mapRectToScene(item->boundingRect()):QRectF{};
+                    if(!item || rect.width()<16 || rect.left()<lastRight-.5 || rect.right()>window->width()-.5) {
+                        std::fprintf(stderr,"Footer overflow: %s in %dx%d scale %.2f (%.1f..%.1f)\n",
+                                     name,window->width(),window->height(),double(window->devicePixelRatio()),rect.left(),rect.right());
+                        app.exit(125); return;
+                    }
+                    lastRight=rect.right();
+                }
+                auto *notice=visual(visual,window->contentItem(),"launcherFooterNotice");
+                // The live notice is ordinarily hidden with an empty value. Use
+                // the same Label with two isolated transfer-status messages.
+                if(!notice) notice=window->findChild<QQuickItem *>("launcherFooterNotice");
+                const auto *xp=visual(visual,window->contentItem(),"footerXpLabel");
+                const auto *right=visual(visual,window->contentItem(),"footerApi");
+                const bool fixtureNotice=notice && xp && right &&
+                    xp->property("text").toString().contains(QStringLiteral(" XP"));
+                if(!fixtureNotice) {app.exit(125);return;}
+                for(const auto &message:{QStringLiteral("Сборка 1 из 2: копируется тестовая сборка Minecraft со всеми файлами"),
+                                          QStringLiteral("Копирование отменено. Уже установленные сборки не изменены.")}) {
+                    if(!notice->setProperty("text",message)) {app.exit(125);return;}
+                    wait(50);
+                    const auto noticeRect=notice->mapRectToScene(notice->boundingRect());
+                    const auto xpRect=xp->mapRectToScene(xp->boundingRect());
+                    const auto apiRect=right->mapRectToScene(right->boundingRect());
+                    if(!notice->isVisible() || noticeRect.left() - xpRect.right() < 9.5 ||
+                       noticeRect.width() < 30 || noticeRect.right() > apiRect.left() ||
+                       apiRect.right()>window->width()-.5) {
+                        std::fprintf(stderr,"Long footer notice spacing or truncation failed in %dx%d scale=%.2f: gap %.1f notice %.1f API %.1f.\n",
+                                    window->width(),window->height(),double(window->devicePixelRatio()),
+                                    noticeRect.left()-xpRect.right(),noticeRect.width(),apiRect.right());
+                        app.exit(125);return;
+                    }
+                }
+                notice->setProperty("text",QString{});
+                std::fprintf(stderr,"Library footer with long notices remains visible at %dx%d scale %.2f (right edge %.1f).\n",
+                             window->width(),window->height(),double(window->devicePixelRatio()),lastRight);
+            }
             auto *rift = window->findChild<QObject *>("editionMotion");
             if (!rift || rift->property("duration").toInt()!=680 || !window->setProperty("guideMotion",true)) { app.exit(110); return; }
             const auto until = [&](auto predicate,int limit) {
@@ -3548,6 +3779,17 @@ QtObject {
             const auto initial=p?p->property("committed").value<QJSValue>().toVariant().toMap():QVariantMap{};
             if(!initial.value("prepare").toBool() || initial.value("updates").toInt()!=2 ||
                initial.value("discord").toInt()!=2 || !initial.value("links").toBool()) {app.exit(250);return;}
+            // Simulate a 16 GiB Mac carrying previously saved 32 GiB settings.
+            auto *packDialog=child("packDialog");
+            if(!p || !packDialog || !p->setProperty("limit",12*1024) ||
+               !p->setProperty("initial",QVariantMap{{"memoryMode",1},{"memory",QStringLiteral("32")}}) ||
+               p->property("amount").toInt()!=12*1024 || p->property("dirty").toBool() ||
+               !packDialog->setProperty("safeRamLimit",12*1024) ||
+               !QMetaObject::invokeMethod(packDialog,"draftMemory",Q_ARG(int,32768)) ||
+               packDialog->property("proposedMiB").toInt()!=12*1024 ||
+               !packDialog->setProperty("memoryEntry",QStringLiteral("32")) ||
+               packDialog->property("proposedMiB").toInt()!=0 ||
+               !p->setProperty("initial",QVariantMap{}) || !p->setProperty("limit",32768)) {app.exit(267);return;}
             if(!p || !save || !reset || save->property("enabled").toBool() || !call(child("settingsMemoryCustom"),"clicked") ||
                !write("memory",QStringLiteral("0.3")) || !p->property("invalid").toBool() || save->property("enabled").toBool() || !reset->property("enabled").toBool()) {app.exit(252);return;}
             if(!p->setProperty("limit",27*1024)) {app.exit(265);return;}
@@ -3602,6 +3844,8 @@ QtObject {
                         for(int index=0;index<6;++index) {
                             auto *caption=InterfaceMotionUi::visual(window->contentItem(),QStringLiteral("settingsRamPresetCaption-")+QString::number(index));
                             if(!caption || caption->property("truncated").toBool() ||
+                               caption->property("lineCount").toInt()>2 ||
+                               caption->property("contentWidth").toReal()>caption->width()+1.0 ||
                                caption->property("contentHeight").toReal()>caption->height()+1.0) {
                                 std::fprintf(stderr,"RAM caption %d clipped at window width %d.\n",index,width); app.exit(266);return;
                             }
@@ -3693,7 +3937,41 @@ QtObject {
             QCoreApplication::sendEvent(window,&esc);
             if (guide->property("active").toBool() || window->property("currentPage").toString()!=QStringLiteral("server-catalogue") ||
                 serverConsole.running()) { app.exit(92); return; }
-            std::fprintf(stderr,"60 game-tour steps across five themes; 2 friend spotlight fixtures; 9 server steps; back, skip, restore and finish.\n");
+            // Match first run after setup: no visible packs, a settled inline
+            // GridView header, then the tour changes the active pane repeatedly.
+            window->setProperty("currentPage",QStringLiteral("library"));
+            page->setProperty("edition",0);
+            library.search(QStringLiteral("wither-guide-layout-empty-fixture"));
+            if(!call(page,"positionViewAtBeginning")) { app.exit(94); return; }
+            wait(90);
+            auto *grid=qobject_cast<QQuickItem *>(page);
+            auto *header=page->property("headerItem").value<QQuickItem *>();
+            if(!grid || !header || page->property("count").toInt()!=0) { app.exit(94);return; }
+            const auto headerY=[&]{return header->mapToItem(grid,QPointF{}).y();};
+            const auto atTop=[&]{
+                const auto y=headerY();
+                if(std::abs(y)>2 || !page->property("atYBeginning").toBool()) {
+                    std::fprintf(stderr,"Tutorial left library header at y=%.1f, contentY=%.1f\n",y,page->property("contentY").toReal());
+                    return false;
+                }
+                return true;
+            };
+            const auto overscrolledStart=[&]{
+                const auto y=page->property("contentY").toReal();
+                // Simulate the invalid absolute coordinate retained during
+                // asynchronous GridView layout settling on an empty library.
+                return page->setProperty("contentY",y-160) && headerY()>80;
+            };
+            if(!atTop() || !overscrolledStart() || !call(window,"openGuide") ||
+               !click("guideWelcomePrimary") || !click("guideSkip")) { app.exit(95); return; }
+            wait(80);
+            if(!atTop() || !overscrolledStart() || !call(window,"openGuide") ||
+               !click("guideWelcomePrimary") ||
+               !QMetaObject::invokeMethod(guide,"go",Q_ARG(int,guide->property("count").toInt())) ||
+               !visible(welcome) || !click("guideWelcomePrimary")) { app.exit(96); return; }
+            wait(120);
+            if(!atTop() || window->property("currentPage").toString()!=QStringLiteral("library")) { app.exit(97); return; }
+            std::fprintf(stderr,"60 game-tour steps across five themes; 2 friend spotlight fixtures; 9 server steps; back, skip, restore and finish; empty library stays at top after skip and finish.\n");
             app.exit(0);
         });
     } else if (args.isSet("smoke")) {

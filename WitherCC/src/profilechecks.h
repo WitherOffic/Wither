@@ -3,8 +3,10 @@
 #include "friendpublicprofile.h"
 #include "localprofilestore.h"
 #include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QQuickWindow>
 #include <QQuickItem>
 #include <QTemporaryDir>
@@ -20,7 +22,14 @@ inline int checkProfile(QQuickWindow *window, const SkinPreview &skin) {
     const auto wait=[](int ms){ QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec(); };
     const auto call=[](QObject *o,const char *fn){return o && QMetaObject::invokeMethod(o,fn);};
     const auto sarg=[](QObject *o,const char *fn,const QString &arg){return o && QMetaObject::invokeMethod(o,fn,Q_ARG(QString,arg));};
-    QTemporaryDir tmp;
+    // The test owns its fixtures. Resolve an OS temp-directory alias (for
+    // example, macOS /var -> /private/var) before creating them; keep the
+    // production PNG reader's redirected-directory rejection intact.
+    const QFileInfo systemTemp(QDir::tempPath());
+    const auto junction = systemTemp.isJunction() ? systemTemp.junctionTarget() : QString{};
+    const auto tempBase = QFileInfo(junction.isEmpty() ? systemTemp.absoluteFilePath() : junction).canonicalFilePath();
+    if (tempBase.isEmpty()) return 203;
+    QTemporaryDir tmp(QDir(tempBase).filePath("wither-profile-check-XXXXXX"));
     if (!tmp.isValid()) return 203;
     const auto png = tmp.filePath("legacy.png");
     QImage legacy(64,32,QImage::Format_ARGB32);

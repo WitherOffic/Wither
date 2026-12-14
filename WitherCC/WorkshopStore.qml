@@ -13,6 +13,9 @@ QtObject {
         const artwork = Catalog.items.find(item => item.id === row.id && item.slot === row.slot)
         return Object.assign({title:artwork?.title || row.id,art:artwork?.art || ""},row)
     })
+    // Keep bundled art viewable when the server is unavailable, but never treat it as current inventory or pricing.
+    readonly property bool artOnly: live && (!loaded || !catalog.length)
+    readonly property var displayCatalog: artOnly ? Catalog.items : catalog
     required property int previewLevel
     readonly property int level: live ? (snapshot.level || 1) : previewLevel
     property string account: ""
@@ -21,6 +24,7 @@ QtObject {
     readonly property var ledger: ledgers[account] || initial
     readonly property int coins: live ? (snapshot.balance ?? 0) : ledger.coins
     function find(id: string): var { return catalog.find(item=>item.id===id) || null }
+    function findForPreview(id: string): var { return displayCatalog.find(item=>item.id===id) || null }
     function worn(slot: int): var { return find((live ? snapshot.equipped?.[slot] : ledger.worn[slot]) || "") }
     function owned(id: string): bool { return live ? !!find(id)?.owned : ledger.owned.includes(id) }
     function canBuy(id: string): bool {

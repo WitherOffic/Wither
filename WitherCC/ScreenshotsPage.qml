@@ -84,7 +84,7 @@ ColumnLayout {
     Copy { text: "Снимки из папок сборок Minecraft Java. Новые сверху." + (!view.liveGallery && view.matches.length ? " Здесь тестовая галерея." : "") }
     RowLayout {
         Layout.fillWidth: true; spacing: 8
-        ComboBox {
+        WpfSettingsChoice { theme: view.theme;
             id: packsBox
             objectName: "screenshotPackFilter"
             model: view.packs
@@ -230,7 +230,7 @@ ColumnLayout {
         contentItem: ColumnLayout {
             spacing: 7
             Copy { text: "Кому отправить этот снимок? Будет добавлена только тестовая карточка." }
-            ComboBox { id: friendPicker; Layout.fillWidth: true; model: view.friends.friends.map(p=>p.nick); palette.buttonText: view.theme[14]; palette.button: view.theme[4] }
+            WpfSettingsChoice { theme: view.theme; id: friendPicker; Layout.fillWidth: true; model: view.friends.friends.map(p=>p.nick); palette.buttonText: view.theme[14]; palette.button: view.theme[4] }
         }
         footer: RowLayout {
             spacing: 6

@@ -1,5 +1,6 @@
 #pragma once
 #include "packfiles.h"
+#include "launchermemory.h"
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -12,6 +13,13 @@ struct Values {
     QJsonObject json() const {return {{"Java",java},{"MinRam",min},{"MaxRam",max},{"Threads",threads}};}
     bool operator==(const Values &) const =default;
 };
+inline constexpr bool withinMemoryLimit(int min,int max,int limit) {
+    return min>=0 && max>=0 && min<=limit && max<=limit && (!max || min<=max);
+}
+static_assert(withinMemoryLimit(512,12288,LauncherMemory::safeLimitForBytes(16ull*1024*LauncherMemory::MiB)));
+static_assert(!withinMemoryLimit(512,12289,LauncherMemory::safeLimitForBytes(16ull*1024*LauncherMemory::MiB)));
+static_assert(!withinMemoryLimit(13000,0,LauncherMemory::safeLimitForBytes(16ull*1024*LauncherMemory::MiB)));
+static_assert(withinMemoryLimit(0,0,LauncherMemory::safeLimitForBytes(8ull*1024*LauncherMemory::MiB)));
 inline std::optional<Values> parse(const QJsonObject &o,int required) {
     if(o.size()!=4 || required<8 || required>100) return std::nullopt;
     const Values s{o["Java"].toInt(-1),o["MinRam"].toInt(-1),o["MaxRam"].toInt(-1),o["Threads"].toInt(-1)};

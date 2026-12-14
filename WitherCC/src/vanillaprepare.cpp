@@ -163,7 +163,7 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         indexPath="assets/indexes/"+idxId+".json";
         if(!WorldZip::safeName(idxId) || !add(indexPath,idx) || !v["libraries"].isArray())
             return fail(QStringLiteral("Некорректный индекс ресурсов или список библиотек."));
-        const auto os=PackReadiness::hostOs(), arch=PackReadiness::canonicalArch(QSysInfo::buildCpuArchitecture());
+        const auto os=PackReadiness::hostOs(), arch=PackReadiness::gameArchitecture();
         if(os.isEmpty() || arch.isEmpty()) return fail(QStringLiteral("Эта платформа пока не поддерживается."));
         const auto libraries=v["libraries"].toArray();
         if(libraries.size()>1500) return fail(QStringLiteral("Слишком много библиотек."));

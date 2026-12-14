@@ -62,7 +62,7 @@ Dialog {
         if (modelState.busy || modelState.nickname !== origin) { close(); return }
         if (mode === "local") {
             if (!modelState.saveLocal(nick.text, !canActivate || activate.checked)) {
-                error = modelState.validNick(nick.text) ? modelState.notice : "Ник должен содержать 3–16 латинских букв, цифр или знаков подчёркивания."
+                error = modelState.validNick(nick.text) ? modelState.notice : "Нужны 3–16 символов: русские или латинские буквы, цифры и подчёркивание."
                 nick.forceActiveFocus()
                 return
             }
@@ -164,7 +164,15 @@ Dialog {
             }
             Copy { visible: form.mode === "accounts" || form.mode === "local"; text: form.mode === "accounts" ? "Аккаунт" : "Ник" }
             WpfSettingsChoice { id: accountChoice; theme: form.theme; objectName: "profileAccountChoice"; visible: form.mode === "accounts"; Layout.fillWidth: true; model: form.modelState.saved.concat([form.otherAccount]); Accessible.name: "Аккаунт Microsoft" }
-            Field { id: nick; objectName: "profileLocalNicknameInput"; visible: form.mode === "local"; Accessible.name: "Ник"; onAccepted: form.submit() }
+            Field {
+                id: nick; objectName: "profileLocalNicknameInput"; visible: form.mode === "local"
+                Accessible.name: "Ник локального профиля"
+                implicitHeight: 40; leftPadding: 13; rightPadding: 13
+                placeholderText: "Например, Ёжик_101"; maximumLength: 64
+                onTextEdited: form.error = ""
+                onAccepted: form.submit()
+            }
+            Copy { visible: form.mode === "local"; text: "3–16 символов: русские или латинские буквы, цифры и подчёркивание." }
             AccountCheck { id: activate; objectName: "profileMakeLocalActive"; visible: form.mode === "local" && form.canActivate; text: "Сделать локальный профиль активным"; palette.windowText: form.theme[14] }
             AccountCheck { id: privacy; visible: form.mode === "visibility"; text: "Показывать мой публичный профиль"; palette.windowText: form.theme[14] }
             CompactAction {

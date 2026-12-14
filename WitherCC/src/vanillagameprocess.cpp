@@ -1,8 +1,13 @@
 #include "vanillagameprocess.h"
 #include "packfiles.h"
+#include "localjava.h"
+#include "javagamepath.h"
+#include "offlineplayer.h"
 #include <QStandardPaths>
+#include <algorithm>
 #ifdef Q_OS_WIN
 #include "durableclientwin.h"
+#include "offlineplayerbridgebytes.h"
 #include <QCoreApplication>
 #include <QtConcurrentRun>
 #endif
@@ -79,6 +84,16 @@ QStringList VanillaGameProcess::javaHomes() {
     add(qEnvironmentVariable("JAVA_HOME"));
     const auto executable=QStandardPaths::findExecutable("java");
     if(!executable.isEmpty()) add(QDir::cleanPath(QFileInfo(executable).absolutePath()+"/.."));
+#ifdef Q_OS_MACOS
+    for(const auto &root:QStringList{"/Library/Java/JavaVirtualMachines",
+            QDir(QDir::homePath()).filePath("Library/Java/JavaVirtualMachines")}) {
+        if(!PackFiles::plainDirectoryTree(root)) continue;
+        for(const auto &jdk:QDir(root).entryInfoList({"*.jdk"},QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks,QDir::Name)) {
+            const auto home=QDir(jdk.absoluteFilePath()).filePath("Contents/Home");
+            if(PackFiles::plainDirectoryTree(home)) add(home);
+        }
+    }
+#endif
 #ifdef Q_OS_WIN
     const auto programFiles=qEnvironmentVariable("ProgramFiles");
     if(!programFiles.isEmpty()) for(const auto &vendor:QStringList{"Eclipse Adoptium","Java","Microsoft","BellSoft","Zulu"}){
@@ -132,7 +147,9 @@ bool VanillaGameProcess::start(VanillaLaunch::Plan plan,const MinecraftAuth::Ide
             const auto response=DurableClient::launch(worker,spec);
             if(!response) return QString{};
             const QFileInfo f(*response);
-            const auto wanted=QDir(spec.root).filePath("instances/"+spec.pack+"/wither-journals");
+            const auto instance=PackFiles::instancePath(spec.root,spec.pack);
+            if(instance.isEmpty()) return QString{};
+            const auto wanted=QDir(instance).filePath("wither-journals");
             if(f.absolutePath().compare(wanted,Qt::CaseInsensitive)!=0 || !f.isFile() ||
                PackFiles::redirected(f) || !PackFiles::plainDirectoryTree(wanted) ||
                !f.fileName().startsWith("client-") || !f.fileName().endsWith(".log")) return QString{};
@@ -150,14 +167,10 @@ bool VanillaGameProcess::startOffline(VanillaLaunch::Plan plan,const QString &ni
     currentJournal_.clear();
     const auto refuse=[&](QString error){error_=std::move(error);return false;};
     if(!plan.error.isEmpty()) return refuse(plan.error);
-    static const QRegularExpression nick(QStringLiteral(R"(\A[A-Za-z0-9_]{3,16}\z)"));
-    if(!plan.localOnly || !nick.match(nickname).hasMatch() || plan.javaExecutable.isEmpty() ||
+    if(!plan.localOnly || !OfflinePlayer::validName(nickname) || plan.javaExecutable.isEmpty() ||
        plan.mainClass.isEmpty() || !PackFiles::plainDirectoryTree(plan.workingDirectory))
         return refuse(tr("Некорректный локальный профиль или план запуска."));
-    auto uuid=QCryptographicHash::hash(("OfflinePlayer:"+nickname).toUtf8(),QCryptographicHash::Md5);
-    uuid[6]=char((uchar(uuid.at(6))&15)|48);
-    uuid[8]=char((uchar(uuid.at(8))&63)|128);
-    const auto playerId=QString::fromLatin1(uuid.toHex());
+    const auto playerId=OfflinePlayer::uuid(nickname);
     const QHash<QString,QString> values{
         {"${auth_player_name}",nickname},{"${auth_uuid}",playerId},{"${auth_access_token}","0"},
         {"${auth_session}","0"},{"${auth_xuid}",QString{}},{"${clientid}",QString{}}};
@@ -174,12 +187,54 @@ bool VanillaGameProcess::startOffline(VanillaLaunch::Plan plan,const QString &ni
             return refuse(tr("Некорректный аргумент локального профиля."));
     }
     auto args=plan.jvm;
-    args.append(plan.mainClass);args.append(plan.game);
+#ifdef Q_OS_WIN
+    if(std::any_of(nickname.cbegin(),nickname.cend(),[](QChar c){return c.unicode()>127;})) {
+        // Java on Windows may decode its process arguments using the ANSI
+        // codepage. Use ASCII on the boundary and reconstruct inside the VM.
+        const auto cp=args.indexOf("-cp");
+        const auto name=plan.game.indexOf("--username");
+        if(plan.mainClass!="net.minecraft.client.main.Main")
+            return refuse(tr("Русский ник пока поддерживается только в локальной Vanilla на Windows. Для этой сборки выберите ник латиницей."));
+        if(cp<0 || cp+1>=args.size() || args.count("-cp")!=1 ||
+           name<0 || name+1>=plan.game.size() || plan.game.count("--username")!=1 || plan.game.at(name+1)!=nickname)
+            return refuse(tr("Не удалось безопасно передать русский ник в Java. Проверьте конфигурацию сборки."));
+        auto dir=std::make_shared<QTemporaryDir>(QDir(QFileInfo(plan.workingDirectory).absolutePath()).filePath(".withercc-offline-name-XXXXXX"));
+        if(!dir->isValid() || !PackFiles::plainDirectoryTree(dir->path()))
+            return refuse(tr("Не удалось подготовить локальный запуск с русским ником."));
+        // Mojang signs some classes in the unnamed package; keep our helper in
+        // a distinct package rather than mixing signers in the same Java package.
+        const auto bridgePackage=QDir(dir->path()).filePath("dev/wither/offline");
+        if(!QDir().mkpath(bridgePackage) || !PackFiles::plainDirectoryTree(bridgePackage))
+            return refuse(tr("\u0421\u0440\u0435\u0434\u0435 Java \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d \u043f\u0443\u0442\u044c Minecraft."));
+        QFile bridge(QDir(bridgePackage).filePath("WitherOfflineNameBridge.class"));
+        const auto bytes=QByteArray::fromBase64(WitherOfflineBridgeClass);
+        if(!bridge.open(QIODevice::WriteOnly|QIODevice::NewOnly) || bridge.write(bytes)!=bytes.size() || !bridge.flush())
+            return refuse(tr("Не удалось подготовить файл локального запуска с русским ником."));
+        bridge.close();
+        plan.offlineNameBridge=std::move(dir);
+        const auto javaBridge=JavaGamePath::argument(plan.workingDirectory,plan.offlineNameBridge->path());
+        if(javaBridge.isEmpty())
+            return refuse(tr("\u0421\u0440\u0435\u0434\u0435 Java \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d \u043f\u0443\u0442\u044c Minecraft."));
+        args[cp+1]=javaBridge+QDir::listSeparator()+args.at(cp+1);
+        plan.game[name+1]=QStringLiteral("WitherOfflinePlaceholder");
+        QString encoded;
+        encoded.reserve(nickname.size()*4);
+        for(QChar c:nickname) encoded+=QStringLiteral("%1").arg(c.unicode(),4,16,QChar('0'));
+        args<<QStringLiteral("dev.wither.offline.WitherOfflineNameBridge")<<encoded;
+    } else
+#endif
+        args.append(plan.mainClass);
+    args.append(plan.game);
     args<<"--disableMultiplayer"<<"--disableChat";
     return startManaged(std::move(plan),args,{});
 }
 bool VanillaGameProcess::startManaged(VanillaLaunch::Plan plan,const QStringList &args,const QByteArray &secret) {
     const auto refuse=[&](QString error){error_=std::move(error);return false;};
+#ifdef Q_OS_MACOS
+    const auto native=PackReadiness::gameArchitecture();
+    if(native.isEmpty() || !LocalJava::binary(QFileInfo(plan.javaExecutable)).contains(native))
+        return refuse(tr("Нужна Java для архитектуры %1. Запуск через Rosetta не выполняется.").arg(native));
+#endif
     const auto logRoot=QDir(QFileInfo(plan.workingDirectory).absolutePath()).filePath("wither-journals");
     if(!QDir().mkpath(logRoot) || !PackFiles::plainDirectoryTree(logRoot))
         return refuse(tr("Не удалось подготовить папку журнала."));
@@ -209,7 +264,8 @@ bool VanillaGameProcess::startManaged(VanillaLaunch::Plan plan,const QStringList
     });
     child->setProcessEnvironment(plan_.environment);
     child->setWorkingDirectory(plan_.workingDirectory);
-    child->start(plan_.javaExecutable,args);
+    const auto launch=LocalJava::nativeInvocation(plan_.javaExecutable,args);
+    child->start(launch.executable,launch.arguments);
     return true;
 }
 void VanillaGameProcess::drain(int ch,bool final) {

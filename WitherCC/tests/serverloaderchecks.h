@@ -183,6 +183,10 @@ static int run(bool jdk) {
     REQUIRE_LOADER(replace(win,"@extra.txt\n"+forgeData) && refuse("прочитать"));
     REQUIRE_LOADER(replace(win,QByteArray(128*1024+1,' ')) && refuse("прочитать"));
     REQUIRE_LOADER(replace(win,forgeData) && replace("user_jvm_args.txt","-jar other.jar\n") && refuse("user_jvm_args"));
+    server["MaxRam"]=0;
+    REQUIRE_LOADER(replace("user_jvm_args.txt","-Xmx32769M\n") && refuse("лимит"));
+    REQUIRE_LOADER(replace("user_jvm_args.txt","-Xmx9999999G\n") && refuse("user_jvm_args"));
+    server["MaxRam"]=128;
     REQUIRE_LOADER(replace("user_jvm_args.txt",user));
     REQUIRE_LOADER(replace(win,forgeData+"--fml.fmlVersion 99.0.0\n") && start());
     loop.exec();

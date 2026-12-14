@@ -14,13 +14,14 @@ struct Wanted {
     bool operator==(const Wanted &) const=default;
 };
 
-inline Wanted wanted(const QString &instance,const QString &version,const QString &loader,const QString &build,const QString &key,ContentTransfer &meter) {
+inline Wanted wanted(const QString &instance,const QString &version,const QString &loader,const QString &build,const QString &key,ContentTransfer &meter,const QString &runtime={}) {
     QString notice;
     const auto kind=PackReadiness::loaderKind(loader);
-    const auto manifest=PackReadiness::manifestFor(instance,version,kind.isEmpty()?loader:QStringLiteral("Vanilla"),notice);
+    const auto manifest=PackReadiness::manifestFor(instance,version,kind.isEmpty()?loader:QStringLiteral("Vanilla"),notice,runtime);
     if(manifest.isEmpty()) return {};
+    const auto game=runtime.isEmpty()?QDir(instance).filePath("game"):runtime;
     const auto profile=kind.isEmpty()?PackReadiness::LoaderProfile{}:
-        PackReadiness::readLoader(QDir(instance).filePath("game"),kind,version,build);
+        PackReadiness::readLoader(game,kind,version,build);
     if(!kind.isEmpty() && profile.state!=PackReadiness::Match) return {};
     if(key=="client") {
         const auto row=manifest["downloads"].toObject()["client"].toObject();
@@ -32,7 +33,6 @@ inline Wanted wanted(const QString &instance,const QString &version,const QStrin
         if(WorldZip::safeName(id)) return {"assets/indexes/"+id+".json",row["sha1"].toString(),row["size"].toInteger(-1)};
     }
     if(!PackReadiness::safeRelative(key)) return {};
-    const auto game=QDir(instance).filePath("game");
     if(key.startsWith("assets/objects/")) {
         const auto digest=key.section('/',-1);
         if(!PackReadiness::sha1(digest) || key!="assets/objects/"+digest.left(2)+"/"+digest) return {};
@@ -56,7 +56,7 @@ inline Wanted wanted(const QString &instance,const QString &version,const QStrin
         if(size>0) return {key,digest,size};
     } else if(key.startsWith("libraries/")) {
         const auto relative=key.mid(10);
-        const auto os=PackReadiness::hostOs(), arch=PackReadiness::canonicalArch(QSysInfo::buildCpuArchitecture());
+        const auto os=PackReadiness::hostOs(), arch=PackReadiness::gameArchitecture();
         Wanted found;
         bool conflict=false;
         const auto consider=[&](const QString &path,const QJsonObject &spec) {
@@ -166,7 +166,7 @@ inline QString replaceStaged(const QString &instance,const QString &target,const
 }
 
 inline QString copyMissing(const QString &instance,const QString &version,const QString &loader,const QString &build,
-                           const QString &key,const QUrl &url,ContentTransfer &meter,const Wanted *planned=nullptr,bool replace=false) {
+                           const QString &key,const QUrl &url,ContentTransfer &meter,const Wanted *planned=nullptr,bool replace=false,const QString &runtime={}) {
     if(meter.cancelled()) return cancelled();
     const auto raw=QDir::fromNativeSeparators(url.toLocalFile());
     const QFileInfo source(raw);
@@ -180,12 +180,12 @@ inline QString copyMissing(const QString &instance,const QString &version,const 
     if(PackFiles::redirected(QFileInfo(lockPath))) return QStringLiteral("Папка сборки недоступна.");
     QLockFile lock(lockPath);
     if(!lock.tryLock(0)) return QStringLiteral("Сборка занята. Попробуй ещё раз.");
-    const auto expected=wanted(instance,version,loader,build,key,meter);
+    const auto expected=wanted(instance,version,loader,build,key,meter,runtime);
     if(planned && expected!=*planned) return QStringLiteral("Манифест изменился. Проверь файлы ещё раз.");
     if(!PackReadiness::safeRelative(expected.relative) || !PackReadiness::sha1(expected.digest) ||
        expected.size<=0 || expected.size>(key=="assetIndex"?16LL:512LL)*1024*1024)
         return QStringLiteral("Для этого файла нет проверяемой записи в локальном манифесте.");
-    const auto game=QDir(instance).filePath("game");
+    const auto game=runtime.isEmpty()?QDir(instance).filePath("game"):runtime;
     const auto occupied=[&] {
         const QFileInfo target(QDir(game).filePath(expected.relative));
         return target.exists() || PackFiles::redirected(target);
@@ -220,9 +220,9 @@ inline QString copyMissing(const QString &instance,const QString &version,const 
         staged=temp.fileName();
         temp.setAutoRemove(false);
     }
-    const auto stillExpected=[&]{return wanted(instance,version,loader,build,key,meter)==expected;};
+    const auto stillExpected=[&]{return wanted(instance,version,loader,build,key,meter,runtime)==expected;};
     if(!stillExpected()) return QStringLiteral("Манифест изменился. Проверь файлы ещё раз.");
-    if(replace) return replaceStaged(instance,target,staged,expected,key,meter,stillExpected);
+    if(replace) return replaceStaged(runtime.isEmpty()?instance:runtime,target,staged,expected,key,meter,stillExpected);
     if(planned ? meter.cancelled() : !meter.beginCommit()) return cancelled();
     if(occupied()) return noOverwrite;
     return PackPending::publish(game,expected.relative,staged)?QString{}:occupied()?noOverwrite:failed;
@@ -279,7 +279,7 @@ inline QVariantList listRescues(const QString &instance) {
 }
 
 inline QString undoReplacement(const QString &instance,const QString &version,const QString &loader,const QString &build,
-                              const QString &id,ContentTransfer &meter) {
+                              const QString &id,ContentTransfer &meter,const QString &runtime={}) {
     if(meter.cancelled()) return cancelled();
     const auto failed=QStringLiteral("Не удалось вернуть прежний файл.");
     const auto changed=QStringLiteral("Текущий файл или версия в манифесте изменились. Откат не выполнен.");
@@ -288,12 +288,17 @@ inline QString undoReplacement(const QString &instance,const QString &version,co
     if(PackFiles::redirected(QFileInfo(lockPath))) return failed;
     QLockFile lock(lockPath);
     if(!lock.tryLock(0)) return QStringLiteral("Сборка занята. Попробуй ещё раз.");
-    const auto point=rescue(instance,id);
+    // Refuse unknown runtime paths before even opening a rescue receipt.
+    if(!runtime.isEmpty()) {
+        QString reason;
+        if(PackReadiness::manifestFor(instance,version,QStringLiteral("Vanilla"),reason,runtime).isEmpty()) return failed;
+    }
+    const auto point=rescue(runtime.isEmpty()?instance:runtime,id);
     if(!point.usable || point.used) return QStringLiteral("Эта копия недоступна для автоматического возврата.");
-    const auto expected=wanted(instance,version,loader,build,point.key,meter);
+    const auto expected=wanted(instance,version,loader,build,point.key,meter,runtime);
     if(expected.relative!=point.path || expected.size!=point.installedBytes || expected.digest!=point.installed)
         return meter.cancelled()?cancelled():changed;
-    const auto target=QDir(instance).filePath("game/"+point.path);
+    const auto target=QDir(runtime.isEmpty()?QDir(instance).filePath("game"):runtime).filePath(point.path);
     QString keepPath;
     Original installed;
     const auto tidy=qScopeGuard([&]{if(!keepPath.isEmpty()) QFile::remove(keepPath);});
@@ -313,7 +318,7 @@ inline QString undoReplacement(const QString &instance,const QString &version,co
     const auto expectedCopy=original(QDir(point.dir).filePath("previous.bin"),&restored,meter);
     if(expectedCopy.size!=point.bytes || expectedCopy.sha256!=point.sha256.toLatin1())
         return meter.cancelled()?cancelled():QStringLiteral("Резервная копия повреждена. Откат не выполнен.");
-    if(wanted(instance,version,loader,build,point.key,meter)!=expected || original(target,nullptr,meter)!=installed)
+    if(wanted(instance,version,loader,build,point.key,meter,runtime)!=expected || original(target,nullptr,meter)!=installed)
         return meter.cancelled()?cancelled():changed;
     if(!meter.beginCommit()) return cancelled();
     if(!PackFiles::plainDirectoryTree(point.dir) ||
@@ -322,9 +327,9 @@ inline QString undoReplacement(const QString &instance,const QString &version,co
 }
 
 inline QVariantMap copyFolder(const QString &instance,const QString &version,const QString &loader,const QString &build,
-                              const QStringList &keys,const QUrl &folder,ContentTransfer &meter) {
+                              const QStringList &keys,const QUrl &folder,ContentTransfer &meter,const QString &runtime={}) {
     const auto source=QDir::fromNativeSeparators(folder.toLocalFile());
-    const auto game=QDir(instance).filePath("game");
+    const auto game=runtime.isEmpty()?QDir(instance).filePath("game"):runtime;
     if(!folder.isLocalFile() || !folder.host().isEmpty() || !QDir::isAbsolutePath(source) || source.startsWith("//") ||
        !PackFiles::plainDirectoryTree(source) || instance.isEmpty() || !PackFiles::plainDirectoryTree(game))
         return {{"message",QStringLiteral("Выбери обычную локальную папку другой установки Minecraft.")}};
@@ -338,7 +343,7 @@ inline QVariantMap copyFolder(const QString &instance,const QString &version,con
         if(meter.cancelled()) break;
         if(seen.contains(key)) continue;
         seen.insert(key);
-        const auto expected=wanted(instance,version,loader,build,key,meter);
+        const auto expected=wanted(instance,version,loader,build,key,meter,runtime);
         if(meter.cancelled()) break;
         if(!PackReadiness::safeRelative(expected.relative) || !PackReadiness::sha1(expected.digest) || expected.size<=0) {
             ++rejected;
@@ -355,7 +360,7 @@ inline QVariantMap copyFolder(const QString &instance,const QString &version,con
         }
         if(expected.size>budget) {++unprocessed;continue;}
         budget-=expected.size;
-        const auto result=copyMissing(instance,version,loader,build,key,QUrl::fromLocalFile(f.absoluteFilePath()),meter,&expected);
+        const auto result=copyMissing(instance,version,loader,build,key,QUrl::fromLocalFile(f.absoluteFilePath()),meter,&expected,false,runtime);
         if(result.isEmpty()) ++restored;
         else if(!meter.cancelled()) ++rejected;
     }

@@ -14,6 +14,9 @@ Dialog {
     property string packId: ""
     property string packName: ""
     property bool fixtureRunning: false
+    property var removalPaths: []
+    onOpened: if (mode === "remove") cancelPackAction.forceActiveFocus()
+    readonly property bool compactReadiness: mode === "readiness" && !showReadinessReport && !showReadinessIssues && !showGameFileRescues && !(readiness.rows || []).length
     property bool checkingReadiness: false
     property var readiness: ({})
     property bool showReadinessIssues: false
@@ -118,8 +121,9 @@ Dialog {
     property url javaHome: ""
     property var inspectedJava: ({})
     property var savedJava: ({})
+    readonly property url savedJavaHome: savedJava.folder || ""
     readonly property bool canSaveJava: !checkingReadiness && inspectedJava.state === "match" &&
-        !savedJava.error && javaHome.toString() !== String(savedJava.folder || "")
+        !savedJava.error && javaHome.toString() !== savedJavaHome.toString()
     function changeJavaSelection(clear: bool): bool {
         if (mode!=="readiness" || !visible || checkingReadiness ||
             (clear ? !savedJava.folder : !canSaveJava)) return false
@@ -375,12 +379,12 @@ Dialog {
     }
     readonly property string titleLabel: ({
         restore:libraryModel.fixtureMode ? "Восстановить сборку" : "Резервные копии сборки", restored:"Восстановление сборки", share:"Поделиться сборкой",
-        readiness:"Проверка файлов игры", curseFiles:"Недостающие файлы CurseForge", pendingFiles:"Недостающие файлы", localHistory:"История действий", clone:"Тестовая копия сборки", compare:"Сравнить сборки", report:"Различия сборок", remove:libraryModel.fixtureMode ? "Удалить сборку" : "Убрать запись из библиотеки"
+        readiness:"Проверка файлов игры", curseFiles:"Недостающие файлы CurseForge", pendingFiles:"Недостающие файлы", localHistory:"История действий", clone:"Тестовая копия сборки", compare:"Сравнить сборки", report:"Различия сборок", remove:"Удалить сборку навсегда?"
     })[mode] || "Сборка"
     function showFor(kind: string, id: string) {
         const picked = libraryModel.previewPack(id)
         if (!picked.id) return
-        packId = id; packName = picked.name; mode = kind; status = ""; snapshotIndex = 0; pendingRestoreKey = ""; recoveryAvailable = libraryModel.recoveryAvailable(id); compareIndex = 0
+        packId = id; packName = picked.name; mode = kind; status = ""; removalPaths = kind === "remove" ? Array.from(libraryModel.packRemovalPaths(id)) : []; snapshotIndex = 0; pendingRestoreKey = ""; recoveryAvailable = libraryModel.recoveryAvailable(id); compareIndex = 0
         diffFilter = 0; comparisonFile = ""; comparisonZip = ""; comparisonResult = ({}); comparisonState = ({}); copyName = libraryModel.suggestCloneName(id); copyWorlds = false; launchCopy = false; syncClone()
         syncExport(); syncBackup(); refreshBackups(); historyFilter = 0; refreshHistory(); pendingIndex = 0; pendingKey = ""; repairKey = ""; repairSource = ""; showRepairPoints = false; rollbackKey = ""; repairPointIndex = 0; refreshPending(); curseQuery = ""; curseData = kind === "curseFiles" ? libraryModel.cursePackFiles(id) : ({})
         open()
@@ -421,7 +425,16 @@ Dialog {
             status = libraryModel.comparePacks(packId,other.id || "",comparisonZip) ? "" : libraryModel.jobNotice
             syncComparison()
         } else if (mode === "remove" && !busy) {
-            if(!libraryModel.removePreview(packId)){status=libraryModel.jobNotice;return}
+            if (!visible || libraryModel.readOnly) return
+            if (!removalPaths.length) return
+            if (JSON.stringify(Array.from(libraryModel.packRemovalPaths(packId))) !== JSON.stringify(removalPaths)) {
+                status = "Папка сборки или её резервные копии изменились. Открой удаление заново."
+                return
+            }
+            if (!libraryModel.removePackPermanently(packId,removalPaths)) {
+                status = libraryModel.jobNotice || "Не удалось удалить эту сборку."
+                return
+            }
             close(); dismissedPack(packId)
         } else if (mode === "restored" || mode === "report") close()
     }
@@ -436,19 +449,19 @@ Dialog {
     focus: true
     closePolicy: savingZip || comparing || cloning || managingBackup || addingPending || checkingReadiness ? Popup.NoAutoClose : Popup.CloseOnEscape
     width: Math.min(["share","clone"].includes(mode) ? 510 : mode === "report" ? 650 : 580, parent ? parent.width-28 : 580)
-    height: Math.min(mode === "share" ? 484 : mode === "pendingFiles" && (showRepairPoints || !!repairSource.toString()) ? 480 : mode === "report" ? 633 : mode === "readiness" ? 615 : ["localHistory","curseFiles"].includes(mode) ? 525 : mode === "clone" ? (cloning || status || libraryModel.fixtureMode ? 417 : 373) : mode === "restore" ? (managingBackup || status || pendingRestoreKey || recoveryAvailable || libraryModel.fixtureMode ? 417 : 373) : 395,parent ? parent.height-24 : 510)
+    height: Math.min(mode === "share" ? 484 : mode === "pendingFiles" && (showRepairPoints || !!repairSource.toString()) ? 480 : mode === "report" ? 633 : mode === "remove" ? (status ? 366 : 324) : mode === "readiness" ? (compactReadiness ? 315 : 615) : ["localHistory","curseFiles"].includes(mode) ? 525 : mode === "clone" ? (cloning || status || libraryModel.fixtureMode ? 417 : 373) : mode === "restore" ? (managingBackup || status || pendingRestoreKey || recoveryAvailable || libraryModel.fixtureMode ? 417 : 373) : 395,parent ? parent.height-24 : 510)
     x: parent ? Math.round((parent.width-width)/2) : 0
     y: parent ? Math.round((parent.height-height)/2) : 0
     leftPadding: 18; rightPadding: 18; topPadding: 7; bottomPadding: 12
     background: Rectangle { radius: ["share","clone","restore"].includes(view.mode) ? 18 : 15; color: view.theme[["share","clone","compare","report","restore","localHistory","curseFiles"].includes(view.mode) ? 8 : 10]; border.color: view.theme[6] }
     header: Item {
-        implicitHeight: 103
+        implicitHeight: view.mode === "remove" || view.compactReadiness ? 73 : 103
         Rectangle {
             x: ["clone","restore"].includes(view.mode) ? 19 : 18; y: 16; width: 40; height: 40; radius: 10
             color: view.theme[["clone","restore"].includes(view.mode) ? 13 : 12]; border.color: view.theme[5]
             LibraryGlyph { anchors.centerIn: parent; name: ["share","curseFiles"].includes(view.mode) ? "Link" : ["restore","localHistory"].includes(view.mode) ? "History" : view.mode === "clone" ? "Copy" : "Layers"; ink: view.theme[16]; width: 19; height: 19 }
         }
-        Heading { x: 18; y: ["share","report","clone","restore"].includes(view.mode) ? 73 : 69; text: view.titleLabel; font.pixelSize: 21 }
+        Heading { x: view.mode === "remove" || view.compactReadiness ? 68 : 18; y: view.mode === "remove" || view.compactReadiness ? 25 : ["share","report","clone","restore"].includes(view.mode) ? 73 : 69; text: view.titleLabel; font.pixelSize: 21 }
         Action { anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 12; anchors.rightMargin: ["clone","restore"].includes(view.mode) ? 30 : 12; anchors.topMargin: ["clone","restore"].includes(view.mode) ? 8 : 12; text: "×"; Accessible.name: "Закрыть"; flatRail: true; enabled: !view.savingZip && !view.comparing && !view.cloning && !view.managingBackup && !view.addingPending && !view.checkingReadiness; onClicked: view.close() }
     }
     footer: Item {
@@ -498,6 +511,7 @@ Dialog {
             }
             Item { Layout.fillWidth: true }
             Action {
+                id: cancelPackAction
                 visible: view.mode !== "readiness" && view.mode !== "restored" && view.mode !== "report" && view.mode !== "localHistory" && view.mode !== "curseFiles" && (view.mode !== "pendingFiles" || view.addingPending)
                 objectName: "packShareCancel"
                 text: view.addingPending ? "Отменить проверку" : view.savingZip ? "Отменить сохранение" : view.comparing ? "Отменить сравнение" : view.cloning ? "Отменить копирование" : view.managingBackup ? "Отменить" : view.mode === "restore" && !libraryModel.fixtureMode && !view.pendingRestoreKey ? "Закрыть" : "Отмена"
@@ -517,11 +531,11 @@ Dialog {
             }
             Action {
                 objectName: "packActionsSubmit"
-                text: ({restore:libraryModel.fixtureMode || view.pendingRestoreKey ? "Восстановить" : "Создать копию",clone:view.launchCopy?"Создать и запустить":"Создать копию",compare:"Сравнить",remove:"Удалить",report:"Закрыть",restored:"Закрыть"})[view.mode] || "Закрыть"
-                visible: view.mode !== "share" && (view.mode !== "restore" || !libraryModel.fixtureMode || (!!view.snapshots.length && !view.busy))
+                text: ({restore:libraryModel.fixtureMode || view.pendingRestoreKey ? "Восстановить" : "Создать копию",clone:view.launchCopy?"Создать и запустить":"Создать копию",compare:"Сравнить",remove:"Удалить навсегда",report:"Закрыть",restored:"Закрыть"})[view.mode] || "Закрыть"
+                visible: view.mode !== "share" && (view.mode !== "remove" || view.removalPaths.length > 0) && (view.mode !== "restore" || !libraryModel.fixtureMode || (!!view.snapshots.length && !view.busy))
                 enabled: view.mode === "readiness" ? !view.checkingReadiness : view.mode === "pendingFiles" ? !view.addingPending : view.mode === "clone" ? !view.busy && !view.cloning && !libraryModel.readOnly && !!view.copyName.trim() :
                     view.mode === "restore" ? !view.busy && !view.managingBackup && (!libraryModel.fixtureMode || !!view.snapshots.length) :
-                    view.mode === "remove" ? !view.busy : view.mode === "compare" ? !view.comparing && !!(view.other.id || view.comparisonFile) : true
+                    view.mode === "remove" ? !view.busy && !libraryModel.readOnly && view.removalPaths.length > 0 : view.mode === "compare" ? !view.comparing && !!(view.other.id || view.comparisonFile) : true
                 highlightedAction: true
                 dangerAction: (view.mode === "restore" && (libraryModel.fixtureMode || !!view.pendingRestoreKey)) || view.mode === "remove"
                 onClicked: view.submit()
@@ -607,10 +621,9 @@ Dialog {
         }
         contentItem: Label { text: check.text; color: view.theme[check.enabled ? 14 : 15]; leftPadding: view.mode === "clone" ? 31 : 26; verticalAlignment: Text.AlignVCenter }
     }
-    component Pick: ComboBox {
+    component Pick: WpfSettingsChoice {
+        theme: view.theme
         Layout.fillWidth: true; implicitHeight: 37
-        palette.buttonText: view.theme[14]; palette.text: view.theme[14]; palette.window: view.theme[3]; palette.base: view.theme[3]
-        background: Rectangle { radius: 8; color: view.theme[11]; border.color: view.theme[5] }
     }
     contentItem: ScrollView {
         id: scroll
@@ -1215,8 +1228,15 @@ Dialog {
             ColumnLayout {
                 visible: view.mode === "remove"
                 Layout.fillWidth: true; spacing: 8
-                Heading { text: view.packName; Layout.fillWidth: true }
-                Note { text: libraryModel.fixtureMode ? "Карточка исчезнет из текущего предпросмотра. Реальная сборка, её миры и настройки останутся на диске." : "Удалится запись и её параметры из Wither. Файлы Minecraft и список WPF не изменятся." }
+                Heading { objectName: "packRemoveName"; text: view.packName; textFormat: Text.PlainText
+                    Layout.fillWidth: true; wrapMode: Text.Wrap }
+                Note { objectName: "packRemovePath"
+                    visible: view.removalPaths.length > 0
+                    text: view.removalPaths.join("\n")
+                    font.family: Qt.platform.os === "windows" ? "Consolas" : "monospace"
+                    textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                }
+                Note { objectName: "packRemoveExplanation"; text: view.removalPaths.length ? "Будут удалены миры, моды, настройки и все файлы этой сборки, включая её резервные копии, если они указаны выше. Файлы не попадут в корзину. Отменить удаление после подтверждения нельзя." : "Не удалось безопасно определить папку этой сборки или её резервные копии. Запись и файлы не будут удалены." }
                 Note { visible: view.busy; text: "Дождись завершения операции со сборкой." }
             }
             Note { visible: !!view.status; text: view.status }

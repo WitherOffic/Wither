@@ -49,7 +49,7 @@ WDialog {
         Layout.fillWidth: true; implicitHeight: 34; color: view.theme[14]; selectByMouse: true
         background: Rectangle { color: view.theme[4]; radius: 8; border.color: parent.activeFocus ? view.theme[16] : view.theme[5] }
     }
-    component Select: ComboBox {
+    component Select: WpfSettingsChoice { theme: view.theme;
         Layout.fillWidth: true; implicitHeight: 34
         palette.buttonText: view.theme[14]; palette.text: view.theme[14]; palette.base: view.theme[3]; palette.window: view.theme[3]
         background: Rectangle { color: view.theme[4]; radius: 8; border.color: parent.activeFocus ? view.theme[16] : view.theme[5] }

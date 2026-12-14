@@ -1,5 +1,6 @@
 #pragma once
 #include "witherscope.h"
+#include "launchermemory.h"
 #include "launcherupdatecheck.h"
 #include <QObject>
 #include <QVariantMap>
@@ -74,15 +75,7 @@ public:
         return prefs.status()==QSettings::NoError;
     }
     int memoryLimit() const {
-        if(!interactive_ && !hardwareFixture_) return 32768;
-#ifdef Q_OS_WIN
-        MEMORYSTATUSEX m{}; m.dwLength=sizeof(m);
-        if(GlobalMemoryStatusEx(&m)){
-            const auto physical=int(std::clamp<quint64>(m.ullTotalPhys/(1024*1024),512,65536));
-            return std::clamp((physical-std::clamp(physical/4,1024,4096))/512*512,512,32768);
-        }
-#endif
-        return 32768;
+        return interactive_ || hardwareFixture_ ? LauncherMemory::safeLimitMiB() : LauncherMemory::MaximumMiB;
     }
     bool systemMotion() const {
 #ifdef Q_OS_WIN

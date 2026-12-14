@@ -18,16 +18,12 @@ inline int testWitherPublicNickname(QGuiApplication &app,QObject *root,Minecraft
     };
     const auto shots=qEnvironmentVariable("WITHER_PUBLIC_PROFILE_SHOTS");
     int step=0,theme=0,actionState=0;
+    bool fastBeforeSlow=false;
     const bool extras=fixture.nickPublicExtras;
     QObject::connect(&auth,&MinecraftAuthController::authenticated,&app,[&]{
+        if(extras) return;
         QTimer::singleShot(0,&app,[&]{
             root->setProperty("currentPage",QStringLiteral("friends"));
-            // Enter Activity before the async roster arrives. The portrait must
-            // start on Activity without visiting the initial roster tab first.
-            if(extras) {
-                auto *page=root->findChild<QObject *>("otherPage");
-                if(!page || !page->setProperty("tab",1)) app.exit(493);
-            }
         });
     });
     QTimer tick;
@@ -37,6 +33,17 @@ inline int testWitherPublicNickname(QGuiApplication &app,QObject *root,Minecraft
                 qUtf8Printable(service.publicFriendNotice()));
             app.exit(code);
         };
+        if(extras && root->property("currentPage").toString()=="profile" && step==0) {
+            const auto slow=service.rosterPortrait("20200000-0000-4000-8000-000000000001");
+            const auto fast=service.rosterPortrait("20200000-0000-4000-8000-000000000007");
+            if(slow.isEmpty()) { fastBeforeSlow |= !fast.isEmpty(); return; }
+            if(fast.isEmpty() || !fastBeforeSlow) { fail(495); return; }
+            std::puts("Startup portrait cache warmed before entering Friends.");
+            root->setProperty("currentPage",QStringLiteral("friends"));
+            auto *page=root->findChild<QObject *>("otherPage");
+            if(!page || !page->setProperty("tab",1)) fail(493);
+            return;
+        }
         auto *center=activeFriends(window);
         if(!center || service.friendsRoster().isEmpty()) return;
         auto *search=center->findChild<QObject *>("friendsDialog");
@@ -60,10 +67,18 @@ inline int testWitherPublicNickname(QGuiApplication &app,QObject *root,Minecraft
             if(extras) {
                 if(!service.rosterPortrait("20200000-0000-4000-8000-000000000002").isEmpty()) {fail(491);return;}
                 const auto friendId=QStringLiteral("20200000-0000-4000-8000-000000000001");
+                const auto fastId=QStringLiteral("20200000-0000-4000-8000-000000000007");
                 if(center->property("tab").toInt()!=1) {fail(494);return;}
-                if(center->property("activeFriend").toString()!=friendId || service.rosterPortrait(friendId).isEmpty()) return;
+                if(center->property("activeFriend").toString()!=friendId) return;
+                if(service.rosterPortrait(friendId).isEmpty()) {
+                    fastBeforeSlow |= !service.rosterPortrait(fastId).isEmpty();
+                    return;
+                }
+                if(!fastBeforeSlow || service.rosterPortrait(fastId).isEmpty()) {fail(495);return;}
                 // Repeater delegates are visual children, not necessarily QObject children.
                 auto *surface=qobject_cast<QQuickItem *>(center);
+                auto *fastRow=visual(visual,surface,QStringLiteral("FriendsRosterPortrait-")+fastId);
+                if(!fastRow || !fastRow->property("portraitReady").toBool()) return;
                 auto *card=visual(visual,surface,QStringLiteral("FriendsSelectedPortrait"));
                 auto *row=visual(visual,surface,QStringLiteral("FriendsRosterPortrait-")+friendId);
                 if(!card || !row || !card->isVisible() || !row->isVisible() ||

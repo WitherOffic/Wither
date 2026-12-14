@@ -301,15 +301,13 @@ Dialog {
             ColumnLayout {
                 visible:view.phase==="pick"; Layout.fillWidth:true; spacing:8
                 Note { text:"Сборка" }
-                ComboBox {
-                    id:packChoice
+                WpfSettingsChoice {
+                    id:packChoice; theme:view.theme
                     objectName:"packUpdateTarget"
                     Layout.fillWidth:true; enabled:!!view.packs.length
                     model:view.packs.map(p=>p.name)
                     currentIndex:view.packs.findIndex(p=>p.id===view.packId)
                     onActivated:index=>view.choosePack(view.packs[index].id)
-                    palette.text:view.theme[14]; palette.buttonText:view.theme[14]; palette.base:view.theme[3]; palette.window:view.theme[3]
-                    background: Rectangle { radius:8; color:view.theme[11]; border.color:view.theme[5] }
                 }
                 Note { objectName:"dailyPackOffer"; visible:!!view.dailyOffer; text:"Найден новый выпуск. Проверь его перед установкой."; textFormat:Text.PlainText }
                 Note { text:"Выбери сборку, затем что проверить. Ничего не установится без подтверждения." }

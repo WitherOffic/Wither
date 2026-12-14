@@ -16,7 +16,8 @@ inline Stage prepareGame(const QString &root,const QString &id,bool worlds,Conte
     const auto instances=QDir(root).filePath("instances");
     if(PackFiles::redirected(QFileInfo(instances)) || !QDir().mkpath(instances) ||
        !PackFiles::plainDirectoryTree(instances)) return fail(inaccessible);
-    const auto instance=QDir(instances).filePath(id);
+    const auto instance=PackFiles::instancePath(root,id);
+    if(instance.isEmpty()) return fail(inaccessible);
     const auto game=externalGame.isEmpty()?QDir(instance).filePath("game"):externalGame;
     const bool external=!externalGame.isEmpty();
     if(external && !PackFiles::plainDirectoryTree(game)) return fail(inaccessible);

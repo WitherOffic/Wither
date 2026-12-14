@@ -8,7 +8,11 @@ param(
     [ValidatePattern('\A[0-9A-Fa-f]{40}\z')][string]$TargetCommit,
     [ValidatePattern('\A[0-9A-Fa-f]{64}\z')][string]$ExpectedManifestHash,
     [string]$ConfirmAction,
-    [string]$FixtureDirectory
+    [switch]$BrowserDraft,
+    [switch]$UseGitCredentialTransport,
+    [string]$FixtureDirectory,
+    [string]$ReleaseRoot,
+    [ValidatePattern('\A[0-9A-Fa-f]{64}\z')][string]$ExpectedMatrixHash
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -22,6 +26,7 @@ if($FixtureDirectory){
     if($Mode -ne 'DryRun'){throw 'FixtureDirectory can only be used in DryRun.'}
     $assetsRoot=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FixtureDirectory)
 }
+if($BrowserDraft -and ($Mode -ne 'Draft' -or !$LegacyLatest -or !$ReleaseRoot)){throw 'BrowserDraft requires an anchored LegacyLatest draft.'}
 if($LegacyLatest -and $NonLatest){throw 'Choose either LegacyLatest or NonLatest.'}
 if($Mode -eq 'Publish' -and !$LegacyLatest -and !$NonLatest){
     throw 'Publish requires explicit -LegacyLatest (signed WPF pair) or -NonLatest.'
@@ -31,6 +36,16 @@ if($Mode -ne 'DryRun'){
     if(!$TargetCommit -or !$ExpectedManifestHash -or $ConfirmAction -cne "$action $repo $tag"){
         throw "Nothing sent. Supply -TargetCommit, -ExpectedManifestHash and -ConfirmAction '$action $repo $tag'."
     }
+}
+
+$final=$null
+if([bool]$ReleaseRoot -ne [bool]$ExpectedMatrixHash){throw 'Use ReleaseRoot with an independently reviewed ExpectedMatrixHash.'}
+if($ReleaseRoot){
+    if($FixtureDirectory -or $WindowsOnly){throw 'The final r4 matrix cannot be combined with FixtureDirectory or WindowsOnly.'}
+    . (Join-Path $PSScriptRoot 'Assert-WitherFinalMatrix-0400.ps1')
+    $final=Assert-WitherFinalMatrix0400 $root $ReleaseRoot $ExpectedMatrixHash -AllowLegacyPair:$LegacyLatest
+    $assetsRoot=$final.Publish
+    if($final.MissingOptionalTarget){Write-Warning "$($final.MissingOptionalTarget) is not in this verified matrix."}
 }
 
 $windows=@('WitherInstaller.exe','WitherPortable.exe','Wither-windows-x64.zip')
@@ -95,6 +110,7 @@ function Assert-ArchiveShape([string]$Name,[IO.FileStream]$Stream) {
     }
 }
 function Invoke-Gh([string[]]$Arguments){
+    if($UseGitCredentialTransport){return ((Invoke-WitherGitReleaseTransport $Arguments) -join [Environment]::NewLine)}
     $output=& $script:gh @Arguments
     if($LASTEXITCODE -ne 0){throw "GitHub command failed (exit $LASTEXITCODE). No retry, cleanup, replacement or publication was attempted after the failure."}
     return ($output -join "`n")
@@ -181,7 +197,9 @@ try{
     }
     if($LegacyLatest){
         # Existing WPF verifier and pinned public key; never produce an unsigned manifest.
-        $public=Join-Path $env:LOCALAPPDATA 'WitherReleaseSigning/release-public.spki'
+        $local=if($FixtureDirectory){$env:LOCALAPPDATA}else{[Environment]::GetFolderPath('LocalApplicationData')}
+        if(!$local){throw 'The Windows user LocalAppData directory is unavailable.'}
+        $public=Join-Path $local 'WitherReleaseSigning/release-public.spki'
         $validator=Join-Path $PSScriptRoot 'legacy-release/Test-WitherGitHubRelease.ps1'
         & $validator -ReleaseDirectory $assetsRoot -PublicKeyFile $public -Repository $repo | Out-Host
         $bridge=$files['Wither.exe']
@@ -207,6 +225,7 @@ try{
     "Wither $tag | $repo | $profile | $publication | $Mode"
     "Source: $assetsRoot"
     "ManifestSHA256: $manifestHash"
+    if($final){"ReviewedMatrixSHA256: $($final.MatrixSHA256)"}
     foreach($item in $files.Values){'{0}  {1,12}  {2}' -f $item.Hash,$item.Length,$item.Name}
     if($Mode -eq 'DryRun'){
         'DRY RUN: verified local assets only. GitHub was not contacted.'
@@ -216,7 +235,13 @@ try{
     $env:GH_PROMPT_DISABLED='1'
     $env:GH_NO_UPDATE_NOTIFIER='1'
     $env:GH_NO_EXTENSION_UPDATE_NOTIFIER='1'
-    $script:gh=(Get-Command gh.exe -CommandType Application -ErrorAction Stop).Source
+    if($UseGitCredentialTransport){
+        if(!$BrowserDraft){throw 'Git Credential Manager используется только для браузерного черновика.'}
+        . (Join-Path $PSScriptRoot 'Wither-GitCredentialReleaseTransport.ps1')
+        if(!(Initialize-WitherGitReleaseTransport $repo)){throw 'Git Credential Manager не подтвердил доступ. Ничего не загружено.'}
+    }else{
+        $script:gh=(Get-Command gh.exe -CommandType Application -ErrorAction Stop).Source
+    }
     $TargetCommit=$TargetCommit.ToLowerInvariant()
     $commitReply=Read-GitHub "repos/$repo/commits/$TargetCommit"
     if($commitReply.sha -cne $TargetCommit){throw 'Target commit is not the exact GitHub repository commit.'}
@@ -229,21 +254,38 @@ try{
     $incoming=@(Find-ExactRelease)
     $refs=@(Find-TagRef)
     $description=if($LegacyLatest){'Signed migration for the legacy WPF updater.'}else{'Manual download; does not change the legacy update channel.'}
-    $body="Wither 0.40.0 ($profile). $description"+[char]10+[char]10+"<!-- Wither0400: $manifestHash $TargetCommit $profile $publication -->"
+    $matrixBinding=if($final){" matrix:$($final.MatrixSHA256)"}else{''}
+    $body="Wither 0.40.0 ($profile). $description"+[char]10+[char]10+"<!-- Wither0400: $manifestHash $TargetCommit $profile $publication$matrixBinding -->"
     if($Mode -eq 'Draft'){
-        if($incoming.Count -ne 0 -or $refs.Count -ne 0){throw 'The v0.40.0 tag or release already exists. No upload/resume.'}
+        if($BrowserDraft -and $incoming.Count -eq 1){
+            if($refs.Count -gt 1 -or ($refs.Count -eq 1 -and ($refs[0].ref -cne "refs/tags/$tag" -or
+                $refs[0].object.type -cne 'commit' -or $refs[0].object.sha -cne $TargetCommit))){
+                throw 'Существующий тег не совпадает с проверенным коммитом.'
+            }
+        }else{
+            if($incoming.Count -ne 0 -or $refs.Count -ne 0){throw 'The v0.40.0 tag or release already exists. No upload/resume.'}
         # CLI creates a new draft and uploads to that new release; never use upload --clobber.
         $create=@('release','create',$tag,'--repo',"github.com/$repo",'--draft','--latest=false',
                   '--target',$TargetCommit,'--title','Wither 0.40.0','--notes',$body)
         $create+=@($files.Values | ForEach-Object {$_.Path})
+        if($final){$null=Assert-WitherFinalMatrix0400 $root $ReleaseRoot $ExpectedMatrixHash -AllowLegacyPair:$LegacyLatest}
         $null=Invoke-Gh $create
         $incoming=@(Find-ExactRelease)
         if($incoming.Count -ne 1){throw 'Could not verify the new draft. No other changes attempted.'}
+        }
         Assert-Draft $incoming[0] $TargetCommit $body
         Assert-RemoteAssets $incoming[0].id $files
         $check=Read-GitHub "repos/$repo/releases/latest"
         if($check.id -ne $previous.id){throw 'Latest changed independently during upload; the new release is not published by this command.'}
-        "Draft $($incoming[0].id) verified; nothing published."
+        if($BrowserDraft){
+            Write-Host ("Загрузка: 100% · GitHub подтвердил все $($files.Count) файлов и их SHA‑256.")
+            $url=$incoming[0].html_url
+            if($url -cnotmatch '\Ahttps://github\.com/WitherOffic/Wither/releases/tag/(v0\.40\.0|untagged-[0-9A-Fa-f]+)\z'){
+                throw 'GitHub не вернул ожидаемый адрес черновика. Ничего не опубликовано.'
+            }
+            $page=$Matches[1]
+            "VERIFIED_BROWSER_DRAFT=https://github.com/WitherOffic/Wither/releases/edit/$page"
+        }else{"Draft $($incoming[0].id) verified; nothing published."}
         return
     }
     if($incoming.Count -ne 1){throw 'Publish requires a single complete existing draft. Run Draft first.'}
@@ -260,6 +302,7 @@ try{
     if($check.id -ne $previous.id){throw 'Latest changed independently; stopped before publication.'}
     # Exact release id: REST make_latest is equivalent to gh release edit --latest.
     # true is reachable only after the pinned WPF signature, matching payload and explicit confirmation.
+    if($final){$null=Assert-WitherFinalMatrix0400 $root $ReleaseRoot $ExpectedMatrixHash -AllowLegacyPair:$LegacyLatest}
     $latestFlag=if($LegacyLatest){'make_latest=true'}else{'make_latest=false'}
     $out=(Invoke-Gh @('api','--hostname','github.com','--method','PATCH',"repos/$repo/releases/$id",
                       '-F','draft=false','-f',$latestFlag)) | ConvertFrom-Json -AsHashtable

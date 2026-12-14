@@ -5,7 +5,7 @@ function Assert-WitherReleaseIdentity([System.Diagnostics.FileVersionInfo]$Info,
     $pattern = '\AWither C\+\+ release: ((?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2})\z'
     if ($Info.Comments -cnotmatch $pattern) { throw 'Malformed staged Wither C++ release identity.' }
     $embedded = $Matches[1]
-    $productVersion = if ($embedded -ceq "0.40.0") { $embedded } else { "$embedded Preview" }
+    $productVersion = if ([version]$embedded -ge [version]"0.40.0") { $embedded } else { "$embedded Preview" }
     if ($embedded -cne $Version -or $Info.FileVersion -cne $embedded -or
         $Info.ProductVersion -cne $productVersion -or
         "$($Info.FileMajorPart).$($Info.FileMinorPart).$($Info.FileBuildPart)" -cne $embedded -or

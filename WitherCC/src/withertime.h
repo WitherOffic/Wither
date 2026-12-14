@@ -189,7 +189,7 @@ public:
     QString publicPortrait() const { return publicPortrait_; }
     uint rosterPortraitRevision() const { return rosterPortraitRevision_; }
     Q_INVOKABLE QString rosterPortrait(const QString &peer) const;
-    Q_INVOKABLE void watchRosterPortrait(const QString &peer);
+    Q_INVOKABLE void watchRosterPortraits(const QStringList &peers);
     QVariantMap publicFriendAction() const;
     Q_INVOKABLE bool sendPublicFriendRequest();
     bool publicFriendBusy() const { return bool(publicFriendTask_) || publicFriendWaiting_; }
@@ -289,6 +289,7 @@ private:
     void loadPublicFriend();
     void loadPublicPortrait(const QString &nickname);
     QString rosterPortraitName(const QUuid &peer) const;
+    void drainRosterPortraits();
     void loadPublicFriendAction(const QString &nickname,const QUuid &expected);
     void clearPublicExtras();
     QString viewedPublicNickname() const;
@@ -339,8 +340,8 @@ private:
     QString publicPortrait_,publicActionNotice_;
     QVariantMap publicCandidate_;
     QHash<QString,QPair<qint64,QString>> portraitCache_;
-    std::shared_ptr<ContentTransfer> rosterPortraitTask_;
-    QUuid rosterPortraitPeer_;
+    QList<QUuid> wantedRosterPortraits_;
+    QHash<QUuid,std::shared_ptr<ContentTransfer>> rosterPortraitTasks_;
     uint rosterPortraitRevision_=0;
     std::shared_ptr<ContentTransfer> publicPortraitTask_,publicActionTask_;
     bool publicFriendWaiting_=false,publicSelf_=false;
@@ -372,7 +373,7 @@ private:
     mutable bool noticeBedrockLast_=false;
     qint64 noticeLastSound_=-1;
     std::shared_ptr<ContentTransfer> unreadTask_;
-    bool friendsOpen_=false,friendsNeedsSession_=false;
+    bool friendsOpen_=false,friendsNeedsSession_=false, startupRosterRequested_=false;
     QDateTime friendsSharingConfirmedUntil_;
     QVariantMap friendsRoster_;
     QString friendsNotice_;

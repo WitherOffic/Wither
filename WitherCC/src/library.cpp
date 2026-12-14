@@ -25,6 +25,7 @@
 #include "packgameoptions.h"
 #include "packshaders.h"
 #include "packreadiness.h"
+#include "packshareruntime.h"
 #include "packjavaselection.h"
 #include "packgamerepair.h"
 #include "packreadinessreport.h"
@@ -223,11 +224,12 @@ QString Library::commitFriendPack(const QString &root,const PackShareImport::Pre
        stagePath.absolutePath()!=instances || !stagePath.fileName().startsWith(".withercc-import-"))
         {announce(tr("Подготовленная папка импорта недоступна."));return {};}
     const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const auto target=QDir(instances).filePath(id), staged=prepared.stage->filePath("instance");
-    if(!PackShareImport::directoryMove(staged,target))
+    const auto target=PackFiles::newInstancePath(root,id,title), staged=prepared.stage->filePath("instance");
+    if(target.isEmpty() || !PackFiles::bindInstanceOwner(staged,id) || !PackShareImport::directoryMove(staged,target))
         {announce(tr("Не удалось создать отдельную папку сборки."));return {};}
     auto rows=packs_;
     rows.append(Pack{id,title,prepared.game,prepared.loader,prepared.build,{},{},memory,false,0,0});
+    rows.last().archiveFormat=QStringLiteral("Wither");
     if(!commitCatalog(std::move(rows))) {
         if(!PackShareImport::directoryMove(target,staged))
             announce(tr("Сборка не добавлена в список; проверенные файлы оставлены в отдельной папке %1.").arg(id));
@@ -280,11 +282,13 @@ QString Library::exactInvitationPack(const QVariantMap &invite) const {
     if(!PackFiles::validSource(pin)) return {};
     for(const auto &pack:packs_) {
         const auto &own=pack.manifestSource;
+        const auto path=PackFiles::ensureFolder(catalog_->directory(),pack.id,false);
+        if(path.isEmpty()) continue;
         if(pack.stage==Idle && !pack.pendingFiles && pack.minecraft==invite.value("game").toString() &&
            pack.loader==invite.value("loader").toString() && pack.loaderVersion==invite.value("build").toString() &&
            own["Project"]==pin["Project"] && own["Version"]==pin["Version"] &&
            own["Sha512"].toString().compare(pin["Sha512"].toString(),Qt::CaseInsensitive)==0 &&
-           PackFiles::plainDirectoryTree(QDir(catalog_->directory()).filePath("instances/"+pack.id+"/game"))) return pack.id;
+           PackFiles::plainDirectoryTree(QDir(path).filePath("game"))) return pack.id;
     }
     return {};
 }
@@ -675,13 +679,13 @@ bool Library::importLocalArchiveImpl(const QUrl &file,const QString &rename,bool
                 return WorldZip::portableKey(p.name)==WorldZip::portableKey(title);
             })) return tr("Сборка с таким названием уже есть. Укажи другое название.");
             const auto key=QUuid::createUuid().toString(QUuid::WithoutBraces);
-            const auto target=QDir(root).filePath("instances/"+key);
+            const auto target=PackFiles::newInstancePath(root,key,title);
             const auto staged=prepared.stage->filePath("instance");
             if(!transfer->beginCommit()) return tr("Импорт ZIP отменён. Сборка не добавлена.");
-            if(!PackShareImport::directoryMove(staged,target)) return tr("Не удалось создать отдельную папку сборки.");
+            if(target.isEmpty() || !PackFiles::bindInstanceOwner(staged,key) || !PackShareImport::directoryMove(staged,target)) return tr("Не удалось создать отдельную папку сборки.");
             auto rows=packs_;
             rows.append(Pack{key,title,prepared.game,prepared.loader,prepared.build,{},{},4096,false,0,0});
-            rows.last().archiveFormat=prepared.format;
+            rows.last().archiveFormat=prepared.format.isEmpty()?QStringLiteral("Wither"):prepared.format;
             rows.last().pendingFiles=prepared.pending;
             if(catalogue) rows.last().provider="Modrinth";
             rows.last().manifestSource=pin;
@@ -742,7 +746,11 @@ QString Library::importManifest(const QUrl &file,const QString &fingerprint,cons
     next.append(Pack{id,title,manifest.value("game").toString(),manifest.value("loader").toString(),
         manifest.value("build").toString(),{},{},4096,false,0,0});
     next.last().manifestSource=QJsonObject::fromVariantMap(manifest.value("source").toMap());
-    if(!commitCatalog(std::move(next))) return {};
+    const auto target=PackFiles::newInstancePath(catalog_->directory(),id,title);
+    if(target.isEmpty()) return {};
+    if(!QDir().mkdir(target) || !PackFiles::bindInstanceOwner(target,id) || !commitCatalog(std::move(next))) {
+        PackFiles::abandonInstanceReservation(catalog_->directory(),id,target); return {};
+    }
     rememberPackAction(id,"manifest-in");
     announce(tr("Манифест импортирован. Файлы игры не установлены."));
     return id;
@@ -916,7 +924,12 @@ bool Library::inspectPackReadiness(const QString &id) {
     });
     readinessReportId_.clear(); readinessReport_.clear();
     readiness_=meter; readinessId_=id;
-    watcher->setFuture(QtConcurrent::run([instance,version,loader,build,meter]{return PackReadiness::scan(instance,version,loader,build,*meter);}));
+    const auto shared=PackShareRuntime::separateArchiveRuntime(row->archiveFormat);
+    const auto runtime=shared?PackShareRuntime::path(instance,version,loader,build,row->archiveFormat):QString{};
+    watcher->setFuture(QtConcurrent::run([instance,version,loader,build,meter,runtime,shared]{
+        if(shared && runtime.isEmpty()) return QVariantMap{{"notice",tr("Не удалось определить папку локального Minecraft для этой сборки.")}};
+        return PackReadiness::scan(instance,version,loader,build,*meter,runtime);
+    }));
     return true;
 }
 bool Library::copyMissingGameFile(const QString &id,const QString &key,const QUrl &source) {
@@ -933,6 +946,9 @@ bool Library::runGameFileJob(const QString &id,const QString &key,const QUrl &so
     if(row==packs_.cend()) return announce(tr("Сборка недоступна."));
     const auto instance=PackFiles::ensureFolder(catalog_->directory(),id,false);
     const auto loader=row->loader,version=row->minecraft,build=row->loaderVersion;
+    const bool split=PackShareRuntime::separateArchiveRuntime(row->archiveFormat);
+    const auto runtime=split?PackShareRuntime::path(instance,version,loader,build,row->archiveFormat):QString{};
+    if(split && runtime.isEmpty()) return announce(tr("Не удалось определить папку локального Minecraft."));
     const auto meter=std::make_shared<ContentTransfer>();
     auto *watcher=new QFutureWatcher<QString>(this);
     connect(watcher,&QFutureWatcher<QString>::finished,this,[this,watcher,id,meter,replace]{
@@ -941,15 +957,19 @@ bool Library::runGameFileJob(const QString &id,const QString &key,const QUrl &so
         emit packReadinessFileFinished(id,error.isEmpty(),error.isEmpty()?(replace?tr("Файл заменён. Прежняя версия сохранена в game-file-rescues."):tr("Файл восстановлен из локальной копии.")):error);
     });
     readiness_=meter; readinessId_=id;
-    watcher->setFuture(QtConcurrent::run([instance,version,loader,build,key,source,meter,replace]{
-        return PackGameRepair::copyMissing(instance,version,loader,build,key,source,*meter,nullptr,replace);
+    watcher->setFuture(QtConcurrent::run([instance,version,loader,build,key,source,meter,replace,runtime]{
+        return PackGameRepair::copyMissing(instance,version,loader,build,key,source,*meter,nullptr,replace,runtime);
     }));
     return true;
 }
 QVariantList Library::gameFileRescues(const QString &id) const {
-    if(fixtureMode() || readOnly() || !PackFiles::isCanonicalId(id) ||
-       std::none_of(packs_.cbegin(),packs_.cend(),[&](const Pack &p){return p.id==id && p.stage==Idle;})) return {};
-    return PackGameRepair::listRescues(PackFiles::ensureFolder(catalog_->directory(),id,false));
+    if(fixtureMode() || readOnly() || !PackFiles::isCanonicalId(id)) return {};
+    const auto row=std::find_if(packs_.cbegin(),packs_.cend(),[&](const Pack &p){return p.id==id && p.stage==Idle;});
+    if(row==packs_.cend()) return {};
+    const auto instance=PackFiles::ensureFolder(catalog_->directory(),id,false);
+    const auto scope=PackShareRuntime::separateArchiveRuntime(row->archiveFormat)
+        ?PackShareRuntime::path(instance,row->minecraft,row->loader,row->loaderVersion,row->archiveFormat):instance;
+    return PackGameRepair::listRescues(scope);
 }
 bool Library::undoGameFileReplacement(const QString &id,const QString &point) {
     if(fixtureMode() || readOnly() || readiness_ || backupBusy() || sharedImportBusy() || pendingFileBusy() ||
@@ -959,6 +979,9 @@ bool Library::undoGameFileReplacement(const QString &id,const QString &point) {
     if(row==packs_.cend()) return announce(tr("Сборка недоступна."));
     const auto instance=PackFiles::ensureFolder(catalog_->directory(),id,false);
     const auto loader=row->loader,version=row->minecraft,build=row->loaderVersion;
+    const bool split=PackShareRuntime::separateArchiveRuntime(row->archiveFormat);
+    const auto runtime=split?PackShareRuntime::path(instance,version,loader,build,row->archiveFormat):QString{};
+    if(split && runtime.isEmpty()) return announce(tr("Не удалось определить папку локального Minecraft."));
     const auto meter=std::make_shared<ContentTransfer>();
     auto *watcher=new QFutureWatcher<QString>(this);
     connect(watcher,&QFutureWatcher<QString>::finished,this,[this,watcher,id,meter]{
@@ -967,8 +990,8 @@ bool Library::undoGameFileReplacement(const QString &id,const QString &point) {
         emit packReadinessFileFinished(id,error.isEmpty(),error.isEmpty()?tr("Прежний файл возвращён. Копия файла до отката сохранена."):error);
     });
     readiness_=meter; readinessId_=id;
-    watcher->setFuture(QtConcurrent::run([instance,version,loader,build,point,meter]{
-        return PackGameRepair::undoReplacement(instance,version,loader,build,point,*meter);
+    watcher->setFuture(QtConcurrent::run([instance,version,loader,build,point,meter,runtime]{
+        return PackGameRepair::undoReplacement(instance,version,loader,build,point,*meter,runtime);
     }));
     return true;
 }
@@ -980,6 +1003,9 @@ bool Library::copyMissingGameFolder(const QString &id,const QStringList &keys,co
     if(row==packs_.cend()) return announce(tr("Сборка недоступна."));
     const auto instance=PackFiles::ensureFolder(catalog_->directory(),id,false);
     const auto loader=row->loader,version=row->minecraft,build=row->loaderVersion;
+    const bool split=PackShareRuntime::separateArchiveRuntime(row->archiveFormat);
+    const auto runtime=split?PackShareRuntime::path(instance,version,loader,build,row->archiveFormat):QString{};
+    if(split && runtime.isEmpty()) return announce(tr("Не удалось определить папку локального Minecraft."));
     const auto meter=std::make_shared<ContentTransfer>();
     auto *watcher=new QFutureWatcher<QVariantMap>(this);
     connect(watcher,&QFutureWatcher<QVariantMap>::finished,this,[this,watcher,id]{
@@ -988,8 +1014,8 @@ bool Library::copyMissingGameFolder(const QString &id,const QStringList &keys,co
         emit packReadinessFolderFinished(id,result);
     });
     readiness_=meter; readinessId_=id;
-    watcher->setFuture(QtConcurrent::run([instance,version,loader,build,keys,folder,meter]{
-        return PackGameRepair::copyFolder(instance,version,loader,build,keys,folder,*meter);
+    watcher->setFuture(QtConcurrent::run([instance,version,loader,build,keys,folder,meter,runtime]{
+        return PackGameRepair::copyFolder(instance,version,loader,build,keys,folder,*meter,runtime);
     }));
     return true;
 }
@@ -1025,7 +1051,9 @@ QVariantMap Library::packGameOptions(const QString &id) const {
     const auto root=catalog_->directory();
     const auto instance=PackFiles::ensureFolder(root,id,false);
     if(instance.isEmpty()) {
-        const auto next=QFileInfo(QDir(root).filePath("instances/"+id));
+        const auto path=PackFiles::instancePath(root,id);
+        if(path.isEmpty()) return {{"available",false}};
+        const QFileInfo next(path);
         if(next.exists() || PackFiles::redirected(next) || PackFiles::redirected(QFileInfo(QDir(root).filePath("instances"))))
             return {{"available",false}};
         auto reply=PackGameOptions::display({true,{},"missing",{}},row->minecraft);
@@ -1909,7 +1937,7 @@ bool Library::loadRows(const QJsonArray &array) {
         const auto days=row.value("BackupDays").toInt(0);
         next.last().backupDays=(days>=0 && days<=7)?days:0;
         const auto format=row.value("ArchiveFormat").toString();
-        if(format=="Modrinth" || format=="CurseForge") {
+        if(format=="Modrinth" || format=="CurseForge" || PackShareRuntime::splitArchive(format)) {
             next.last().archiveFormat=format;
             next.last().pendingFiles=std::clamp(row.value("PendingFiles").toInt(),0,15000);
         }
@@ -2149,7 +2177,11 @@ QString Library::addPackRecord(const QString &name,const QString &game,const QSt
         const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
         auto next=packs_;
         next.append(Pack{id,title,game,loader,build,{}, {},memoryMiB,false,0,0});
-        if(!commitCatalog(std::move(next))) return {};
+        const auto target=PackFiles::newInstancePath(catalog_->directory(),id,title);
+        if(target.isEmpty()) return {};
+        if(!QDir().mkdir(target) || !PackFiles::bindInstanceOwner(target,id) || !commitCatalog(std::move(next))) {
+            PackFiles::abandonInstanceReservation(catalog_->directory(),id,target); return {};
+        }
         rememberPackAction(id,"created");
         announce(tr("Запись сборки сохранена. Файлы игры не установлены."));
         return id;
@@ -2525,6 +2557,40 @@ void Library::showWpfImportNotice(QString message) {
 
 void Library::startWpfUpgradeImport(const QString &source) {
     if(source.isEmpty()) return;
+    // Old imports had no durable marker. Reconcile only an exact row observed
+    // in the actual WPF source, with an untouched local content-only layout.
+    // Unknown/missing sources and existing native runtimes are left untouched.
+    if(!fixtureMode() && !readOnly() && !cloneBusy() && !backupBusy() && !sharedImportBusy() &&
+       !pendingFileBusy() && !comparisonBusy() && !packExportBusy() && !contentImportBusy_) {
+        const auto evidence=WpfLibraryImport::inspect(source,{});
+        const QString root=catalog_->directory();
+        if(evidence.error.isEmpty() && PackFiles::plainDirectoryTree(root) &&
+           QFileInfo(root).canonicalFilePath()!=QFileInfo(source).canonicalFilePath() &&
+           !QFileInfo::exists(QDir(root).filePath(".wpf-migration-dismissed"))) {
+            QHash<QString,WpfLibraryImport::Pack> candidates;
+            for(const auto &row:evidence.rows) candidates.insert(row.id,row);
+            auto next=packs_;
+            bool changed=false;
+            for(auto &row:next) {
+                if(row.stage!=Idle || row.prepared || row.lastLaunch || !row.archiveFormat.isEmpty() ||
+                   !row.provider.isEmpty() || !row.manifestSource.isEmpty()) continue;
+                const auto old=candidates.constFind(row.id);
+                if(old==candidates.cend() || old->game!=row.minecraft || old->loader!=row.loader || old->build!=row.loaderVersion) continue;
+                const auto at=QDir(root).filePath("instances/"+row.id);
+                const auto content=QDir(at).filePath("game");
+                const auto rt=PackShareRuntime::path(at,row.minecraft,row.loader,row.loaderVersion);
+                const QFileInfo versions(QDir(content).filePath("versions")), stage(rt);
+                if(rt.isEmpty() || !PackFiles::plainDirectoryTree(content) ||
+                   versions.exists() || PackFiles::redirected(versions) || stage.exists() || PackFiles::redirected(stage)) continue;
+                row.archiveFormat=QStringLiteral("WpfContent");
+                changed=true;
+            }
+            if(changed && !commitCatalog(std::move(next),false)) {
+                showWpfImportNotice(tr("Could not save legacy pack preparation information. Pack files were not changed."));
+                return;
+            }
+        }
+    }
     const auto review=wpfLibraryPreview(source);
     if(!review.value("error").toString().isEmpty()) {
         showWpfImportNotice(tr("Сборки WPF не удалось прочитать. Оригиналы на месте."));
@@ -2581,6 +2647,7 @@ bool Library::importWpfLibrary(const QString &source,const QString &token) {
                 }
                 names.insert(WorldZip::portableKey(title));
                 next.append(Pack{p.id,title,p.game,p.loader,p.build,{},{},p.memory,false,0,0});
+                next.last().archiveFormat=QStringLiteral("WpfContent");
             }
             return commitCatalog(std::move(next),false);
         };
@@ -2624,7 +2691,8 @@ bool Library::clonePack(const QString &id,const QString &name,bool worlds) {
     copy.name=title; copy.ticket=0; copy.progress=0; copy.temporary=false;
     copy.lastLaunch=0; copy.played=0; copy.destination.clear(); copy.prepared=false;
     copy.provider.clear(); copy.manifestSource={}; copy.backupDays=0;
-    copy.archiveFormat.clear(); copy.pendingFiles=0;
+    if(!PackShareRuntime::splitArchive(copy.archiveFormat)) copy.archiveFormat.clear();
+    copy.pendingFiles=0;
     const auto root=catalog_->directory();
     if(!QDir().mkpath(root) || !PackFiles::plainDirectoryTree(root))
         return announce(tr("Папка библиотеки недоступна."));
@@ -2641,16 +2709,23 @@ bool Library::clonePack(const QString &id,const QString &name,bool worlds) {
             if(std::any_of(packs_.cbegin(),packs_.cend(),[&](const Pack &p){
                 return WorldZip::portableKey(p.name)==WorldZip::portableKey(copy.name);
             })) return tr("Сборка с таким названием уже есть. Укажи другое название.");
-            const auto target=QDir(root).filePath("instances/"+copy.id);
-            const auto staged=result.directory->filePath("instance");
             if(!transfer->beginCommit()) return PackClone::cancelled();
-            if(!PackShareImport::directoryMove(staged,target)) return tr("Не удалось создать отдельную папку сборки.");
+            const auto target=PackFiles::newInstancePath(root,copy.id,copy.name);
+            bool keepReservation=false;
+            const auto abandon=qScopeGuard([&]{
+                if(!keepReservation) PackFiles::abandonInstanceReservation(root,copy.id,target);
+            });
+            const auto staged=result.directory->filePath("instance");
+            if(target.isEmpty() || !PackFiles::bindInstanceOwner(staged,copy.id) || !PackShareImport::directoryMove(staged,target)) return tr("Не удалось создать отдельную папку сборки.");
             auto rows=packs_; rows.append(copy);
             if(!commitCatalog(std::move(rows))) {
-                if(!PackShareImport::directoryMove(target,staged))
+                if(!PackShareImport::directoryMove(target,staged)) {
+                    keepReservation=true; // Preserve any recovered files and their location.
                     return tr("Копия не добавлена в список. Файлы оставлены в отдельной папке %1.").arg(copy.id);
+                }
                 return jobNotice_;
             }
+            keepReservation=true;
             newId=copy.id;
             if(!result.files) return tr("«%1» создана. У оригинала нет файлов для копирования.").arg(copy.name);
             return worlds?tr("«%1» создана. Скопированы файлы сборки, включая доступные миры и их копии.").arg(copy.name):
@@ -2689,15 +2764,200 @@ QString Library::clonePreview(const QString &id, const QString &name) {
     emit countChanged(); emit jobsChanged();
     return copy.id;
 }
-bool Library::removePreview(const QString &id) {
+QString Library::trashPackPath(const QString &id) const {
+    if(fixtureMode() || readOnly() || !PackFiles::isCanonicalId(id) ||
+       std::none_of(packs_.cbegin(), packs_.cend(), [&](const auto &pack){ return pack.id==id && pack.stage==Idle; })) return {};
+    return PackFiles::ensureFolder(catalog_->directory(),id,false);
+}
+bool Library::canTrashPackFiles(const QString &id) const {
+    return !trashPackPath(id).isEmpty();
+}
+
+bool Library::removePreview(const QString &id, bool deleteFiles) {
+    if(readOnly() || readiness_ || releaseCheck_ || dailyReleaseTask_) return announce(tr("Заверши текущую операцию со сборкой."));
+    QString instance;
+    if(deleteFiles) {
+        if(!canTrashPackFiles(id)) return announce(tr("Локальная папка сборки отсутствует или не принадлежит Wither."));
+        instance=PackFiles::ensureFolder(catalog_->directory(),id,false);
+    }
     if(contentImportBusy_ || packExportBusy() || sharedImportBusy() || comparisonBusy() || cloneBusy() || backupBusy() || pendingFileBusy()) return announce(tr("Дождись завершения переноса файлов сборки."));
     for (qsizetype i=0;i<packs_.size();++i) if (packs_[i].id == id && packs_[i].stage == Idle) {
-        auto next=packs_; next.removeAt(i);
+        auto previous=packs_; auto next=previous; next.removeAt(i);
         if(!commitCatalog(std::move(next))) return false;
-        jobNotice_ = fixtureMode() ? tr("Карточка удалена из предпросмотра. Файлы не изменены.") : tr("Запись удалена из библиотеки. Файлы игры не изменены.");
+        if(deleteFiles && (PackFiles::ensureFolder(catalog_->directory(),id,false)!=instance || !QFile::moveToTrash(instance))) {
+            if(!commitCatalog(std::move(previous)))
+                return announce(tr("Файлы не удалены. Запись не удалось вернуть; папка осталась на диске."));
+            emit countChanged(); emit jobsChanged();
+            return announce(tr("Не удалось переместить папку в корзину. Запись и файлы сохранены."));
+        }
+        jobNotice_ = deleteFiles ? tr("Папка сборки перемещена в корзину.") : fixtureMode() ? tr("Карточка удалена из предпросмотра. Файлы не изменены.") : tr("Запись удалена из библиотеки. Файлы игры не изменены.");
         emit countChanged(); emit jobsChanged(); return true;
     }
     return false;
+}
+
+
+static bool removableBackupContents(const QString &path,const QString &id) {
+    if(!PackFiles::plainDirectoryTree(path)) return false;
+    QDirIterator entries(path,QDir::AllEntries|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot);
+    int seen=0;
+    while(entries.hasNext()) {
+        entries.next();
+        const auto info=entries.fileInfo();
+        if(++seen>1024 || !info.isDir() || PackFiles::redirected(info) ||
+           PackBackup::seal(info.absoluteFilePath(),id,info.fileName()).isEmpty() ||
+           QDir(info.absoluteFilePath()).entryList(QDir::AllEntries|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot,QDir::Name)
+                !=QStringList{"backup.zip","seal.json"}) return false;
+    }
+    return true;
+}
+
+QStringList Library::packRemovalPaths(const QString &id) const {
+    const auto instance=trashPackPath(id);
+    if(instance.isEmpty()) return {};
+    QStringList paths{instance};
+    const QDir catalog(catalog_->directory());
+    const QFileInfo backupBase(catalog.filePath("instance-backups"));
+    const QFileInfo historyBase(catalog.filePath("pack-history"));
+    if(PackFiles::redirected(backupBase) || PackFiles::redirected(historyBase) ||
+       (backupBase.exists() && !PackFiles::plainDirectoryTree(backupBase.absoluteFilePath())) ||
+       (historyBase.exists() && !PackFiles::plainDirectoryTree(historyBase.absoluteFilePath()))) return {};
+    const QFileInfo backups(QDir(backupBase.absoluteFilePath()).filePath(id));
+    if(PackFiles::redirected(backups)) return {};
+    if(backups.exists()) {
+        const auto path=PackBackup::location(catalog.path(),id);
+        if(path.isEmpty() || !removableBackupContents(path,id)) return {};
+        paths.append(path);
+    }
+    const QFileInfo history(QDir(historyBase.absoluteFilePath()).filePath(id+".json"));
+    const QFileInfo lock(history.absoluteFilePath()+".lock");
+    if(PackFiles::redirected(history) || PackFiles::redirected(lock) || lock.exists()) return {};
+    if(history.exists()) {
+        QJsonArray rows;
+        if(!PackHistory::read(history.absoluteFilePath(),rows)) return {};
+        paths.append(history.absoluteFilePath());
+    }
+    return paths;
+}
+
+namespace {
+struct LocalRemovalEntry { QString path; bool directory; };
+bool collectRemovable(const QString &path,QList<LocalRemovalEntry> &entries) {
+    const QFileInfo top(path);
+    if(!PackFiles::plainDirectoryTree(top.absolutePath()) || PackFiles::redirected(top)) return false;
+    if(top.isFile()) { entries.append({path,false}); return true; }
+    if(!PackFiles::plainDirectoryTree(path)) return false;
+    entries.append({path,true});
+    QDirIterator it(path,QDir::AllEntries|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot,QDirIterator::Subdirectories);
+    const auto boundary=path+"/";
+    while(it.hasNext()) {
+        it.next();
+        const auto entry=it.fileInfo();
+        if(entries.size()>=250000 || !entry.absoluteFilePath().startsWith(boundary) ||
+           PackFiles::redirected(entry) || (!entry.isDir() && !entry.isFile())) return false;
+        entries.append({entry.absoluteFilePath(),entry.isDir()});
+    }
+    return true;
+}
+bool moveRemovalEntry(const QString &from,const QString &to) {
+    const QFileInfo source(from),target(to);
+    if(PackFiles::redirected(source) || PackFiles::redirected(target) || target.exists() ||
+       !PackFiles::plainDirectoryTree(source.absolutePath()) || !PackFiles::plainDirectoryTree(target.absolutePath())) return false;
+    if(source.isDir()) return PackShareImport::directoryMove(from,to);
+    if(!source.isFile()) return false;
+#ifdef Q_OS_WIN
+    return MoveFileExW(QDir::toNativeSeparators(from).toStdWString().c_str(),
+        QDir::toNativeSeparators(to).toStdWString().c_str(),0);
+#else
+    return QDir().rename(from,to);
+#endif
+}
+}
+
+bool Library::removePackPermanently(const QString &id,const QStringList &expected) {
+    const auto refused=tr("Не удалось подтвердить безопасную папку, резервные копии или историю сборки. Запись и файлы не удалены.");
+    if(readOnly() || readiness_ || releaseCheck_ || dailyReleaseTask_ ||
+       contentImportBusy_ || packExportBusy() || sharedImportBusy() || comparisonBusy() || cloneBusy() || backupBusy() || pendingFileBusy())
+        return announce(tr("Сначала завершите текущую операцию со сборками. Запись и файлы не удалены."));
+    const auto paths=packRemovalPaths(id);
+    if(paths.isEmpty() || paths!=expected) return announce(refused);
+    const auto at=std::find_if(packs_.cbegin(),packs_.cend(),[&](const auto &row){return row.id==id && row.stage==Idle;});
+    if(at==packs_.cend()) return announce(refused);
+    const QFileInfo restoreMarker(PackRestore::markerPath(paths.first()));
+    const QFileInfo restoreLock(PackRestore::lockPath(paths.first()));
+    if(restoreMarker.exists() || PackFiles::redirected(restoreMarker) || restoreLock.exists() || PackFiles::redirected(restoreLock))
+        return announce(tr("В сборке идёт восстановление или осталась его незавершённая запись. Файлы не удалены."));
+    {
+        QList<LocalRemovalEntry> preflight;
+        for(const auto &path:paths) if(!collectRemovable(path,preflight)) return announce(refused);
+    }
+    const auto parent=QFileInfo(paths.first()).absolutePath();
+    if(!PackFiles::plainDirectoryTree(parent) || packRemovalPaths(id)!=paths) return announce(refused);
+    QTemporaryDir stage(QDir(parent).filePath(".wither-delete-XXXXXX"));
+    if(!stage.isValid() || QFileInfo(stage.path()).absolutePath()!=parent ||
+       !PackFiles::plainDirectoryTree(stage.path())) return announce(refused);
+    stage.setAutoRemove(false); // The temporary directory must never perform recursive cleanup.
+    const auto receiptPath=stage.filePath("delete-receipt.json");
+    QJsonArray targets;
+    for(qsizetype i=0;i<paths.size();++i)
+        targets.append(QJsonObject{{"Original",paths.at(i)},{"Staged",QStringLiteral("item-%1").arg(i)}});
+    const auto receipt=QJsonDocument(QJsonObject{{"Format",1},{"PackId",id},{"Targets",targets}}).toJson();
+    {
+        QFile note(receiptPath);
+        if(!note.open(QIODevice::WriteOnly|QIODevice::NewOnly) || note.write(receipt)!=receipt.size() || !note.flush()) {
+            note.close();
+            if(!PackFiles::redirected(QFileInfo(receiptPath))) QFile::remove(receiptPath);
+            QDir().rmdir(stage.path());
+            return announce(refused);
+        }
+    }
+    const auto discardReceipt=[&] {
+        return PackFiles::plainDirectoryTree(stage.path()) && !PackFiles::redirected(QFileInfo(receiptPath)) &&
+            QFile::remove(receiptPath) && QDir().rmdir(stage.path());
+    };
+    QStringList moved;
+    const auto restore=[&] {
+        bool ok=true;
+        for(qsizetype i=moved.size();i>0;--i) if(!moveRemovalEntry(moved.at(i-1),paths.at(i-1))) ok=false;
+        return ok && discardReceipt();
+    };
+    const auto stagedError=[&]{return announce(tr("Удаление остановлено. Сохранённые файлы находятся здесь: %1").arg(QDir::toNativeSeparators(stage.path())));};
+    for(qsizetype i=0;i<paths.size();++i) {
+        const auto dest=stage.filePath(QStringLiteral("item-%1").arg(i));
+        if(!moveRemovalEntry(paths.at(i),dest)) return restore()?announce(refused):stagedError();
+        moved.append(dest);
+    }
+    QList<LocalRemovalEntry> entries;
+    for(const auto &path:moved) if(!collectRemovable(path,entries)) return restore()?announce(refused):stagedError();
+    auto previous=packs_,next=previous;
+    next.removeAt(std::distance(packs_.cbegin(),at));
+    if(!commitCatalog(std::move(next))) return restore()?false:stagedError();
+    bool erased=false;
+    const auto prefix=stage.path()+"/";
+    // Reverse the non-following walk so each directory is already empty. Validate
+    // every parent and type again; only this transaction's fresh staging is eligible.
+    for(auto it=entries.crbegin();it!=entries.crend();++it) {
+        const QFileInfo info(it->path);
+        const bool ok=it->path.startsWith(prefix) && PackFiles::plainDirectoryTree(info.absolutePath()) &&
+            !PackFiles::redirected(info) && (it->directory ? info.isDir() && QDir().rmdir(it->path)
+                                                          : info.isFile() && QFile::remove(it->path));
+        if(!ok) {
+            if(!erased && restore() && commitCatalog(std::move(previous))) {
+                emit countChanged(); emit jobsChanged();
+                return announce(tr("Не удалось удалить файлы. Сборка и запись сохранены."));
+            }
+            emit countChanged(); emit jobsChanged();
+            return stagedError();
+        }
+        erased=true;
+    }
+    if(!discardReceipt()) { emit countChanged(); emit jobsChanged(); return stagedError(); }
+    PackFiles::abandonInstanceReservation(catalog_->directory(),id,paths.first());
+    dailyAttempt_.remove(id);
+    if(recoveryId_==id) { recoveryId_.clear(); recoveryPath_.clear(); }
+    jobNotice_=tr("Сборка и её файлы удалены.");
+    emit countChanged(); emit jobsChanged();
+    return true;
 }
 
 void Library::runDailyBackups() {

@@ -67,6 +67,11 @@ ScrollView {
     }
     signal choose(string category)
     readonly property var categories: [["video","Видео и производительность"],["sound","Звук"],["controls","Управление и интерфейс"],["resources","Активные ресурспаки"],["iris","Шейдеры Iris"],["optifine","Шейдеры OptiFine"],["advanced","Расширенные параметры"]]
+    readonly property var categoryIcons: ["Grid","Bell","Settings","Layers","Star","Star","Terminal"]
+    readonly property var categoryHints: ["Графика, FPS и дальность прорисовки",
+        "Громкость по категориям и субтитры", "Мышь, камера и параметры чата",
+        "Включение и порядок ресурспаков", "Выбор шейдера для Iris",
+        "Выбор шейдера для OptiFine", "Точные значения из options.txt"]
     function hasSaved(key) { return Object.prototype.hasOwnProperty.call(saved,key) }
     function versionAtLeast(minor) {
         const parts = gameVersion.match(/^(\d+)\.(\d+)(?:\.|$)/)
@@ -150,20 +155,50 @@ ScrollView {
     contentWidth: availableWidth
     component Note: Label { color: view.theme[15]; Layout.fillWidth: true; wrapMode: Text.WordWrap }
     component Field: TextField { color: view.theme[14]; placeholderTextColor: view.theme[15]; readOnly: view.locked; background: Rectangle { radius: 7; color: view.theme[11]; border.color: view.theme[5] } }
-    component Select: ComboBox { enabled: !view.locked; palette.buttonText: view.theme[14]; background: Rectangle { radius: 7; color: view.theme[11]; border.color: view.theme[5] } }
+    component Select: WpfSettingsChoice { enabled: !view.locked; theme: view.theme }
     ColumnLayout {
         width: view.availableWidth
         spacing: 9
         Note { text: view.locked ? "Сборка запущена. Параметры доступны только для просмотра." : view.fixture ? "Настройки только для выбранной сборки. Изменения в предпросмотре не записываются в Minecraft." : (view.category === "iris" || view.category === "optifine" ? "Изменения вступят в силу при следующем запуске этой сборки." : "Параметры сохраняются в options.txt этой сборки и действуют после запуска Minecraft.") }
-        Repeater {
-            model: view.category === "" ? view.categories : []
-            delegate: WButton {
-                required property var modelData
-                Layout.fillWidth: true
-                theme: view.theme; text: modelData[1]
-                onClicked: view.choose(modelData[0])
+        GridLayout {
+            objectName: "minecraftSettingsTiles"
+            visible: view.category === ""
+            Layout.fillWidth: true
+            columns: view.availableWidth >= 510 ? 2 : 1
+            columnSpacing: 8; rowSpacing: 8
+            Repeater {
+                model: view.category === "" ? view.categories : []
+                delegate: WButton {
+                    required property var modelData
+                    required property int index
+                    objectName: "minecraftSettings-" + modelData[0]
+                    Layout.fillWidth: true; Layout.preferredWidth: 250; Layout.minimumWidth: 0
+                    implicitHeight: 59
+                    theme: view.theme; text: modelData[1]
+                    Accessible.description: view.categoryHints[index]
+                    contentItem: RowLayout {
+                        spacing: 9
+                        Rectangle {
+                            Layout.preferredWidth: 30; Layout.preferredHeight: 30
+                            radius: 8; color: view.theme[12]
+                            LibraryGlyph { anchors.centerIn: parent; name: view.categoryIcons[index]; ink: view.theme[16]; width: 15; height: 15 }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
+                            Label { Layout.fillWidth: true; text: modelData[1]; color: view.theme[14]; font.weight: Font.DemiBold; elide: Text.ElideRight }
+                            Label { Layout.fillWidth: true; text: view.categoryHints[index]; color: view.theme[15]; font.pixelSize: 10; elide: Text.ElideRight }
+                        }
+                        LibraryGlyph { name: "Chevron"; ink: view.theme[15]; Layout.preferredWidth: 12; Layout.preferredHeight: 12 }
+                    }
+                    onClicked: view.choose(modelData[0])
+                }
             }
         }
+        GridLayout {
+            visible: view.rows.length > 0
+            Layout.fillWidth: true
+            columns: view.availableWidth >= 510 ? 2 : 1
+            rowSpacing: 9; columnSpacing: 10
         Repeater {
             model: view.rows
             delegate: ColumnLayout {
@@ -172,7 +207,7 @@ ScrollView {
                 required property var modelData
                 readonly property string key: modelData[0]
                 readonly property var value: Object.prototype.hasOwnProperty.call(view.draft,key) ? view.draft[key] : view.hasSaved(key) ? view.saved[key] : modelData[2]
-                Layout.fillWidth: true
+                Layout.fillWidth: true; Layout.preferredWidth: 238; Layout.minimumWidth: 0; Layout.alignment: Qt.AlignTop
                 Label { Layout.fillWidth: true; text: row.modelData[1]; color: view.theme[14]; wrapMode: Text.WordWrap }
                 Loader {
                     Layout.fillWidth: true
@@ -188,6 +223,7 @@ ScrollView {
                     onTextEdited: view.put(row.key,text)
                 } }
             }
+        }
         }
         ColumnLayout {
             visible: view.category === "resources"

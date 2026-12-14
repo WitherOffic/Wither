@@ -142,7 +142,7 @@ Dialog {
                   sheet.mode==="game" ? (sheet.liveGame ? (sheet.invitePacks.length ? "Друг получит отдельное приглашение. Файлы мира и адрес сервера не отправляются." : "Сначала добавь сборку в библиотеку.") : "Пригласить " + (sheet.person ? sheet.person.nick : "") + " в тестовую сборку?") :
                   "Подключение в предпросмотре не запускает Minecraft."
         }
-        ComboBox {
+        WpfSettingsChoice { theme: sheet.theme
             id: packChoice; objectName: "friendsPackChoice"; visible: sheet.mode==="pack" || (sheet.liveGame && sheet.invitePacks.length>0)
             enabled: !sheet.liveGame || !sheet.social.service.gameInviteSending
             Accessible.name: "Сборка"

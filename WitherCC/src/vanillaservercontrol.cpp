@@ -629,6 +629,7 @@ QVariantMap VanillaServerControl::launchSettings() const {
         profileBuild_.isEmpty()?QStringLiteral("server.jar"):tr("%1 · KnotServer").arg(loader());
     return {{"profile",selected_},{"revision",data.revision},{"required",required},
             {"java",data.values.java},{"min",data.values.min},{"max",data.values.max},{"threads",data.values.threads},
+            {"memoryLimit",LauncherMemory::safeLimitMiB()},
             {"javaFound",match!=homes.cend()},{"directory",QDir::toNativeSeparators(dir_)},{"entry",entry},
             {"method",tr("Автоматическое определение · %1").arg(loader())}};
 }
@@ -637,6 +638,9 @@ bool VanillaServerControl::saveLaunchSettings(const QString &profile,const QStri
         return report(tr("Останови сервер и перечитай его настройки запуска."));
     const auto required=PackReadiness::javaMajor(version_);
     const ServerResources::Values values{java,min,max,threads};
+    const int limit=LauncherMemory::safeLimitMiB();
+    if(min>limit || max>limit)
+        return report(tr("Лимит памяти сервера на этом ПК: %1 МБ. Уменьши Xms или Xmx.").arg(limit));
     if(!ServerResources::parse(values.json(),required))
         return report(tr("Проверь Java, память (32–32768 МБ) и число потоков. Минимум не может быть больше заданного максимума."));
     const auto lockPath=QDir(root_).filePath(".wither-local-servers.lock");
@@ -842,6 +846,9 @@ bool VanillaServerControl::startVerified(bool explicitEula,const std::optional<F
     const auto required=PackReadiness::javaMajor(version_);
     const auto resources=ServerResources::read(dir_,required);
     if(!resources.ok) return report(tr("Настройки запуска сервера повреждены. Java не запускалась."));
+    const int limit=LauncherMemory::safeLimitMiB();
+    if(!ServerResources::withinMemoryLimit(resources.values.min,resources.values.max,limit))
+        return report(tr("Сохранённые настройки превышают лимит %1 МБ на этом ПК. Уменьши Xms или Xmx во вкладке «Запуск и Java».").arg(limit));
     const auto java=resources.values.java?resources.values.java:required;
     const auto homes=javaHomes();
     if(std::none_of(homes.begin(),homes.end(),[java](const QString &home){

@@ -78,8 +78,8 @@ inline int checkPackActions(QQuickWindow *window, Library &lib) {
     if (!visible(actions) || actions->property("visibleDifferences").value<QJSValue>().property("length").toInt()!=2 ||
         !call(submit,"clicked") || visible(actions)) return 146;
     if (!open("remove",copy) || !call(actions,"close") || lib.previewPack(copy).isEmpty()) return 147;
-    if (!open("remove",copy) || !call(submit,"clicked") || !lib.previewPack(copy).isEmpty() ||
-        lib.total()!=3 || lib.previewPack(vanilla).isEmpty()) return 148;
+    if (!open("remove",copy) || visible(submit) || !call(actions,"submit") || lib.previewPack(copy).isEmpty() ||
+        lib.total()!=4 || lib.previewPack(vanilla).isEmpty() || !call(actions,"close")) return 148;
     if (!lib.preparePreview(forge) || !open("remove",forge) || visible(actions) || lib.removePreview(forge)) return 149;
     page->setProperty("filter",1);
     if (!open("restore",vanilla) || !visible(actions)) return 150;
@@ -87,6 +87,16 @@ inline int checkPackActions(QQuickWindow *window, Library &lib) {
     QTemporaryDir directory;
     if(!directory.isValid() || !lib.setOwnedPath(directory.filePath("pack-catalog.json"))) return 151;
     page->setProperty("filter",0);
+    const auto destroy=lib.addPreviewPack("Disposable confirmation","1.21.1","Fabric","0.16","",false);
+    const auto destroyRoot=lib.ensurePackFolder(destroy);
+    QFile world(QDir(destroyRoot).filePath("game/saves/test/level.dat"));
+    if(destroy.isEmpty() || destroyRoot.isEmpty() || !QDir().mkpath(QFileInfo(world).absolutePath()) ||
+       !world.open(QIODevice::WriteOnly|QIODevice::NewOnly) || world.write("dummy")!=5) return 148;
+    world.close();
+    if(!open("remove",destroy) || !visible(submit) || !world.exists() || !call(actions,"close") ||
+       !world.exists() || lib.previewPack(destroy).isEmpty() ||
+       !open("remove",destroy) || !visible(submit) || !call(submit,"clicked") || visible(actions) ||
+       QFileInfo::exists(destroyRoot) || !lib.previewPack(destroy).isEmpty()) return 148;
     const auto real=lib.addPreviewPack("Local first","1.21.1","Fabric","0.16","",false);
     auto *dialog=window->findChild<QObject *>("packDialog");
     if(real.isEmpty() || !dialog || !QMetaObject::invokeMethod(page,"packSettings",Q_ARG(QString,QStringLiteral("Local first")),
@@ -385,17 +395,26 @@ inline int checkPackActions(QQuickWindow *window, Library &lib) {
     if(!cleanStages()) return 223;
     const auto instanceDirs=[&]{return QDir(directory.filePath("instances")).entryList(QDir::Dirs|QDir::NoDotAndDotDot);};
     const auto beforeConflict=instanceDirs();
+    const auto reservations=[&]{return QDir(directory.filePath(".withercc-instance-paths")).entryList(QDir::Files|QDir::Hidden|QDir::System);};
+    const auto beforeReservations=reservations();
     QSemaphore inConflict, releaseConflict;
     poolForClone->setMaxThreadCount(1);
     auto conflictWorker=QtConcurrent::run([&]{inConflict.release(); releaseConflict.acquire();});
     inConflict.acquire();
     const bool conflictQueued=startClone("Conflicting clone",true);
     const auto concurrentRow=cloneReopen.addPreviewPack("Concurrent entry","1.21.1","Vanilla","","",false);
+    const auto expectedDirs=instanceDirs(), expectedReservations=reservations();
+    const auto concurrentDir=QFileInfo(cloneReopen.ensurePackFolder(concurrentRow)).fileName();
     releaseConflict.release(); conflictWorker.waitForFinished(); poolForClone->setMaxThreadCount(oldMax);
     if(!conflictQueued || concurrentRow.isEmpty() || !finishClone(false) || !call(actions,"close")) return 224;
     wait(30);
-    if(instanceDirs()!=beforeConflict || !cleanStages() || !lib.openLocalLibrary() ||
-       lib.previewPack(concurrentRow).isEmpty()) return 225;
+    auto priorDirs=expectedDirs, priorReservations=expectedReservations;
+    if(concurrentDir.isEmpty() || priorDirs.removeAll(concurrentDir)!=1 || priorDirs!=beforeConflict ||
+       priorReservations.removeAll(concurrentRow)!=1 || priorReservations!=beforeReservations ||
+       instanceDirs()!=expectedDirs || reservations()!=expectedReservations || !cleanStages() || !lib.openLocalLibrary() ||
+       lib.previewPack(concurrentRow).isEmpty()) {
+        std::fprintf(stderr,"Clone conflict: independent row or owned path cleanup mismatch.\n"); return 225;
+    }
     std::fprintf(stderr,"Pack clone: independent files, settings, optional worlds and backups, cancellation, duplicate protection, five themes and catalog reload passed.\n");
     if(!putClone(otherGame,"saves/fixture/region/r.test",QByteArray(512*1024,'z'))) return 226;
     auto *verifyBackup=actions->findChild<QObject *>("verifyBackupButton");

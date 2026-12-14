@@ -228,10 +228,10 @@ ColumnLayout {
             spacing: 7
             Copy { text: "Клиент, сервер и лаунчер ведут отдельные журналы." }
             Copy { text: "Подробность" }
-            ComboBox { id: detailChoice; objectName: "journalDetail"; Layout.fillWidth: true; model: ["Предупреждения и ошибки","Обычная","С отладочными строками"]; palette.buttonText: view.theme[14]; palette.button: view.theme[4] }
+            WpfSettingsChoice { theme: view.theme; id: detailChoice; objectName: "journalDetail"; Layout.fillWidth: true; model: ["Предупреждения и ошибки","Обычная","С отладочными строками"]; palette.buttonText: view.theme[14]; palette.button: view.theme[4] }
             Copy { text: "Хранить архивы" }
-            ComboBox { id: retentionChoice; Layout.fillWidth: true; model: ["Без ограничения срока","7 дней","14 дней","30 дней"]; palette.buttonText: view.theme[14]; palette.button: view.theme[4] }
-            CheckBox { id: crash; text: "Открывать окно при вылете"; palette.windowText: view.theme[14] }
+            WpfSettingsChoice { theme: view.theme; id: retentionChoice; Layout.fillWidth: true; model: ["Без ограничения срока","7 дней","14 дней","30 дней"]; palette.buttonText: view.theme[14]; palette.button: view.theme[4] }
+            WitherCheck { theme: view.theme; id: crash; text: "Открывать окно при вылете"; palette.windowText: view.theme[14] }
             Copy { text: "Настройки действуют только в предпросмотре." }
         }
         footer: RowLayout {

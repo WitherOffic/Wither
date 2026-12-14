@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Layouts
 import "LibraryArtwork.js" as Wpf
 Button {
     id: b
@@ -40,6 +39,7 @@ Button {
     Component {
         id: plain
         Text {
+            textFormat: Text.PlainText
             text: b.text
             font: b.font
             color: b.labelInk
@@ -51,18 +51,45 @@ Button {
     }
     Component {
         id: illustrated
-        RowLayout {
-            spacing: 6
+        Item {
+            id: decorated
+            readonly property int iconSize: 15
+            readonly property int gap: b.text.length ? 6 : 0
+            implicitWidth: iconSize + gap + (b.text.length ? caption.implicitWidth : 0)
+            implicitHeight: Math.max(iconSize, caption.implicitHeight)
             opacity: b.enabled ? 1 : .65
-            Item { Layout.fillWidth: true; visible: !b.leadingText }
-            LibraryGlyph { name: b.wpfGlyph; implicitWidth: 15; implicitHeight: 15; ink: b.labelInk }
-            Text {
-                visible: b.text !== ""
-                Layout.fillWidth: b.leadingText
-                text: b.text; textFormat: Text.PlainText
-                font: b.font; color: b.labelInk; elide: Text.ElideRight
+
+            Item {
+                id: group
+                width: b.leadingText ? decorated.width : Math.min(decorated.width, decorated.implicitWidth)
+                height: decorated.height
+                x: b.leadingText ? 0 : (decorated.width - width) / 2
+
+                LibraryGlyph {
+                    objectName: "witherButtonGlyph"
+                    id: glyph
+                    name: b.wpfGlyph
+                    x: 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(decorated.iconSize, group.width)
+                    height: Math.min(decorated.iconSize, group.height)
+                    ink: b.labelInk
+                }
+                Text {
+                    objectName: "witherButtonCaption"
+                    id: caption
+                    x: Math.min(group.width, glyph.width + decorated.gap)
+                    width: Math.max(0, group.width - x)
+                    height: group.height
+                    visible: b.text.length > 0 && width > 0
+                    text: b.text
+                    textFormat: Text.PlainText
+                    font: b.font
+                    color: b.labelInk
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
-            Item { Layout.fillWidth: true; visible: !b.leadingText }
         }
     }
 }

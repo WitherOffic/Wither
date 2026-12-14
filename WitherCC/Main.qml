@@ -83,6 +83,7 @@ ApplicationWindow {
     property bool showFirstGuide: false
     required property var settingsBridge
     required property var footerApiProvider
+    property var seasonalThemeProvider: null
     property var serverCreationVersions: null
     property var gameCreationVersions: null
     property var settingsInitial: ({})
@@ -95,6 +96,9 @@ ApplicationWindow {
     }
     LauncherSettingsState {
         id: launcherPrefs; bridge: root.settingsBridge; initial: root.settingsInitial; limit: root.settingsBridge.memoryLimit
+        seasonInfo: ({available:!!root.seasonalThemeProvider?.available,
+                      id:root.seasonalThemeProvider?.seasonId || "",
+                      key:root.seasonalThemeProvider?.seasonKey || ""})
         onCommittedChanged: {
             if (!root.settingsReady) return
             root.currentTheme=committed.theme
@@ -162,7 +166,13 @@ ApplicationWindow {
         for (const server of servers) all.push(server)
         const update = launcherUpdateOfferSource?.installationOperation?.()
         if (update?.key) all.push(update)
-        activeInstallCount = all.filter(item => item.active).length
+        const activeOperations = all.filter(item => item.active)
+        activeInstallCount = activeOperations.length
+        const progressKey = JSON.stringify(activeOperations.map(item => [item.key, item.title, item.phase, item.fraction]))
+        if (globalLoading.operationsKey !== progressKey) {
+            globalLoading.operationsKey = progressKey
+            globalLoading.operations = activeOperations
+        }
         if (!eager && !installationPane.visible) return
         for (let i=0; i<all.length; i++) {
             const row = all[i]
@@ -216,6 +226,7 @@ ApplicationWindow {
     flags: Qt.Window | (Qt.platform.os === "windows" ? Qt.FramelessWindowHint : 0)
     function toggleMaximized() { if (visibility === Window.Maximized) showNormal(); else showMaximized() }
     property var guideReturn: null
+    property int guideRestoreEpoch: 0
     Component.onCompleted: {
         settingsReady=true
         root.libraryModel.configurePackAutomation(launcherPrefs.committed.prepare,launcherPrefs.committed.updates)
@@ -227,9 +238,11 @@ ApplicationWindow {
         if (guideWelcome.visible || guide.active) return
         guideWelcome.complete = false
         guideWelcome.game = !serverArea
+        ++guideRestoreEpoch
         guideReturn = { page: currentPage, tab: otherPage.tab, edition: gameLibrary.edition,
-            gameY: gameLibrary.contentY, otherY: otherPage.scroll.contentY, query: otherPage.query,
-            focus: activeFocusItem }
+            gameOffset: currentPage === "library" ? gameLibrary.guideScrollOffset() : 0,
+            otherY: otherPage.scroll.contentY, serverY: entryPage.contentItem.contentY,
+            query: otherPage.query, focus: activeFocusItem }
         guideWelcome.open()
     }
     function enterGuide(asGame: bool) {
@@ -244,12 +257,28 @@ ApplicationWindow {
         otherPage.tab = previous.tab
         otherPage.query = previous.query
         gameLibrary.edition = previous.edition
+        const revision = ++guideRestoreEpoch
         Qt.callLater(() => {
-            if (guide.active || currentPage !== previous.page) return
-            gameLibrary.contentY = previous.gameY
-            otherPage.scroll.contentY = previous.otherY
-            if (previous.focus && previous.focus.visible && previous.focus.enabled) previous.focus.forceActiveFocus()
-            else gameModeButton.forceActiveFocus()
+            if (revision !== guideRestoreEpoch || guide.active || currentPage !== previous.page) return
+            if (previous.page === "library") gameLibrary.restoreGuideScroll(previous.gameOffset)
+            else if (previous.page === "server-catalogue") entryPage.contentItem.contentY = previous.serverY
+            else otherPage.scroll.contentY = previous.otherY
+            if (!guideWelcome.visible) {
+                if (previous.focus && previous.focus.visible && previous.focus.enabled) previous.focus.forceActiveFocus()
+                else gameModeButton.forceActiveFocus()
+            }
+        })
+    }
+    function finishGuide(asGame: bool) {
+        const revision = ++guideRestoreEpoch
+        const destination = asGame ? "library" : "server-catalogue"
+        currentPage = destination
+        gameLibrary.edition = 0
+        guideReturn = null
+        Qt.callLater(() => {
+            if (revision !== guideRestoreEpoch || guide.active || currentPage !== destination) return
+            if (asGame) gameLibrary.restoreGuideScroll(0)
+            else entryPage.contentItem.contentY = 0
         })
     }
     GuideWelcome {
@@ -260,9 +289,7 @@ ApplicationWindow {
             if (!complete || asGame !== game) root.enterGuide(asGame)
             else {
                 close()
-                root.currentPage = asGame ? "library" : "server-catalogue"
-                gameLibrary.edition = 0
-                root.guideReturn = null
+                root.finishGuide(asGame)
             }
         }
         onDismissed: {
@@ -289,7 +316,7 @@ ApplicationWindow {
             root.currentPage = key
             if (key === "library") {
                 gameLibrary.edition = 0
-                gameLibrary.positionViewAtBeginning()
+                gameLibrary.restoreGuideScroll(0)
             } else if (key === "server-catalogue") entryPage.contentItem.contentY = 0
             else {
                 otherPage.tab = tab
@@ -806,17 +833,56 @@ ApplicationWindow {
         theme: root.theme
         onCoverApplied: (key, label) => { serverFixture.coverId = key; serverFixture.coverName = label }
     }
-    readonly property var themeNames: ["Лиловый сумрак", "Ледяное стекло", "Хвойный мох", "Морской прилив · светлая", "Обсидиан"]
-    property var seasonalPreviewPalette: null
-    property url seasonalPreviewAurora: ""
-    property url seasonalPreviewFrost: ""
-    readonly property var theme: seasonalPreviewPalette ?? [
+    readonly property var standardThemeNames: ["Лиловый сумрак", "Ледяное стекло", "Хвойный мох", "Морской прилив · светлая", "Обсидиан"]
+    readonly property var themeNames: launcherPrefs.seasonalAvailable ? standardThemeNames.concat([launcherPrefs.selectedSeasonName]) : standardThemeNames
+    readonly property int appearanceThemeCount: themeNames.length
+    readonly property string activeSeasonId: launcherPrefs.seasonalActive ? launcherPrefs.currentSeasonId : ""
+    readonly property int paletteThemeIndex: activeSeasonId === "winter" ? 1
+        : activeSeasonId === "summer" ? 2 : activeSeasonId ? 0 : currentTheme
+    // Keep the published event's calendar date in UTC+07:00, even on a box with
+    // a different local timezone; bounds come from the trusted lease only.
+    readonly property int seasonDateOffsetHours: 7
+    readonly property string seasonalExpiry: {
+        const cutoff = root.seasonalThemeProvider?.endsUtcMs || 0
+        if (!root.activeSeasonId || cutoff < 1) return ""
+        const day = new Date(cutoff - 1 + seasonDateOffsetHours*3600000)
+        const months = root.footerEnglish
+            ? ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+            : ["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"]
+        return (root.footerEnglish ? "until " : "до ") + day.getUTCDate() + " " + months[day.getUTCMonth()]
+    }
+    readonly property url seasonalIcon: root.activeSeasonId ? "assets/seasonal/" + root.activeSeasonId + "-codex-icon.svg" : ""
+    readonly property var seasonalPalettes: ({
+        // Flat roles sampled from the clean Codex Java references. The end
+        // metadata is the original HTML color transform for chrome roles only.
+        spring: ["#221724","#221724","#2C1F2C","#2C1F2C","#271927","#4F3948","#986282","#714B68","#392337","#AD1A1021","#2E202E","#492B47","#553653","#533748","#FFF0F7","#D1B6C5","#FFB7D4","#35192D","#FFEBCD",["spring",1.08,.04,.47,1,1,9]],
+        summer: ["#0D1F23","#0D1F23","#11282C","#11282C","#0C2327","#2D494A","#66A99A","#467E72","#193838","#AD0D1D1B","#112A2D","#2D5250","#336561","#214746","#ECFFF7","#ACD4CE","#88EFCA","#103934","#F8EB86",["summer",-.84,.80,.43,-1,1,9]],
+        autumn: ["#23191C","#23191C","#2D2121","#2D2121","#281C1C","#513A37","#A97851","#77513A","#402B28","#AD1A110C","#302221","#542F22","#67452D","#513533","#FFF4E6","#DDC5B8","#FFBF7F","#3F2614","#FFDC9A",["autumn",1.11,.20,-.61,2,1,12]],
+        winter: ["#0C1828","#0C1828","#122132","#122132","#0C1C2D","#293F5A","#557FA3","#466987","#192C48","#AD091324","#112638","#233C56","#284565","#233D5A","#EAF7FF","#B8D7E9","#A2DAFF","#0B1C31","#FFF1D2",["winter"]]
+    })
+    readonly property bool seasonalHorizon: currentPage === "library" && gameLibrary.edition===2
+    readonly property var seasonalHorizonSurfaces: ({
+        spring: ["#291626","#261424","#3F2538","#3B2235"],
+        summer: ["#052425","#042123","#0E3837","#0B3534"],
+        autumn: ["#2B1916","#271715","#412920","#3D261E"],
+        winter: ["#111C31","#101A2E","#192B45","#172842"]
+    })
+    readonly property var activeSeasonPalette: {
+        const base=seasonalPalettes[activeSeasonId]
+        if (!base || !seasonalHorizon) return base
+        const local=base.slice(), surface=seasonalHorizonSurfaces[activeSeasonId]
+        local[0]=surface[0]; local[1]=surface[0]; local[4]=surface[1]
+        local[2]=surface[2]; local[3]=surface[2]; local[10]=surface[3]
+        local[19]=base[19].concat(["horizon"])
+        return local
+    }
+    readonly property var theme: activeSeasonPalette || [
         ["#181620","#181620","#1B1825","#211D2A","#15131D","#3E344A","#645078","#4B405C","#292235","#AD100C19","#211E2C","#2C2539","#352749","#423154","#F7F0FF","#BCB0CB","#D9B8FA","#241733","#FFBE8A"],
         ["#132533","#0F202D","#192F40","#1F3749","#102331","#3D5B72","#658FA8","#4E7089","#263F51","#AD0C1821","#1E3649","#29495F","#2E536A","#375C75","#F1FAFF","#B7D2E2","#A9E6FF","#112A3B","#FFCF9D"],
         ["#182319","#152119","#1D2D21","#233529","#142017","#3C5841","#749473","#4B694F","#2B3F2B","#AD102016","#26372A","#304733","#38533C","#425D42","#F2F9EA","#B9CCB4","#B9DF92","#1C2D16","#FFD49D"],
         ["#EDF4ED","#DDEAE4","#E2EEE8","#F7F8F1","#E9F1EB","#9AB9AD","#6A998B","#8FAEA4","#F7F9F1","#7034554E","#ECF3EE","#D8E9E0","#CCDFD5","#BCDACD","#173B36","#46615C","#00695E","#FFFFFF","#813D1E"],
         ["#141519","#101115","#1A1B20","#202126","#121317","#423137","#8B565B","#533F44","#2A2428","#B4100D12","#1C1D22","#30262B","#3A2D33","#4A3037","#FAEDEF","#CAB8BB","#FFA19E","#33171B","#FFBE96"]
-    ][currentTheme]
+    ][Math.min(4,Math.max(0,currentTheme))]
     FileDialog {
         id: openIndex
         title: "Выберите копию списка сборок"
@@ -850,10 +916,10 @@ ApplicationWindow {
             }
             RowLayout {
                 visible: previewDialog.kind === "create"
-                ComboBox { model: ["1.21.1", "1.20.1", "1.12.2"]; Layout.fillWidth: true }
-                ComboBox { model: ["Vanilla", "Fabric", "Forge", "NeoForge"]; Layout.fillWidth: true }
+                WpfSettingsChoice { theme: root.theme; model: ["1.21.1", "1.20.1", "1.12.2"]; Layout.fillWidth: true }
+                WpfSettingsChoice { theme: root.theme; model: ["Vanilla", "Fabric", "Forge", "NeoForge"]; Layout.fillWidth: true }
             }
-            ComboBox { visible: previewDialog.kind === "updates"; Layout.fillWidth: true; model: ["Обновления сборки", "Обновления модов"] }
+            WpfSettingsChoice { theme: root.theme; visible: previewDialog.kind === "updates"; Layout.fillWidth: true; model: ["Обновления сборки", "Обновления модов"] }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 WButton { theme: root.theme; text: "Закрыть"; onClicked: previewDialog.reject() }
@@ -871,7 +937,7 @@ ApplicationWindow {
         playerFace: root.ownVerifiedSkin?.face || ""
         theme: root.theme
     }
-    PackDialog { id: packDialog; theme: root.theme; libraryModel: root.libraryModel; onRequestUpdates: id => packUpdates.showFor(id) }
+    PackDialog { id: packDialog; theme: root.theme; libraryModel: root.libraryModel; safeRamLimit: root.settingsBridge.memoryLimit; onRequestUpdates: id => packUpdates.showFor(id) }
     PackUpdates { id: packUpdates; theme: root.theme; libraryModel: root.libraryModel; editor: packDialog
         onNewReleaseAdded: id => { root.currentPage="library"; gameLibrary.choosePack(id) }
     }
@@ -972,6 +1038,8 @@ ApplicationWindow {
     }
     PackActions {
         id: packActions
+        fixtureRunning: !!root.vanillaClientControl && !!packActions.packId &&
+                        (root.vanillaClientControl.activeId === packActions.packId || root.vanillaClientControl.runningId === packActions.packId)
         accountCanShare: accountState.online && !!root.witherTime
         onShareToFriend: (id,name) => shareRecipient.showFor(id,name,false)
         theme: root.theme
@@ -999,6 +1067,8 @@ ApplicationWindow {
             else if (accountState.online) root.vanillaClientControl.launch(id)
             else root.navigate("profile",()=>accountState.beginAccount(""))
         } else if (kind === "offlineProfile" && root.vanillaClientControl) {
+            offlineForm.pendingPack = id
+            offlineForm.failure = ""
             offlineNick.text = accountState.offlineName
             offlineForm.open()
         } else if (kind === "cover") {
@@ -1014,36 +1084,65 @@ ApplicationWindow {
         theme: root.theme
         title: "Локальная игра"
         emblem: "Play"
+        property string pendingPack: ""
+        property string failure: ""
+        function saveAndPlay() {
+            if (!offlineSave.enabled) return
+            failure = ""
+            if (!accountState.saveLocal(offlineNick.text,true)) {
+                failure = accountState.notice || "Не удалось сохранить локальный профиль."
+                return
+            }
+            const id = pendingPack
+            if (!id || !root.vanillaClientControl.launchOffline(id,!root.vanillaClientControl.offlineReady(id))) {
+                failure = root.vanillaClientControl?.notice || "Не удалось запустить эту сборку."
+                return
+            }
+            accept()
+        }
         contentItem: ColumnLayout {
             spacing: 10
             Label {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: root.theme[15]
                 text: "Одиночная игра без входа. Игровое время и достижения Wither не начисляются."
             }
             TextField {
                 id: offlineNick
                 objectName: "offlineGameNickname"
                 Layout.fillWidth: true
-                placeholderText: "Ник"
-                Accessible.name: placeholderText
-                maximumLength: 16
-                onAccepted: offlineSave.clicked()
+                implicitHeight: 40
+                leftPadding: 13; rightPadding: 13
+                placeholderText: "Например, Ёжик_101"
+                Accessible.name: "Ник для локальной игры"
+                color: root.theme[14]; placeholderTextColor: root.theme[15]
+                selectionColor: root.theme[16]; selectedTextColor: root.theme[17]
+                selectByMouse: true
+                maximumLength: 64
+                background: Rectangle {
+                    radius: 9; color: root.theme[4]
+                    border.color: offlineNick.text.trim().length && !accountState.validNick(offlineNick.text) ? "#ee8787" :
+                                  offlineNick.activeFocus ? root.theme[16] : root.theme[6]
+                }
+                onTextEdited: offlineForm.failure = ""
+                onAccepted: offlineForm.saveAndPlay()
             }
-            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: "3–16 латинских букв, цифр или знаков подчёркивания." }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                color: offlineForm.failure.length || (offlineNick.text.trim().length && !accountState.validNick(offlineNick.text)) ? "#ee9696" : root.theme[15]
+                text: offlineForm.failure || "3–16 символов: русские или латинские буквы, цифры и подчёркивание."
+            }
             WButton {
                 id: offlineSave
                 objectName: "offlineGameSave"
                 Layout.alignment: Qt.AlignRight
                 theme: root.theme
-                text: "Сохранить"
-                enabled: !accountState.busy && accountState.validNick(offlineNick.text)
-                onClicked: {
-                    if (enabled && accountState.saveLocal(offlineNick.text,true))
-                        offlineForm.accept()
-                }
+                text: "Играть"
+                enabled: !accountState.busy && !root.vanillaClientControl?.busy && accountState.validNick(offlineNick.text)
+                onClicked: offlineForm.saveAndPlay()
             }
         }
         onOpened: offlineNick.forceActiveFocus()
+        onClosed: { pendingPack = ""; failure = "" }
     }
     property bool previewAutoTick: true
     Timer {
@@ -1096,29 +1195,19 @@ ApplicationWindow {
         border.color: root.theme[5]
         DragHandler { target: null; enabled: Qt.platform.os === "windows" && !root.useNativeChrome; onActiveChanged: if (active) root.startSystemMove() }
         TapHandler { enabled: Qt.platform.os === "windows" && !root.useNativeChrome; onDoubleTapped: root.toggleMaximized() }
-        WinterTrim { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; height: 16; style: 2; visible: root.winter }
-        Rectangle {
-            visible: root.seasonalPreviewAurora.toString() !== ""
-            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-            height: 2; opacity: .76
-            gradient: Gradient { orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: "#003FB9D8" }
-                GradientStop { position: .15; color: "#AE88CFFA" }
-                GradientStop { position: .36; color: "#A072E9D1" }
-                GradientStop { position: .54; color: "#004E93E2" }
-                GradientStop { position: .82; color: "#A06AA6E6" }
-                GradientStop { position: 1; color: "#00345C98" }
-            }
-        }
-        Image {
-            id: winterChromeGlow; objectName: "seasonalChromeGlow"
-            anchors.right: parent.horizontalCenter; anchors.rightMargin: 122
-            anchors.bottom: parent.bottom; anchors.bottomMargin: 3
-            width: Math.min(290, parent.width * .2); height: 19
-            source: root.seasonalPreviewAurora; fillMode: Image.Stretch; opacity: .84
-            visible: status === Image.Ready && root.width >= 950
+        WinterTrim { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; height: 16; style: 2; visible: root.winter && (!root.activeSeasonId || root.activeSeasonId === "winter") }
+        SeasonalChrome {
+            objectName: "seasonalChrome"
+            x: workspaceSwitcher.x + workspaceSwitcher.width + 20
+            anchors.top: parent.top
+            width: Math.max(0, Math.min(337, headerActions.x - x - 12))
+            height: parent.height
+            scene: "chrome"
+            seasonId: width >= 105 ? root.activeSeasonId : ""
+            animated: root.interfaceMotion
         }
         RowLayout {
+            id: brandRow
             anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; anchors.leftMargin: 22; anchors.verticalCenterOffset: 1; spacing: 9
             Image {
                 objectName: "witherBrandMark"
@@ -1129,16 +1218,60 @@ ApplicationWindow {
             }
             Label { text: "Wither"; font.pixelSize: 13; font.weight: Font.DemiBold; color: root.theme[14] }
             Label { text: root.visualVersion; color: root.theme[16]; font.pixelSize: 10; leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3; background: Rectangle { radius: 11; color: root.theme[4]; border.color: root.theme[5] } }
-            Label {
+            Control {
+                id: seasonBadge
                 objectName: "seasonalChromeBadge"
-                visible: winterChromeGlow.visible
-                text: "Новогодняя тема"
-                color: "#BAE7FF"; font.pixelSize: 10; font.weight: Font.ExtraBold
-                leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
-                background: Rectangle { radius: 8; color: "#172A43"; border.color: "#557FA3" }
+                readonly property string seasonTitle: root.footerEnglish ? launcherPrefs.selectedSeasonNameEn : launcherPrefs.selectedSeasonName
+                readonly property real room: Math.max(0, workspaceSwitcher.x - brandRow.x - x - 12)
+                readonly property bool showExpiry: !!root.seasonalExpiry &&
+                    room >= 16 + seasonTitleLabel.implicitWidth + endDate.implicitWidth + 40
+                visible: !!root.activeSeasonId && room >= 48
+                leftPadding: 7; rightPadding: 7
+                topPadding: 0; bottomPadding: 0
+                Layout.preferredHeight: 25
+                Layout.preferredWidth: Math.min(room, 16 + seasonTitleLabel.implicitWidth +
+                    (showExpiry ? endDate.implicitWidth + 21 : 0) + 20)
+                Layout.minimumWidth: 0
+                Accessible.name: seasonTitle + (root.seasonalExpiry ? " · " + root.seasonalExpiry : "")
+                background: Rectangle {
+                    radius: 7
+                    color: ({ spring:"#391f37",summer:"#103938",autumn:"#40251e",winter:"#1d3957" })[root.activeSeasonId] || "transparent"
+                    border.color: Qt.alpha(root.theme[16], .31)
+                }
+                contentItem: Item {
+                    RowLayout {
+                        id: seasonBadgeLine
+                        objectName: "seasonalBadgeLine"
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width, implicitWidth)
+                        spacing: 6
+                        Image {
+                            id: seasonIcon; source: root.seasonalIcon
+                            Layout.preferredWidth: 16; Layout.preferredHeight: 16; Layout.alignment: Qt.AlignVCenter
+                            fillMode: Image.PreserveAspectFit
+                        }
+                        Label {
+                            id: seasonTitleLabel
+                            objectName: "seasonalBadgeTitle"
+                            text: seasonBadge.seasonTitle; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0
+                            Layout.alignment: Qt.AlignVCenter; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 8
+                            color: root.theme[16]; font.pixelSize: root.width <= 870 ? 10 : 12; font.weight: Font.DemiBold
+                        }
+                        Rectangle { visible: seasonBadge.showExpiry; Layout.preferredWidth: 3; Layout.preferredHeight: 3; Layout.alignment: Qt.AlignVCenter; radius: 2; color: root.theme[15] }
+                        Label {
+                            id: endDate
+                            objectName: "seasonalExpiryLabel"
+                            visible: seasonBadge.showExpiry; text: root.seasonalExpiry
+                            Layout.alignment: Qt.AlignVCenter; verticalAlignment: Text.AlignVCenter
+                            color: root.theme[15]; font.pixelSize: 11
+                        }
+                    }
+                }
             }
         }
         Rectangle {
+            id: workspaceSwitcher
             objectName: "WorkspaceSwitcher"
             anchors.centerIn: parent
             width: 221; height: 33; radius: 10; anchors.horizontalCenterOffset: 1; anchors.verticalCenterOffset: 1
@@ -1162,6 +1295,7 @@ ApplicationWindow {
             }
         }
         RowLayout {
+            id: headerActions
             objectName: "launcherHeaderActions"
             visible: !root.serverArea || Qt.platform.os === "windows"
             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
@@ -1325,6 +1459,17 @@ ApplicationWindow {
         anchors.topMargin: 48
         anchors.bottomMargin: 36
         Rectangle { anchors.fill: parent; color: root.serverArea ? root.theme[1] : root.theme[0] }
+        SeasonalChrome {
+            objectName: "seasonalWorkspace"
+            x: workspaceColumn.x
+            width: workspaceColumn.width
+            height: workspaceColumn.height
+            scene: "sky"
+            serverScene: root.serverArea
+            selectedPack: !root.serverArea && gameLibrary.edition===0 && !!gameLibrary.selected.id
+            seasonId: root.currentPage === "library" || root.currentPage === "server-catalogue" ? root.activeSeasonId : ""
+            animated: root.interfaceMotion
+        }
         RowLayout {
         id: workspaceRail
         readonly property bool narrowGame: !root.serverArea && root.width <= 870
@@ -1335,15 +1480,18 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.preferredWidth: root.currentPage === "servers" && !root.serverSettingsOnly && root.width <= 870 ? 154
                 : !root.serverArea && root.width <= 870 ? 168 : root.width <= 1100 ? 178 : 224
-            color: Wpf.tone(root.theme,"#1b1825")
+            color: root.activeSeasonId ? root.theme[4] : Wpf.tone(root.theme,"#1b1825")
             Rectangle { anchors.right: parent.right; height: parent.height; width: 1; color: Wpf.softRim(parent.color, root.serverArea ? root.theme[5] : Wpf.tone(root.theme,"#393448"), .72) }
-            Image {
-                objectName: "seasonalRailFrost"
-                anchors.left: parent.left; anchors.bottom: parent.bottom
-                anchors.leftMargin: 2; anchors.bottomMargin: 142
-                width: Math.min(parent.width*.68,126); height: 65
-                source: root.seasonalPreviewFrost; fillMode: Image.PreserveAspectFit
-                visible: status === Image.Ready; opacity: .46
+            SeasonalChrome {
+                objectName: "seasonalSidebar"
+                anchors.horizontalCenter: parent.horizontalCenter
+                readonly property real freeRail: Math.max(0,railNavigation.height - railNavigation.contentHeight)
+                y: railNavigation.parent.y + railNavigation.y + railNavigation.height - height
+                width: Math.min(222, parent.width - 4)
+                height: Math.min(198,freeRail)
+                scene: "sidebar"
+                seasonId: freeRail >= 78 ? root.activeSeasonId : ""
+                animated: root.interfaceMotion
             }
             ColumnLayout {
                 anchors.fill: parent
@@ -1384,6 +1532,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     spacing: root.serverArea ? 4 : 3
+                    id: railNavigation
                     objectName: "workspaceNavigation"
                     ScrollBar.vertical: ScrollBar { width: 12; padding: 5; visible: size < 1; contentItem: Rectangle { implicitWidth: 2; radius: 1; color: root.theme[15] } }
                     model: root.currentPage === "server-catalogue" || (root.currentPage === "servers" && root.serverSettingsOnly) ? root.serverCatalogueRows
@@ -1445,6 +1594,13 @@ ApplicationWindow {
                                         visible: rail.modelData.key === "server-detail"
                                         Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4
                                         color: rail.modelData.running ? "#77dda5" : "#a1afbb"
+                                    }
+                                    Image {
+                                        visible: !!root.activeSeasonId && routeButton.selected &&
+                                            (rail.modelData.key === "library" || rail.modelData.key === "server-catalogue") && !workspaceRail.narrowGame
+                                        source: visible ? root.seasonalIcon : ""
+                                        Layout.preferredWidth: 17; Layout.preferredHeight: 17
+                                        fillMode: Image.PreserveAspectFit
                                     }
                                     Label { visible: rail.modelData.key === "achievements"; text: "β"; color: routeButton.railIconInk; font.weight: Font.DemiBold }
                                 }
@@ -1652,13 +1808,14 @@ ApplicationWindow {
                     sourceSurface: gameLibrary
                     body: gameLibrary.editionBody
                     backing: root.theme[0]
-                    themeIndex: root.currentTheme
+                    themeIndex: root.paletteThemeIndex
                 }
                 }
                 PreviewPage {
                     id: otherPage
                     objectName: "otherPage"
                     libraryModel: root.libraryModel; accountState: root.profileAccountState; skinRenderer: root.skinRenderer
+                    ownFace: root.ownVerifiedSkin?.face || ""
                     friendsState: socialState
                     friendsZipNotice: root.friendsZipStatus
                     diagnosticsState: diagnosticsState
@@ -1680,9 +1837,9 @@ ApplicationWindow {
                     selectedClientPack: gameLibrary.selectedKey
                     onRequestCover: coverWizard.showFor(serverFixture.coverId, serverFixture.name)
                     themeNames: root.themeNames
-                    currentTheme: root.currentTheme
+                    currentTheme: launcherPrefs.seasonalActive ? launcherPrefs.seasonalIndex : root.currentTheme
                     onSelectTheme: index => {
-                        if (launcherPrefs.setAppearance("theme",index)) root.currentTheme = index
+                        if (launcherPrefs.setAppearance("theme",index)) root.currentTheme = launcherPrefs.committed.theme
                     }
                     backgroundOverride: profileDialog.equippedBackground
                     frameOverride: profileDialog.equippedFrame
@@ -1711,9 +1868,31 @@ ApplicationWindow {
                 height: root.workspaceFooterHeight
                 color: root.theme[10]; z: 4
                 Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: root.theme[5] }
+                GlobalLoadingStrip {
+                    id: globalLoading
+                    property string operationsKey: "[]"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.top
+                    accent: root.theme[6]
+                    trackColor: root.theme[5]
+                    motion: root.interfaceMotion && root.visible && root.visibility !== Window.Minimized
+                    english: root.footerEnglish
+                    pending: [
+                        root.libraryModel.wpfImportRunning ? (english ? "Importing launcher data" : "Импорт данных лаунчера") : "",
+                        packEntry.visible && packEntry.catalogBusy ? (english ? "Loading the modpack catalog" : "Загрузка каталога сборок") : "",
+                        root.vanillaClientControl?.busy ? (english ? "Preparing Minecraft" : "Подготовка Minecraft") : "",
+                        root.vanillaServerControl?.busy ? (english ? "Preparing the server" : "Подготовка сервера") : "",
+                        root.witherTime?.relayBusy ? (english ? "Transferring the modpack" : "Передача сборки") : "",
+                        root.minecraftAuth?.skinUploadBusy ? (english ? "Uploading your skin" : "Загрузка скина") : "",
+                        root.currentPage === "friends" && root.witherTime?.friendsBusy ? (english ? "Loading friends" : "Загрузка списка друзей") : ""
+                    ]
+                }
                 RowLayout {
+                    id: footerRow
+                    readonly property bool compact: root.width <= 960
                     anchors.fill: parent
-                    anchors.leftMargin: 18
+                    anchors.leftMargin: compact ? 12 : 18
                     anchors.rightMargin: 7
                     spacing: 0
                     // WPF MainWindow.xaml (FooterAchievementsButton) and MainWindow.ChatXp.cs.
@@ -1768,12 +1947,17 @@ ApplicationWindow {
                     }
                     Rectangle {
                         visible: footerProfileButton.visible
-                        Layout.preferredWidth: Math.min(370, root.width*.29); Layout.preferredHeight: 5; Layout.leftMargin: 8; radius: 3
+                        objectName: "footerXpTrack"
+                        Layout.fillWidth: footerRow.compact
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: footerRow.compact ? Math.min(108, root.width*.12) : Math.min(370, root.width*.29)
+                        Layout.maximumWidth: Layout.preferredWidth; Layout.preferredHeight: 5; Layout.leftMargin: 8; radius: 3
                         color: Wpf.tone(root.theme,"#493857")
                         Rectangle { id: footerXpFill; height: parent.height; width: parent.width * (progressState.rank ? progressState.rank.step / progressState.rank.target : 0); radius: 3; color: Wpf.tone(root.theme,"#C99DEB"); Behavior on width { enabled: root.interfaceMotion && footerXpFill.visible; NumberAnimation { duration: 205; easing.type: Easing.OutCubic } } }
                     }
                     Label {
                         visible: footerProfileButton.visible
+                        objectName: "footerXpLabel"
                         readonly property var xpLocale: Qt.locale(root.footerEnglish ? "en_US" : "ru_RU")
                         text: progressState.rank ? (progressState.rank.max ? (root.footerEnglish ? "Max level" : "Макс. уровень") : progressState.rank.step.toLocaleString(xpLocale,'f',0) + " / " + progressState.rank.target.toLocaleString(xpLocale,'f',0) + " XP") : ""
                         color: Wpf.tone(root.theme,"#E8CEF7"); font.pixelSize: 11; font.weight: Font.DemiBold; Layout.leftMargin: 8
@@ -1793,13 +1977,13 @@ ApplicationWindow {
                                 (root.vanillaClientControl && root.vanillaClientControl.busy ? root.vanillaClientControl.notice :
                                  root.libraryModel.jobNotice || (root.vanillaClientControl ? root.vanillaClientControl.notice : ""))
                         }
-                        color: root.theme[15]; Layout.fillWidth: true; elide: Text.ElideRight
+                        color: root.theme[15]; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
+                        Layout.leftMargin: footerProfileButton.visible ? 10 : 0
                         Timer {
                             interval: 350; repeat: true; running: root.libraryModel.wpfImportRunning && footerNotice.visible
                             onTriggered: footerNotice.migrationTick++
                         }
-                        ToolTip.visible: footerNotice.truncated && migrationNoticeHover.hovered
-                        ToolTip.text: text
+                        WitherHint { theme: root.theme; visible: footerNotice.truncated && migrationNoticeHover.hovered; text: footerNotice.text }
                         HoverHandler { id: migrationNoticeHover }
                     }
                     WButton {
@@ -1814,7 +1998,7 @@ ApplicationWindow {
                     Label {
                         objectName: "footerRunningServers"
                         visible: entryPage.profiles.length > 0
-                        Layout.leftMargin: 16
+                        Layout.leftMargin: footerRow.compact ? 8 : 16
                         text: (root.footerEnglish ? "Running · " : "Запущено · ") + entryPage.profiles.filter(p=>p.running).length
                         color: root.theme[15]; font.pixelSize: 12
                     }
@@ -1829,11 +2013,13 @@ ApplicationWindow {
                         border.color: root.theme[5]
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
-                        readonly property string text: (root.footerEnglish ? "Installs · " : "Установки · ") +
-                            Math.max(root.activeInstallCount, root.clientInstalls + root.serverInstalls) +
+                        readonly property string counter: (root.footerEnglish ? "Installs · " : "Установки · ") +
+                            Math.max(root.activeInstallCount, root.clientInstalls + root.serverInstalls)
+                        readonly property string text: counter +
                             (root.libraryModel.queuedJobs ? (root.footerEnglish ? " · queued " : " · в очереди ") + root.libraryModel.queuedJobs : "") +
                             (root.libraryModel.cleaningJobs ? (root.footerEnglish ? " · cleanup " : " · очистка ") + root.libraryModel.cleaningJobs : "")
                         readonly property alias containsMouse: installHover.containsMouse
+                        WitherHint { theme: root.theme; visible: footerRow.compact && installs.text !== installs.counter && installHover.containsMouse; text: installs.text }
                         MouseArea {
                             id: installHover
                             objectName: "installationProgressHover"
@@ -1847,7 +2033,7 @@ ApplicationWindow {
                             anchors.centerIn: parent; spacing: 5
                             LibraryGlyph { name: "TrayDownload"; width: 12; height: 12; anchors.verticalCenter: parent.verticalCenter; ink: root.theme[14] }
                             Text {
-                                text: installs.text; font.pixelSize: 11; font.weight: Font.DemiBold
+                                text: footerRow.compact ? installs.counter : installs.text; font.pixelSize: 11; font.weight: Font.DemiBold
                                 color: root.theme[14]; anchors.verticalCenter: parent.verticalCenter
                             }
                         }
@@ -1861,7 +2047,7 @@ ApplicationWindow {
                         radius: 6; color: root.theme[10]; border.color: root.theme[5]
                         readonly property int status: root.footerApiProvider?.state ?? 0
                         readonly property int latency: root.footerApiProvider?.latency ?? -1
-                        readonly property bool light: root.currentTheme === 3
+                        readonly property bool light: root.paletteThemeIndex === 3
 
                         readonly property string delayLabel: latency > 0 ? latency + (root.footerEnglish ? " ms" : " мс") : ""
                         readonly property string detail: status === 3 ? (root.footerEnglish ? "API unavailable" : "API недоступен") :
@@ -1898,9 +2084,9 @@ ApplicationWindow {
         z: 5
         allowed: root.navigationMotion
         sourceSurface: workspaceSurface
-        themeIndex: root.currentTheme
+        themeIndex: root.paletteThemeIndex
     }
-    Snowfall { objectName: "witherSnowfall"; z: 6; anchors.fill: parent; visible: root.winter; animated: root.interfaceMotion }
+    Snowfall { objectName: "witherSnowfall"; z: 6; anchors.fill: parent; visible: root.winter && !root.activeSeasonId; animated: root.interfaceMotion }
     readonly property int workspaceFooterHeight: root.serverArea ? 36 : accountState.online ? 46 : 36
     Repeater {
         model: [Qt.LeftEdge, Qt.RightEdge, Qt.BottomEdge, Qt.TopEdge,

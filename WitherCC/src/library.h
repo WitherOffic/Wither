@@ -234,7 +234,11 @@ public:
     Q_SIGNAL void cloneChanged();
     Q_SIGNAL void cloneFinished(const QString &id,const QString &cloneId,const QString &message);
     Q_INVOKABLE QString clonePreview(const QString &id, const QString &name);
-    Q_INVOKABLE bool removePreview(const QString &id);
+    Q_INVOKABLE bool removePreview(const QString &id, bool deleteFiles=false);
+    Q_INVOKABLE bool canTrashPackFiles(const QString &id) const;
+    Q_INVOKABLE QStringList packRemovalPaths(const QString &id) const;
+    Q_INVOKABLE bool removePackPermanently(const QString &id, const QStringList &expected);
+    Q_INVOKABLE QString trashPackPath(const QString &id) const;
     Q_INVOKABLE bool coverPreview(const QString &id, const QString &cover);
     Q_INVOKABLE void search(const QString &query);
     Q_INVOKABLE QString addPreviewPack(const QString &name, const QString &game, const QString &loader,

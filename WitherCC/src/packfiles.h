@@ -1,7 +1,11 @@
 #pragma once
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
+#include <QSaveFile>
+#include <QLockFile>
+#include <QSet>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -28,7 +32,7 @@ inline bool validManifestFields(const QString &name,const QString &game,const QS
     const auto normalized=name.simplified();
     return !normalized.isEmpty() && normalized.size()<=84 && plain(name) &&
         !game.trimmed().isEmpty() && game.size()<=80 && plain(game) &&
-        (loader=="Vanilla" || loader=="Forge" || loader=="Fabric" || loader=="NeoForge") &&
+        (loader=="Vanilla" || loader=="Forge" || loader=="Fabric" || loader=="Quilt" || loader=="NeoForge") &&
         build.size()<=120 && plain(build);
 }
 inline bool validSource(const QJsonObject &o) {
@@ -160,17 +164,132 @@ inline QString writeManifest(const QUrl &file,const QJsonObject &manifest) {
     const QFileInfo after(target.absoluteFilePath());
     return after.exists() || redirected(after) ? occupied : failed;
 }
-inline QString ensureFolder(const QString &root, const QString &id,bool create=true) {
+inline QString namedInstanceComponent(QString display) {
+    display=display.normalized(QString::NormalizationForm_C).simplified();
+    for(auto &ch:display)
+        if(!plain(QString(ch)) || QStringLiteral("<>:\"/\\|?*").contains(ch)) ch=QChar('_');
+    display=display.left(64);
+    if(!display.isEmpty() && display.back().isHighSurrogate()) display.chop(1);
+    while(display.endsWith('.') || display.endsWith(' ')) display.chop(1);
+    if(display.isEmpty() || display.startsWith('.') || !portableName(display) || isCanonicalId(display.toLower()))
+        display=QStringLiteral("Сборка ")+display;
+    return portableName(display)?display:QStringLiteral("Сборка");
+}
+inline QString ownedInstanceMarker(const QString &path) {
+    return QDir(path).filePath(".withercc-owner");
+}
+inline QByteArray instanceRecord(const QString &path) {
+    const QFileInfo info(path);
+    QFile file(path);
+    if(redirected(info) || !info.isFile() || info.size()<=0 || info.size()>1024 || !file.open(QIODevice::ReadOnly)) return {};
+    return file.read(1025);
+}
+inline bool bindInstanceOwner(const QString &path,const QString &id) {
+    if(!isCanonicalId(id) || !plainDirectoryTree(path)) return false;
+    const auto marker=ownedInstanceMarker(path);
+    const QFileInfo before(marker);
+    if(redirected(before)) return false;
+    if(before.exists()) return instanceRecord(marker)==id.toLatin1();
+    QFile out(marker);
+    const auto bytes=id.toLatin1();
+    return out.open(QIODevice::WriteOnly|QIODevice::NewOnly) && out.write(bytes)==bytes.size() && out.flush();
+}
+inline QString instancePath(const QString &root,const QString &id) {
     if(!isCanonicalId(id) || !QDir::isAbsolutePath(root) || !plainDirectoryTree(root)) return {};
-    QDir dir(root);
-    for(const auto &name: {QStringLiteral("instances"), id}) {
-        const auto step=dir.filePath(name);
-        const QFileInfo before(step);
-        if(redirected(before)) return {};
-        if(!before.exists() && (!create || (!dir.mkdir(name) && !QFileInfo(step).isDir()))) return {};
-        if(!plainDirectoryTree(step)) return {};
-        dir.setPath(step);
+    const auto base=QDir(root).filePath("instances");
+    const QFileInfo dir(base);
+    if(redirected(dir) || (dir.exists() && !plainDirectoryTree(base))) return {};
+    const auto legacy=QDir(base).filePath(id);
+    const QFileInfo old(legacy);
+    if(redirected(old) || (old.exists() && !plainDirectoryTree(legacy))) return {};
+    const auto registry=QDir(root).filePath(".withercc-instance-paths");
+    const QFileInfo rd(registry);
+    if(redirected(rd) || (rd.exists() && !plainDirectoryTree(registry))) return {};
+    const auto record=QDir(registry).filePath(id);
+    const QFileInfo info(record);
+    if(redirected(info)) return {};
+    if(!info.exists()) return legacy;
+    const auto bytes=instanceRecord(record);
+    const auto name=QString::fromUtf8(bytes);
+    if(bytes.size()>1024 || name.toUtf8()!=bytes || !portableName(name) ||
+       name.startsWith('.') || isCanonicalId(name.toLower()) || old.exists()) return {};
+    const auto result=QDir(base).filePath(name);
+    const QFileInfo slot(result);
+    if(redirected(slot) || (slot.exists() && (!plainDirectoryTree(result) ||
+       instanceRecord(ownedInstanceMarker(result))!=id.toLatin1()))) return {};
+    return result;
+}
+inline QString newInstancePath(const QString &root,const QString &id,const QString &title) {
+    if(!isCanonicalId(id) || !QDir::isAbsolutePath(root)) return {};
+    if(!plainDirectoryTree(root)) {
+        const QFileInfo target(root);
+        if(redirected(target) || target.exists() || !plainDirectoryTree(target.absolutePath()) ||
+           !QDir().mkdir(root) || !plainDirectoryTree(root)) return {};
     }
-    return dir.absolutePath();
+    const auto base=QDir(root).filePath("instances");
+    const auto registry=QDir(root).filePath(".withercc-instance-paths");
+    for(const auto &path:{base,registry})
+        if(redirected(QFileInfo(path)) || !QDir().mkpath(path) || !plainDirectoryTree(path)) return {};
+    const auto lockPath=QDir(registry).filePath("reserve.lock");
+    if(redirected(QFileInfo(lockPath))) return {};
+    QLockFile lock(lockPath);
+    if(!lock.tryLock(0)) return {};
+    const auto old=instancePath(root,id);
+    if(old!=QDir(base).filePath(id) || QFileInfo::exists(old) || redirected(QFileInfo(old))) return {};
+    const auto basename=namedInstanceComponent(title);
+    QSet<QString> reserved;
+    QDirIterator entries(registry,QDir::Files|QDir::System|QDir::Hidden|QDir::NoDotAndDotDot);
+    while(entries.hasNext()) {
+        entries.next();
+        if(!isCanonicalId(entries.fileName())) continue;
+        const auto bytes=instanceRecord(entries.filePath());
+        const auto name=QString::fromUtf8(bytes);
+        if(reserved.size()>20000 || !portableName(name) || name.toUtf8()!=bytes) return {};
+        reserved.insert(name.toCaseFolded());
+    }
+    QString name;
+    for(int n=1;n<10000;++n) {
+        name=n==1?basename:basename+QStringLiteral(" (%1)").arg(n);
+        const QFileInfo slot(QDir(base).filePath(name));
+        if(!reserved.contains(name.toCaseFolded()) && !slot.exists() && !redirected(slot)) break;
+        name.clear();
+    }
+    if(name.isEmpty()) return {};
+    QSaveFile record(QDir(registry).filePath(id));
+    record.setDirectWriteFallback(false);
+    const auto bytes=name.toUtf8();
+    if(!record.open(QIODevice::WriteOnly) || record.write(bytes)!=bytes.size() || !record.commit()) return {};
+    return QDir(base).filePath(name);
+}
+inline void abandonInstanceReservation(const QString &root,const QString &id,const QString &target) {
+    if(target.isEmpty() || !isCanonicalId(id) || !plainDirectoryTree(root)) return;
+    const auto registry=QDir(root).filePath(".withercc-instance-paths");
+    if(!plainDirectoryTree(registry)) return;
+    const auto lockPath=QDir(registry).filePath("reserve.lock");
+    if(redirected(QFileInfo(lockPath))) return;
+    QLockFile lock(lockPath);
+    if(!lock.tryLock(0)) return;
+    const auto record=QDir(registry).filePath(id);
+    const auto filename=QFileInfo(target).fileName();
+    if(instanceRecord(record)!=filename.toUtf8() || instancePath(root,id)!=target) return;
+    if(QFileInfo::exists(target)) {
+        const auto entries=QDir(target).entryList(QDir::AllEntries|QDir::System|QDir::Hidden|QDir::NoDotAndDotDot);
+        const auto marker=ownedInstanceMarker(target);
+        if(entries!=QStringList{".withercc-owner"} || instanceRecord(marker)!=id.toLatin1() ||
+           !QFile::remove(marker)) return;
+        if(!QDir().rmdir(target)) { bindInstanceOwner(target,id); return; }
+    }
+    QFile::remove(record);
+}
+inline QString ensureFolder(const QString &root,const QString &id,bool create=true) {
+    const auto path=instancePath(root,id);
+    if(path.isEmpty()) return {};
+    const QFileInfo before(path);
+    if(redirected(before)) return {};
+    if(!before.exists()) {
+        if(!create || (!QDir().mkpath(path) && !QFileInfo(path).isDir())) return {};
+        if(before.fileName()!=id && !bindInstanceOwner(path,id)) return {};
+    }
+    return instancePath(root,id)==path && plainDirectoryTree(path)?path:QString{};
 }
 }

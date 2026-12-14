@@ -1,5 +1,8 @@
 #pragma once
 #include "../src/library.h"
+#include "../src/vanillaclientcontrol.h"
+#include "../src/ownedpackcatalog.h"
+#include "../src/packshareruntime.h"
 #include <QElapsedTimer>
 #include <QFile>
 #include <QDir>
@@ -61,10 +64,26 @@ inline int testWpfAutomaticUpgrade(QGuiApplication &app,QObject *root,Library &l
     const auto row=[](const QString &id,const QString &name,const QString &folder) {
         return QJsonObject{{"Id",id},{"Name",name},{"Folder",folder},{"Minecraft","1.21.1"},{"Loader","Vanilla"}};
     };
+    auto forge=row(extra,"WPF extra fixture","Extra Pack");
+    forge["Minecraft"]="1.20.1";
+    forge["Loader"]="Forge";
+    forge["LoaderVersion"]="1.20.1-47.4.13";
     const QJsonArray rows{row(id,"WPF fixture","Legacy Pack"),
-        row(extra,"WPF extra fixture","Extra Pack"),row(omitted,"WPF unavailable fixture","Unavailable Pack")};
+        forge,row(omitted,"WPF unavailable fixture","Unavailable Pack")};
     const auto extraGame=QDir(source).filePath("data/game/instances/Extra Pack/game");
-    if(!QDir().mkpath(extraGame) || !writeIndex(rows)) return 212;
+    auto write=[](const QString &file,const QByteArray &bytes) {
+        QFile f(file);
+        return QDir().mkpath(QFileInfo(file).absolutePath()) &&
+               f.open(QIODevice::WriteOnly|QIODevice::Truncate) && f.write(bytes)==bytes.size() && f.flush();
+    };
+    auto read=[](const QString &file) {
+        QFile f(file);
+        return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray{};
+    };
+    const auto cache=QDir(source).filePath("data/game/cache/versions/fixture-only.json");
+    if(!write(QDir(extraGame).filePath("mods/fixture.jar"),"test mods") ||
+       !write(QDir(extraGame).filePath("saves/Fixture World/level.dat"),"test world data") ||
+       !write(cache,R"({"id":"1.20.1"})") || !writeIndex(rows)) return 212;
     library.startWpfUpgradeImport(source);
     clock.restart();
     while((library.total()!=2 || library.cloneBusy()) && clock.elapsed()<12000) {
@@ -82,6 +101,52 @@ inline int testWpfAutomaticUpgrade(QGuiApplication &app,QObject *root,Library &l
     app.processEvents();
     if(library.total()!=2 || library.cloneBusy() ||
        library.wpfImportNotice()!=Library::tr("Сборок WPF не перенесено: %1. Оригиналы на месте.").arg(1)) return 214;
+    const auto extraInstance=QDir(data).filePath("instances/"+extra);
+    const auto game=QDir(extraInstance).filePath("game");
+    const auto sibling=PackShareRuntime::path(extraInstance,"1.20.1","Forge","1.20.1-47.4.13");
+    auto unchanged=[&] {
+        return read(QDir(game).filePath("mods/fixture.jar"))=="test mods" &&
+               read(QDir(game).filePath("saves/Fixture World/level.dat"))=="test world data" &&
+               read(QDir(extraGame).filePath("mods/fixture.jar"))=="test mods" &&
+               read(QDir(extraGame).filePath("saves/Fixture World/level.dat"))=="test world data" &&
+               read(cache)==R"({"id":"1.20.1"})" &&
+               !QFileInfo::exists(QDir(game).filePath("versions"));
+    };
+    VanillaPrepare::Source offline;
+    offline.document=[](const QUrl &,qint64,ContentTransfer &){return QByteArray{};};
+    VanillaClientControl client(library,data,nullptr,offline);
+    if(library.previewPack(extra).value("archiveFormat").toString()!="WpfContent" ||
+       !unchanged() || sibling.isEmpty() || QFileInfo::exists(sibling) || client.preparedFiles(extra) ||
+       !client.canPrepare(extra) || !client.start(extra)) return 215;
+    clock.restart();
+    while(client.busy() && clock.elapsed()<12000){app.processEvents();QThread::msleep(8);}
+    if(client.busy() || client.preparedFiles(extra) || QFileInfo::exists(sibling) || !client.canPrepare(extra) || !unchanged())
+        return 216;
+    // Simulate records already copied by old builds. Only the exact source UUID and
+    // loader tuple, without a native runtime, may be reclassified as content-only.
+    OwnedPackCatalog record(index);
+    QJsonArray local;
+    if(!record.load(local)) return 217;
+    for(qsizetype i=0;i<local.size();++i) {
+        auto row=local[i].toObject();
+        if(row["Id"].toString()==extra){row.remove("ArchiveFormat");local.replace(i,row);}
+    }
+    const QString ordinary="46e94a56-6913-4ccc-b930-51f38fe25a26";
+    auto own=forge;own["Id"]=ordinary;own.remove("Folder");own.remove("ArchiveFormat");
+    local.append(own);
+    const auto ordinaryGame=QDir(data).filePath("instances/"+ordinary+"/game");
+    if(!write(QDir(ordinaryGame).filePath("saves/Own World/level.dat"),"my own world") ||
+       !record.save(local) || !library.setOwnedPath(index)) return 218;
+    library.startWpfUpgradeImport(source);
+    if(library.cloneBusy() || library.total()!=3 || !unchanged() ||
+       library.previewPack(extra).value("archiveFormat").toString()!="WpfContent" ||
+       !library.previewPack(ordinary).value("archiveFormat").toString().isEmpty() ||
+       client.canPrepare(ordinary) || !client.canPrepare(extra) ||
+       read(QDir(ordinaryGame).filePath("saves/Own World/level.dat"))!="my own world") return 219;
+    const auto backed=read(index);
+    library.startWpfUpgradeImport(source);
+    if(read(index)!=backed || !unchanged()) return 220;
+    std::puts("PASS Forge WPF shared-cache-only migration is unprepared, can stage a separate native runtime, and preserves mods/worlds/cache after offline failure. Old exact source UUID is recovered; an ordinary same-name row is unchanged.");
     std::puts("PASS missing WPF entry is reported on partial import and retry, without counting duplicated IDs.");
     std::puts("PASS migration footer stops showing progress, reports success, and dismisses itself.");
     std::puts("PASS C++ opened without a migration dialog, brought over the old world automatically, and left both the source and next opening intact.");

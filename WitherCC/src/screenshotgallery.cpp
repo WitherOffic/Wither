@@ -129,7 +129,9 @@ QJsonArray owned(const QString &catalog,bool &ok) {
 }
 QString directory(const QString &catalog,const QString &packId) {
     if(!PackFiles::isCanonicalId(packId)) return {};
-    const auto result=QDir(QFileInfo(catalog).absolutePath()).filePath("instances/"+packId+"/game/screenshots");
+    const auto instance=PackFiles::instancePath(QFileInfo(catalog).absolutePath(),packId);
+    if(instance.isEmpty()) return {};
+    const auto result=QDir(instance).filePath("game/screenshots");
     return PackFiles::plainDirectoryTree(result) ? result : QString{};
 }
 Scan scan(const QString &catalog) {

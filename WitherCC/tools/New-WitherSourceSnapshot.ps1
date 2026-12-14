@@ -21,13 +21,13 @@ AssertPlainDirectory $source
 AssertPlainDirectory $out
 $layout=[ordered]@{
     'src'=@('.c','.cpp','.h','.hpp','.in')
-    'assets'=@('.html','.ico','.jpg','.png','.svg','.ttf','.txt','.wav')
-    'tests'=@('.bin','.cpp','.cs','.csproj','.h','.java','.json','.mrpack','.ps1','.spki')
+    'assets'=@('.html','.ico','.jpg','.md','.png','.svg','.ttf','.txt','.wav')
+    'tests'=@('.bin','.cpp','.cs','.csproj','.h','.java','.json','.mrpack','.ps1','.qml','.spki')
     'packaging/Windows'=@('.cs','.csproj','.ico','.jpg','.manifest','.png','.xaml','.xml')
     'tools'=@('.ps1','.sh')
 }
 $rootNames=@('CMakeLists.txt','README.md','Release-Wither.cmd')
-$archiveName=if($Version -ceq "0.40.0"){"Wither-source-0.40.0.zip"}else{"Wither-source-preview-$Preview.zip"}
+$archiveName=if([version]$Version -ge [version]"0.40.0"){"Wither-source-$Version.zip"}else{"Wither-source-preview-$Preview.zip"}
 $archive=Join-Path $out.FullName $archiveName
 $side=$archive+'.sha256'
 if(Test-Path -LiteralPath $archive){throw 'Source snapshot already exists.'}
@@ -65,7 +65,9 @@ function GetInputs {
                 if($item.PSIsContainer){
                     if($branch -eq 'tools' -and $item.Name -cne 'legacy-release'){continue}
                     $queue.Enqueue($item)
-                } elseif($item.Extension -iin $row.Value){
+                } elseif($item.Extension -iin $row.Value -or
+                    ($branch -ceq 'src' -and $item.Name -ceq 'WitherOfflineNameBridge.java' -and
+                     $dir.FullName -ceq (Join-Path $source.FullName 'src'))){
                     AddInput $item
                 }
             }
@@ -95,7 +97,7 @@ try {
                 $bytes=[IO.File]::ReadAllBytes($f.FullName)
                 $total+=$bytes.Length
                 if($total -gt 150MB){throw 'Source snapshot exceeds the size limit.'}
-                if($f.Extension -in @('.ps1','.h','.cpp','.in','.json','.txt','.sh','.js','.qml','.cs') -and
+                if($f.Extension -in @('.ps1','.h','.cpp','.in','.json','.txt','.sh','.js','.qml','.cs','.java') -and
                    [Text.Encoding]::UTF8.GetString($bytes) -match '(?m)^[ \t]*-----BEGIN (?:OPENSSH |RSA |EC |ENCRYPTED )?PRIVATE KEY-----[ \t]*\r?$'){
                     throw "Private key marker in source input: $rel"
                 }

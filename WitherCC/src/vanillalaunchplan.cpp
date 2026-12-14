@@ -4,6 +4,7 @@
 #include "fabricprofile.h"
 #include "forgeserverprep.h"
 #include "localjava.h"
+#include "javagamepath.h"
 #include <QTemporaryDir>
 #include "offlinelaunch.h"
 
@@ -128,7 +129,7 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
     if((fabric && forge) || task.cancelled() || !QDir::isAbsolutePath(gameRoot) || gameRoot.startsWith("//") ||
        !PackFiles::plainDirectoryTree(gameRoot) || !WorldZip::safeName(version) || memoryMiB<512 || memoryMiB>32768)
         return failure(QStringLiteral("Недоступна папка Minecraft или некорректен объём памяти."));
-    const auto os=PackReadiness::hostOs(), arch=PackReadiness::canonicalArch(QSysInfo::buildCpuArchitecture());
+    const auto os=PackReadiness::hostOs(), arch=PackReadiness::gameArchitecture();
     if(os.isEmpty() || arch.isEmpty() || gameRoot.contains(QDir::listSeparator()) || !PackFiles::plain(gameRoot))
         return failure(QStringLiteral("Неподдерживаемая платформа или путь к игре."));
     const auto data=QJsonDocument::fromJson(officialMetadata).object();
@@ -144,24 +145,22 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
     Plan plan;
     plan.javaMajor=PackReadiness::javaMajor(data);
     for(const auto &home:javaHomes) {
-        if(LocalJava::inspect(QUrl::fromLocalFile(home),plan.javaMajor)["state"]!="match") continue;
-        auto javaHome=home;
-#ifdef Q_OS_MACOS
-        if(QDir(javaHome).exists("Contents/Home/bin/java")) javaHome=QDir(javaHome).filePath("Contents/Home");
-#endif
-#ifdef Q_OS_WIN
-        plan.javaExecutable=QDir(javaHome).filePath("bin/java.exe");
-#else
-        plan.javaExecutable=QDir(javaHome).filePath("bin/java");
-#endif
+        const auto candidate=LocalJava::inspect(QUrl::fromLocalFile(home),plan.javaMajor);
+        if(candidate["state"]!="match") continue;
+        plan.javaExecutable=candidate["executable"].toString();
         break;
     }
-    if(plan.javaExecutable.isEmpty()) return failure(QStringLiteral("Не найдена Java %1 нужной архитектуры.").arg(plan.javaMajor));
+    if(plan.javaExecutable.isEmpty()) return failure(os=="osx" && arch=="arm64"
+        ? QStringLiteral("Нужна Java %1 для Apple Silicon (arm64). Intel Java через Rosetta не запускается.").arg(plan.javaMajor)
+        : QStringLiteral("Не найдена Java %1 нужной архитектуры.").arg(plan.javaMajor));
     plan.workingDirectory=game.absolutePath();
     if(!instanceGame.isEmpty()) {
         const QFileInfo target(instanceGame);
         const QFileInfo runtime(gameRoot);
-        if((!forge && (!fabric || fabric->side!=FabricProfile::Side::Client)) || !target.isAbsolute() || target.fileName()!="game" ||
+        // A shared Wither ZIP stores content separately from newly resolved local runtime files.
+        static const QRegularExpression vanillaRuntime(QStringLiteral(R"(\Avanilla-runtime-[0-9a-f]{24}\z)"));
+        const bool sharedVanilla=!forge && !fabric && vanillaRuntime.match(runtime.fileName()).hasMatch();
+        if((!forge && !sharedVanilla && (!fabric || fabric->side!=FabricProfile::Side::Client)) || !target.isAbsolute() || target.fileName()!="game" ||
            (forge && !runtime.fileName().startsWith(forge->neo?"neoforge-runtime-":"forge-runtime-")) || target.absolutePath()!=runtime.absolutePath() ||
            !PackFiles::plainDirectoryTree(instanceGame))
             return failure(QStringLiteral("Папка импортированной сборки недоступна."));
@@ -287,6 +286,9 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
             QFile out(plan.natives->filePath(leaf));
             if(!out.open(QIODevice::WriteOnly|QIODevice::NewOnly) || !WorldZip::extractFile(jar,out,entry,task,written) || !out.flush())
                 return failure(QStringLiteral("Не удалось распаковать платформенную библиотеку."));
+            out.close();
+            if(os=="osx" && arch=="arm64" && !LocalJava::binary(QFileInfo(out)).contains(arch))
+                return failure(QStringLiteral("Нативная библиотека %1 не поддерживает Apple Silicon (arm64). Требуется версия Minecraft или мода с поддержкой macOS arm64.").arg(leaf));
             names.insert(key);
             ++plan.nativeFiles;
         }
@@ -318,23 +320,35 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
         plan.jvm.append(jvm);
         plan.game.append(gameArgs);
     }
+    const auto javaPath=[&](const QString &p){return JavaGamePath::argument(plan.workingDirectory,p);};
+    QStringList javaClasspath;
+    for(const auto &item:std::as_const(plan.classpath)) {
+        const auto relative=javaPath(item);
+        if(relative.isEmpty()) return failure(QStringLiteral("\u0421\u0440\u0435\u0434\u0435 Java \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d \u043f\u0443\u0442\u044c Minecraft."));
+        javaClasspath.append(relative);
+    }
+    const auto javaGame=javaPath(plan.workingDirectory), javaAssets=javaPath(game.filePath("assets")),
+        javaNatives=javaPath(plan.natives->path()), javaLibraries=javaPath(game.filePath("libraries"));
+    if(javaGame.isEmpty() || javaAssets.isEmpty() || javaNatives.isEmpty() || javaLibraries.isEmpty())
+        return failure(QStringLiteral("\u0421\u0440\u0435\u0434\u0435 Java \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d \u043f\u0443\u0442\u044c Minecraft."));
     const auto log=data["logging"].toObject()["client"].toObject();
     if(!log.isEmpty()){
         const auto row=log["file"].toObject();
         const auto id=row["id"].toString();
         if(!WorldZip::safeName(id) || !check("assets/log_configs/"+id,row))
             return failure(QStringLiteral("Конфигурация журнала Minecraft не прошла проверку."));
+        const auto logPath=javaPath(game.filePath("assets/log_configs/"+id));
         auto argument=log["argument"].toString();
         if(!argument.startsWith("-Dlog4j.configurationFile=") ||
-           !expand(argument,{{"path",game.filePath("assets/log_configs/"+id)}},{}))
+           logPath.isEmpty() || !expand(argument,{{"path",logPath}},{}))
             return failure(QStringLiteral("Некорректный параметр журнала Minecraft."));
         plan.jvm.append(argument);
     }
-    const QHash<QString,QString> fixed{{"game_directory",plan.workingDirectory},{"version_name",forge?forge->id:fabric?fabric->id:version},
-        {"assets_root",game.filePath("assets")},{"assets_index_name",indexId},{"game_assets",game.filePath("assets")},
-        {"natives_directory",plan.natives->path()},{"launcher_name","Wither"},{"launcher_version",QStringLiteral(WITHER_CC_VERSION)},
-        {"classpath",plan.classpath.join(QDir::listSeparator())},{"classpath_separator",QString(QDir::listSeparator())},
-        {"library_directory",game.filePath("libraries")},{"version_type","release"},{"user_type",localOnly?"legacy":"msa"},{"user_properties","{}"}};
+    const QHash<QString,QString> fixed{{"game_directory",javaGame},{"version_name",forge?forge->id:fabric?fabric->id:version},
+        {"assets_root",javaAssets},{"assets_index_name",indexId},{"game_assets",javaAssets},
+        {"natives_directory",javaNatives},{"launcher_name","Wither"},{"launcher_version",QStringLiteral(WITHER_CC_VERSION)},
+        {"classpath",javaClasspath.join(QDir::listSeparator())},{"classpath_separator",QString(QDir::listSeparator())},
+        {"library_directory",javaLibraries},{"version_type","release"},{"user_type",localOnly?"legacy":"msa"},{"user_properties","{}"}};
     const QSet<QString> account{"auth_player_name","auth_uuid","auth_access_token","auth_session","auth_xuid","clientid"};
     for(auto &arg:plan.jvm) if(!expand(arg,fixed,{})) return failure(QStringLiteral("Не распознан аргумент Java."));
     for(auto &arg:plan.game) if(!expand(arg,fixed,account)) return failure(QStringLiteral("Не распознан аргумент Minecraft."));

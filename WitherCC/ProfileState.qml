@@ -58,7 +58,7 @@ QtObject {
     readonly property string verifiedUuid: online && !fixtureMode && auth ? (auth.verifiedUuid || "") : ""
     readonly property string nickname: online ? account : offline ? offlineName : "Профиль не настроен"
     readonly property string status: offline ? "Локальный профиль" : online ? "Minecraft Java · Microsoft" : "Вход не выполнен"
-    function validNick(name: string): bool { return /^[A-Za-z0-9_]{3,16}$/.test(name.trim()) }
+    function validNick(name: string): bool { return /^[A-Za-z\u0410-\u044f\u0401\u04510-9_]{3,16}$/.test(name.trim()) }
     function saveLocal(name: string, activate: bool): bool {
         if (busy || !validNick(name)) return false
         const next=name.trim(), choose=activate || !account || offline

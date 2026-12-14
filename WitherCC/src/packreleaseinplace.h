@@ -12,7 +12,7 @@ struct Entry {
 };
 using Tree=QMap<QString,Entry>;
 inline QString instances(const QString &root) { return QDir(root).filePath("instances"); }
-inline QString slot(const QString &root,const QString &id) { return QDir(instances(root)).filePath(id); }
+inline QString slot(const QString &root,const QString &id) { return PackFiles::instancePath(root,id); }
 inline QString transaction(const QString &root,const QString &id) {
     return QDir(instances(root)).filePath(".withercc-release-"+id);
 }
@@ -34,7 +34,7 @@ inline QByteArray digest(const QString &file,ContentTransfer &meter) {
     return f.error()==QFileDevice::NoError?sha.result():QByteArray{};
 }
 inline bool inventory(const QString &root,Tree &out,ContentTransfer &meter,bool verify) {
-    if(!PackFiles::plainDirectoryTree(root)) return false;
+    if(root.isEmpty() || !PackFiles::plainDirectoryTree(root)) return false;
     constexpr qint64 limit=32LL*1024*1024*1024;
     qint64 bytes=0;
     const auto visit=[&](auto &&self,const QString &base,int depth)->bool {
@@ -211,6 +211,7 @@ inline bool recover(const QString &root,const QString &id,const QJsonObject &pin
     if(!PackFiles::isCanonicalId(id)) return false;
     const auto tx=transaction(root,id), target=slot(root,id);
     if(!present(tx)) return true;
+    if(target.isEmpty()) return false;
     if(!PackFiles::plainDirectoryTree(tx)) return false;
     const auto info=read(path(tx,"transaction.json"),8192);
     const auto nonce=info["Nonce"].toString();
@@ -241,7 +242,8 @@ inline QString commit(const QString &root,const QString &id,const QJsonObject &o
     if(!write(path(tx,"transaction.json"),{{"Id",id},{"Nonce",nonce},{"Old",oldPin},{"New",newPin}})) {
         QDir().rmdir(tx);return failure();
     }
-    if(!PackShareImport::directoryMove(target,path(tx,"original")) || !PackShareImport::directoryMove(from,target) || !publish()) {
+    if((QFileInfo(target).fileName()!=id && !PackFiles::bindInstanceOwner(from,id)) ||
+       !PackShareImport::directoryMove(target,path(tx,"original")) || !PackShareImport::directoryMove(from,target) || !publish()) {
         recover(root,id,oldPin);
         return failure();
     }

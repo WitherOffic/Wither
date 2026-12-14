@@ -1,10 +1,12 @@
 #include "vanillaclientcontrol.h"
 #include "installmeter.h"
+#include "launchermemory.h"
 #include "vanillaservercontrol.h"
 #include "fabricprofile.h"
 #include "forgeserverprep.h"
 #include "library.h"
 #include "packfiles.h"
+#include "packshareruntime.h"
 #include "minecraftauthcontroller.h"
 #include "worldzip.h"
 #include "offlinelaunch.h"
@@ -22,19 +24,20 @@ FabricProfile::Family profileFamily(const QString &loader) {
     return loader=="Quilt" ? FabricProfile::Family::Quilt : FabricProfile::Family::Fabric;
 }
 bool importedRuntime(const QVariantMap &p) {
-    if(p.value("archiveFormat").toString()!="Modrinth" || p.value("pendingFiles",-1).toInt()!=0) return false;
+    const auto format=p.value("archiveFormat").toString();
+    if((format!="Modrinth" && !PackShareRuntime::splitArchive(format)) || p.value("pendingFiles",-1).toInt()!=0) return false;
     const auto loader=p.value("loader").toString();
     const auto game=p.value("game").toString();
     const auto build=p.value("build").toString();
-    return (profileLoader(loader) && FabricProfile::safeVersion(build)) ||
+    return (PackShareRuntime::splitArchive(format) && loader=="Vanilla" && build.isEmpty()) ||
+           (profileLoader(loader) && FabricProfile::safeVersion(build)) ||
            ((loader=="Forge" || loader=="NeoForge") && ForgeClientPrep::launchSupported(game,build,loader));
 }
 QString runtimeFolder(const QString &instance,const QVariantMap &p) {
     const QDir root(instance);
     if(!importedRuntime(p)) return root.filePath("game");
-    const auto key=(p.value("game").toString()+"|"+p.value("build").toString()).toUtf8();
-    const auto prefix=p.value("loader").toString().toLower()+"-runtime-";
-    return root.filePath(prefix+QString::fromLatin1(QCryptographicHash::hash(key,QCryptographicHash::Sha256).toHex().left(24)));
+    const auto version=p.value("game").toString(),loader=p.value("loader").toString(),build=p.value("build").toString();
+    return PackShareRuntime::path(instance,version,loader,build,p.value("archiveFormat").toString());
 }
 }
 
@@ -93,6 +96,12 @@ VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject
         const auto serverProfile=std::exchange(joinProfile_,QString{});
         const auto profile=auth_?auth_->launchIdentity():std::nullopt;
         const auto offline=std::exchange(launchOfflineName_,QString{});
+        const auto offlinePath=std::exchange(launchOfflineCache_,QString{});
+        if(!cancelled && !offlinePath.isEmpty()) {
+            if(plan.offlineMetadataInvalid) invalidOfflineMetadata_.insert(offlinePath);
+            else if(plan.error.isEmpty()) invalidOfflineMetadata_.remove(offlinePath);
+        }
+        const auto instance=PackFiles::ensureFolder(root_,id,false);
         const auto p=library_.previewPack(id);
         if(cancelled) notice_=tr("Запуск отменён.");
         else if(!plan.error.isEmpty()) notice_=plan.error;
@@ -102,6 +111,7 @@ VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject
             notice_=tr("Аккаунт Microsoft изменился. Повтори запуск.");
         else if(p.value("game")!=launchVersion_ || p.value("loader")!=launchLoader_ || p.value("build")!=launchBuild_ ||
                 p.value("memory").toInt()!=launchMemory_ || p.value("archiveFormat").toString()!=launchFormat_ ||
+                instance.isEmpty() || QDir::cleanPath(plan.workingDirectory)!=QDir::cleanPath(QDir(instance).filePath("game")) ||
                 !preparedFiles(id) || library_.sharedImportBusy() || library_.pendingFileBusy() || library_.backupBusy() || library_.contentImportBusy())
             notice_=tr("Сборка изменилась. Повтори запуск.");
         else if(join && (!server_ || server_->joinTarget(serverProfile,p,notice_)!=join))
@@ -123,7 +133,7 @@ VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject
             else {
                 runningId_=id;
                 runningGame_=plan.workingDirectory;
-                runningInstance_=QDir(root_).filePath("instances/"+id);
+                runningInstance_=instance;
                 runningPack_=p; quickLog_=log; quickStarted_={};
                 const VanillaGameProcess::Scope scope=durableWindows_
                     ? VanillaGameProcess::Scope{root_,id,library_.playtimeKey(id)} : VanillaGameProcess::Scope{};
@@ -196,9 +206,11 @@ bool VanillaClientControl::preparedFiles(const QString &id) const {
     const bool forge=(loader=="Forge" || loader=="NeoForge") && ForgeClientPrep::launchSupported(version,build,loader);
     if((loader!="Vanilla" && !(profileLoader(loader) && FabricProfile::safeVersion(build)) && !forge) || p.value("stage").toInt()!=0 ||
        (!p.value("archiveFormat").toString().isEmpty() && !importedRuntime(p)) || !WorldZip::safeName(version)) return false;
-    const auto instance=QDir(root_).filePath("instances/"+id);
-    if(importedRuntime(p) && !PackFiles::plainDirectoryTree(QDir(instance).filePath("game"))) return false;
-    const QDir game(runtimeFolder(instance,p));
+    const auto instance=PackFiles::instancePath(root_,id);
+    if(instance.isEmpty() || (importedRuntime(p) && !PackFiles::plainDirectoryTree(QDir(instance).filePath("game")))) return false;
+    const auto localRuntime=runtimeFolder(instance,p);
+    if(localRuntime.isEmpty()) return false;
+    const QDir game(localRuntime);
     const QFileInfo metadata(game.filePath("versions/"+version+"/"+version+".json"));
     if(profileLoader(loader) || forge){
         const QFileInfo marker(game.filePath(forge ? (loader=="NeoForge" ? "wither-neoforge-client.json" : "wither-forge-client.json") : (loader=="Quilt" ? "wither-quilt.json" : "wither-fabric.json")));
@@ -244,7 +256,8 @@ bool VanillaClientControl::launchLocalSelected(const QString &id,const QString &
 ClientContinue::Target VanillaClientControl::savedVisit(const QString &id,const QString &account) const {
     if(!preparedFiles(id)) return {};
     const auto pack=library_.previewPack(id);
-    const auto instance=QDir(root_).filePath("instances/"+id);
+    const auto instance=PackFiles::instancePath(root_,id);
+    if(instance.isEmpty()) return {};
     return ClientContinue::loadVisit(instance,QDir(instance).filePath("game"),pack,account);
 }
 QVariantMap VanillaClientControl::resumeOptions(const QString &id) const {
@@ -283,7 +296,16 @@ QString VanillaClientControl::offlineCache(const QString &id,const QVariantMap &
 }
 bool VanillaClientControl::offlineReady(const QString &id) const {
     if(!preparedFiles(id)) return false;
-    const QFileInfo f(offlineCache(id,library_.previewPack(id)));
+    const auto p=library_.previewPack(id);
+    const auto loader=p.value("loader").toString();
+    if(loader=="Forge" || loader=="NeoForge") {
+        const auto instance=PackFiles::instancePath(root_,id);
+        if(instance.isEmpty() || !ForgeClientPrep::cachedInstallerPresent(runtimeFolder(instance,p),
+               p.value("game").toString(),p.value("build").toString(),loader)) return false;
+    }
+    const auto path=offlineCache(id,p);
+    if(invalidOfflineMetadata_.contains(path)) return false;
+    const QFileInfo f(path);
     return f.isFile() && !PackFiles::redirected(f) && PackFiles::plainDirectoryTree(f.absolutePath());
 }
 bool VanillaClientControl::launchOffline(const QString &id,bool allowMetadata) {
@@ -312,41 +334,53 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
     joinProfile_=serverProfile;
     launchTarget_=std::move(quick);
     const auto version=data.value("game").toString();
-    const auto memory=data.value("memory").toInt();
-    const auto instance=QDir(root_).filePath("instances/"+id);
+    const auto configuredMemory=data.value("memory").toInt();
+    const auto memory=LauncherMemory::forClientLaunch(configuredMemory);
+    const auto instance=PackFiles::instancePath(root_,id);
+    if(instance.isEmpty()) {
+        notice_=tr("Папка сборки недоступна. Проверьте её расположение.");
+        emit changed();return false;
+    }
     const auto gameRoot=runtimeFolder(instance,data);
     const auto instanceGame=importedRuntime(data)?QDir(instance).filePath("game"):QString{};
     auto task=std::make_shared<ContentTransfer>();
-    task_=task;activeId_=id;launchOfflineName_=offline;launchAccount_=local?QString{}:profile->id;launchVersion_=version;launchMemory_=memory;
+    task_=task;activeId_=id;launchOfflineName_=offline;launchAccount_=local?QString{}:profile->id;launchVersion_=version;launchMemory_=configuredMemory;
     launchLoader_=data.value("loader").toString();launchBuild_=data.value("build").toString();
     launchFormat_=data.value("archiveFormat").toString();
     const auto fabric=profileLoader(launchLoader_)?launchBuild_:QString{};
     const auto family=launchLoader_;
     const auto forge=(family=="Forge" || family=="NeoForge")?launchBuild_:QString{};
     const auto cache=offlineCache(id,data);
+    launchOfflineCache_=local?cache:QString{};
     notice_=local && allowMetadata?tr("Подготавливаю данные для первого офлайн-запуска…"):tr("Проверяем версию Minecraft…");tick_.start();emit changed();
     launchWatcher_.setFuture(QtConcurrent::run([gameRoot,instanceGame,version,memory,task,source=source_,fabric,forge,family,cache,local,allowMetadata]{
         OfflineLaunch::Documents docs;
-        auto localSource=local?OfflineLaunch::Documents::read(cache):VanillaPrepare::Source{};
-        const bool fetch=(!local || allowMetadata) && !localSource.document;
-        if(fetch) localSource=docs.record(source);
-        else if(!localSource.document) {VanillaLaunch::Plan p;p.error=tr("Не сохранены данные для офлайн-запуска. Выполни разовую подготовку с интернетом.");return p;}
+        const bool cacheOnly=local && !allowMetadata;
+        const auto localSource=docs.forLaunch(cache,source,local,allowMetadata);
+        const auto metadataFailure=[&](const QString &detail){
+            VanillaLaunch::Plan p;p.offlineMetadataInvalid=cacheOnly;
+            p.error=cacheOnly ? tr("Данные офлайн-запуска недоступны или повреждены. Подключись к интернету и нажми «Подготовить офлайн».") : detail;
+            return p;
+        };
+        if(!localSource.document) return metadataFailure(tr("Источник данных Minecraft недоступен."));
         QString error;
         const auto metadata=VanillaPrepare::versionMetadata(version,localSource,*task,error);
-        if(metadata.isEmpty()) {VanillaLaunch::Plan p;p.error=error;return p;}
+        if(metadata.isEmpty()) return metadataFailure(error);
         std::optional<FabricProfile::Profile> loader;
         if(!fabric.isEmpty()) {
             loader=FabricProfile::resolve(version,fabric,localSource.document,*task,error,FabricProfile::Side::Client,profileFamily(family));
-            if(!loader) {VanillaLaunch::Plan p;p.error=error;return p;}
+            if(!loader) return metadataFailure(error);
         }
         std::optional<ForgeClientPrep::Profile> forgeProfile;
         if(!forge.isEmpty()) {
-            forgeProfile=ForgeClientPrep::resolve(gameRoot,version,forge,*task,error,family);
-            if(!forgeProfile) {VanillaLaunch::Plan p;p.error=error;return p;}
+            forgeProfile=ForgeClientPrep::resolve(gameRoot,version,forge,*task,error,family,!local || allowMetadata);
+            if(!forgeProfile) return metadataFailure(error);
         }
         auto plan=VanillaLaunch::prepare(gameRoot,version,metadata,VanillaGameProcess::javaHomes(),memory,*task,
                                       loader ? &*loader : nullptr,instanceGame,forgeProfile ? &*forgeProfile : nullptr,local);
-        if(fetch && !task->cancelled() && plan.error.isEmpty()) docs.save(cache);
+        if(!cacheOnly && !task->cancelled() && plan.error.isEmpty() && !docs.save(cache) && local) {
+            plan.error=tr("Не удалось сохранить данные офлайн-запуска. Проверь доступ к папке данных лаунчера.");
+        }
         return plan;
     }));
     return true;
@@ -380,9 +414,11 @@ bool VanillaClientControl::canPrepare(const QString &id) const {
     if((loader!="Vanilla" && !(profileLoader(loader) && FabricProfile::safeVersion(build)) && !forge) ||
        p.value("stage").toInt()!=0 || (!p.value("archiveFormat").toString().isEmpty() && !importedRuntime(p))) return false;
     if(!WorldZip::safeName(p.value("game").toString()) || !mayEditPack(id)) return false;
-    const auto instance=QDir(root_).filePath("instances/"+id);
-    if(importedRuntime(p) && !PackFiles::plainDirectoryTree(QDir(instance).filePath("game"))) return false;
-    const QFileInfo target(runtimeFolder(instance,p));
+    const auto instance=PackFiles::instancePath(root_,id);
+    if(instance.isEmpty() || (importedRuntime(p) && !PackFiles::plainDirectoryTree(QDir(instance).filePath("game")))) return false;
+    const auto localRuntime=runtimeFolder(instance,p);
+    if(localRuntime.isEmpty()) return false;
+    const QFileInfo target(localRuntime);
     return !target.exists() && !PackFiles::redirected(target);
 }
 bool VanillaClientControl::start(const QString &id) {
@@ -393,8 +429,8 @@ bool VanillaClientControl::start(const QString &id) {
         return false;
     }
     const auto instance=library_.ensurePackFolder(id);
-    const auto expected=QDir(root_).filePath("instances/"+id);
-    if(instance.isEmpty() || QDir::cleanPath(instance)!=QDir::cleanPath(expected)){
+    const auto expected=PackFiles::instancePath(root_,id);
+    if(instance.isEmpty() || expected.isEmpty() || QDir::cleanPath(instance)!=QDir::cleanPath(expected)){
         notice_=tr("Папка сборки недоступна.");
         emit changed();
         return false;

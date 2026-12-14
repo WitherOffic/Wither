@@ -182,9 +182,10 @@ int DurableClient::worker() {
     const auto scope=root["root"].toString(),game=root["game"].toString(),exe=root["exe"].toString();
     const auto pack=root["pack"].toString(),owner=root["owner"].toString();
     const auto bearer=root["bearer"].toString().toLatin1();
+    const auto instance=PackFiles::instancePath(scope,pack);
     if(root.size()!=10 || !plainFile(exe) || !QDir::isAbsolutePath(scope) || !QDir::isAbsolutePath(game) ||
        !PackFiles::isCanonicalId(pack) || !PackFiles::plainDirectoryTree(scope) || !PackFiles::plainDirectoryTree(game) ||
-       !QDir::cleanPath(game).startsWith(QDir(scope).filePath("instances/"+pack)+"/",Qt::CaseInsensitive) ||
+       instance.isEmpty() || !QDir::cleanPath(game).startsWith(instance+"/",Qt::CaseInsensitive) ||
        bearer.isEmpty() || bearer.size()>16384 || !PackFiles::plain(QString::fromLatin1(bearer))) return 2;
     Handle runLock;
     const auto lockPath=leasePath(scope);
@@ -203,7 +204,8 @@ int DurableClient::worker() {
         env.insert(it.key(),it.value().toString());
     }
     if(args.isEmpty() || args.size()>32768 || !args.contains(QString::fromLatin1(bearer)) || env.isEmpty()) return 2;
-    const auto logRoot=QDir(scope).filePath("instances/"+pack+"/wither-journals");
+    if(PackFiles::instancePath(scope,pack)!=instance) return 2;
+    const auto logRoot=QDir(instance).filePath("wither-journals");
     ClientJournal journal;
     if(!QDir().mkpath(logRoot) || !PackFiles::plainDirectoryTree(logRoot) || !journal.open(QDir(logRoot),bearer)) return 3;
     Handle reader[2],writer[2],gameInput,gameProcess,gameThread,job;

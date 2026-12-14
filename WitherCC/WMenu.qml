@@ -10,6 +10,9 @@ Menu {
     // highlighted and pressed menu rows use palette.light and palette.midlight.
     popupType: Popup.Item
     padding: 5
+    margins: 6
+    implicitHeight: Math.min(contentHeight + topPadding + bottomPadding, 320,
+        Math.max(40, (parent?.Window.window?.height ?? 332) - 12))
     palette.window: theme[10]
     palette.base: theme[10]
     palette.button: theme[10]
@@ -22,6 +25,20 @@ Menu {
     palette.dark: theme[6]
     palette.highlight: theme[16]
     palette.highlightedText: theme[17]
+    contentItem: ListView {
+        implicitHeight: contentHeight
+        model: menu.contentModel
+        currentIndex: menu.currentIndex
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+        ScrollIndicator.vertical: ScrollIndicator {
+            contentItem: Rectangle {
+                implicitWidth: 3; implicitHeight: 18; radius: 2
+                color: menu.theme[15]; opacity: parent.active ? .75 : 0
+            }
+        }
+    }
     enter: Transition {
         NumberAnimation { property: "opacity"; from: .92; to: 1; duration: menu.motion ? 120 : 0; easing.type: Easing.OutQuad }
     }

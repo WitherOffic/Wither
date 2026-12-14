@@ -13,6 +13,7 @@ Item {
     property int releaseIndex: -1
     property string query: ""
     property bool busy: false
+    property bool stale: false
     property string notice: ""
     property bool hasNext: false
     property int pictureIndex: 0
@@ -27,6 +28,20 @@ Item {
     signal releasePicked(int index)
     signal loadMore()
 
+    readonly property bool canPick: !busy && !stale
+    function focusSearch() { if (visible) queryField.forceActiveFocus() }
+    function focusResults() {
+        if (!canPick || !results.count) return
+        const picked = rows.findIndex(row => row.slug === selectedKey)
+        results.currentIndex = picked >= 0 ? picked : 0
+        results.positionViewAtIndex(results.currentIndex, ListView.Contain)
+        results.forceActiveFocus()
+    }
+    function activateResult() {
+        const row = rows[results.currentIndex]
+        if (canPick && row?.slug) projectPicked(row.slug)
+    }
+    Component.onCompleted: Qt.callLater(focusSearch)
     onProjectChanged: { pictureIndex=0; previewScroll.contentItem.contentY=0; zoom.close() }
     onVisibleChanged: if (!visible) zoom.close()
     function imageSource(raw, icon) {
@@ -86,6 +101,11 @@ Item {
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 13
                     spacing: 8
+                    RowLayout {
+                        spacing: 7
+                        LibraryGlyph { name: "ModrinthMark"; ink: view.theme[16]; width: 16; height: 16 }
+                        Quiet { text: "Modrinth"; color: view.theme[16]; font.weight: Font.DemiBold }
+                    }
                     TextField {
                         id: queryField
                         objectName: "packEntrySearch"
@@ -98,6 +118,7 @@ Item {
                         background: Rectangle { radius: 9; color: view.theme[4]; border.color: queryField.activeFocus ? view.theme[16] : view.theme[5] }
                         onTextEdited: view.queryEdited(text)
                         onAccepted: view.querySubmitted()
+                        Keys.onDownPressed: view.focusResults()
                     }
                     ListView {
                         id: results
@@ -105,6 +126,13 @@ Item {
                         Accessible.name: "Результаты Modrinth"
                         Layout.fillWidth: true; Layout.fillHeight: true
                         model: view.rows
+                        keyNavigationEnabled: view.canPick
+                        Keys.onUpPressed: event => {
+                            if (currentIndex <= 0) { view.focusSearch(); event.accepted = true }
+                            else event.accepted = false
+                        }
+                        Keys.onReturnPressed: view.activateResult()
+                        Keys.onEnterPressed: view.activateResult()
                         clip: true; reuseItems: true; spacing: 4
                         boundsBehavior: Flickable.StopAtBounds
                         ScrollBar.vertical: ScrollBar { width: 7 }
@@ -115,14 +143,20 @@ Item {
                             padding: 11; leftPadding: 15
                             text: modelData.name
                             Accessible.name: text + (modelData.author ? " · " + modelData.author : "")
+                            required property int index
+                            readonly property bool keyboardCurrent: results.activeFocus && results.currentIndex===index
                             highlighted: view.selectedKey===modelData.slug
-                            enabled: !view.busy
+                            enabled: view.canPick
                             hoverEnabled: true
-                            onClicked: view.projectPicked(modelData.slug)
+                            onClicked: {
+                                results.currentIndex=index
+                                results.forceActiveFocus()
+                                view.activateResult()
+                            }
                             background: Rectangle {
                                 radius: 8
                                 color: row.highlighted ? view.theme[13] : row.hovered ? view.theme[11] : "transparent"
-                                border.color: row.activeFocus ? view.theme[16] : row.highlighted ? view.theme[6] : "transparent"
+                                border.color: row.activeFocus || row.keyboardCurrent ? view.theme[16] : row.highlighted ? view.theme[6] : "transparent"
                             }
                             contentItem: RowLayout {
                                 id: rowContent; spacing: 8
@@ -153,7 +187,7 @@ Item {
                         Quiet { objectName: "ContentCatalogStatus"; color: view.theme[16]; text: view.busy ? "Получаем данные Modrinth…" : view.notice ? view.notice : view.rows.length ? "Показано: "+view.rows.length : "Не найдено ни одной сборки." }
                         ButtonFace {
                             visible: view.hasNext
-                            enabled: !view.busy
+                            enabled: !view.busy && !view.stale
                             text: "Ещё"
                             Accessible.name: "Показать ещё проекты"
                             onClicked: view.loadMore()
@@ -163,6 +197,7 @@ Item {
             }
             Pane {
                 objectName: "ContentCatalogRightPanel"
+                enabled: !view.stale
                 Layout.minimumWidth: view.narrow ? 0 : 205
                 Layout.preferredHeight: view.narrow ? 5 : -1
                 ScrollView {
@@ -218,7 +253,7 @@ Item {
                         WpfSettingsChoice {
                             objectName: "modrinthBrowserRelease"
                             theme: view.theme; Layout.fillWidth: true; implicitHeight: 35
-                            visible: !!view.project; enabled: !view.busy && view.versions.length>0
+                            visible: !!view.project; enabled: !view.busy && !view.stale && view.versions.length>0
                             model: view.versions.map(v=>(v.number || v.name)+"  ·  MC "+v.game+"  ·  "+view.channel(v.channel || ""))
                             currentIndex: view.releaseIndex
                             Accessible.name: "Версия для установки"

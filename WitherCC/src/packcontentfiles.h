@@ -65,9 +65,11 @@ inline QVariantMap scan(const QString &root,const QString &id,int kind) {
     if(leaf.isEmpty()) return {{"rows",rows}};
     const auto instance=PackFiles::ensureFolder(root,id,false);
     if(instance.isEmpty() && !QFileInfo(root).exists()) return {{"rows",rows}};
-    if(instance.isEmpty() && !QFileInfo(QDir(root).filePath("instances/"+id)).exists() &&
-        PackFiles::plainDirectoryTree(root) && !PackFiles::redirected(QFileInfo(QDir(root).filePath("instances"))))
-        return {{"rows",rows}};
+    if(instance.isEmpty()) {
+        const auto expected=PackFiles::instancePath(root,id);
+        if(!expected.isEmpty() && !QFileInfo(expected).exists()) return {{"rows",rows}};
+        return {{"rows",rows},{"notice",QStringLiteral("Папка сборки недоступна.")}};
+    }
     const auto path=folder(instance,kind,false);
     if(path.isEmpty()) {
         const QFileInfo game(QDir(instance).filePath("game"));

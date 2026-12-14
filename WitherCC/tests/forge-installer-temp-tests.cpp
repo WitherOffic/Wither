@@ -1,4 +1,5 @@
 #include "../src/forgeinstallertemp.h"
+#include "../src/forgeclientcache.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
@@ -26,6 +27,51 @@ int main(int argc,char **argv) {
     }
     const QTemporaryDir owner;
     if(!owner.isValid()) return 1;
+    ContentTransfer cacheTransfer;
+    const auto verifiedRoot=QFileInfo(owner.path()).canonicalFilePath();
+    if(verifiedRoot.isEmpty()) return 30;
+    for(const auto &family:{QString("Forge"),QString("NeoForge")}) {
+        const auto path=ForgeClientCache::archivePath(verifiedRoot,family);
+        const QByteArray known=family.toUtf8()+" exact local fixture";
+        const ForgeClientCache::Pin recipe{known.size(),QCryptographicHash::hash(known,QCryptographicHash::Sha256).toHex()};
+        int network=0;
+        const auto fetch=[&]{++network;return known;};
+        if(!ForgeClientCache::obtain(path,recipe,cacheTransfer,false,fetch).isEmpty() || network ||
+           ForgeClientCache::obtain(path,recipe,cacheTransfer,true,fetch)!=known || network!=1 ||
+           ForgeClientCache::obtain(path,recipe,cacheTransfer,false,fetch)!=known || network!=1 ||
+           ForgeClientCache::obtain(path,recipe,cacheTransfer,true,fetch)!=known || network!=1) return 31;
+        QFile tampered(path);
+        QByteArray spoiled=known;spoiled[0]='X';
+        if(!tampered.open(QIODevice::WriteOnly|QIODevice::Truncate) || tampered.write(spoiled)!=spoiled.size() || !tampered.flush()) return 32;
+        tampered.close();
+        if(!ForgeClientCache::obtain(path,recipe,cacheTransfer,false,fetch).isEmpty() || network!=1 ||
+           !ForgeClientCache::obtain(path,recipe,cacheTransfer,true,[&]{++network;return spoiled;}).isEmpty() || network!=2 ||
+           ForgeClientCache::obtain(path,recipe,cacheTransfer,true,fetch)!=known || network!=3) return 33;
+    }
+    if(ForgeClientCache::pin("1.20.1","47.4.13","NeoForge").size ||
+       ForgeClientCache::pin("1.21.1","21.1.209","Forge").size ||
+       ForgeClientCache::pin("1.20.1","47.4.15","Forge").size) return 34;
+    // Optional QA corpus: exact downloaded official archives, not committed to source.
+    if(a.size()==2) {
+        const QDir corpus(a[1]);
+        for(const auto &family:{QString("Forge"),QString("NeoForge")}) {
+            const bool neo=family=="NeoForge";
+            const auto builds=neo ? QStringList{"21.1.65","21.1.133","21.1.168","21.1.209"} : QStringList{"47.3.0","47.4.0","47.4.6","47.4.13"};
+            for(const auto &build:builds) {
+                const auto p=ForgeClientCache::pin(neo?"1.21.1":"1.20.1",build,family);
+                const auto file=corpus.filePath(family+"-"+build+".jar");
+                int network=0;
+                if(ForgeClientCache::obtain(file,p,cacheTransfer,false,[&]{++network;return QByteArray{};}).size()!=p.size || network)
+                    return 35;
+                QByteArray wrong=ForgeClientCache::readVerified(file,p,cacheTransfer);
+                if(wrong.isEmpty()) return 36;
+                wrong[0]='X';
+                if(ForgeClientCache::verifies(wrong,p)) return 37;
+            }
+        }
+        std::puts("Eight official Forge/NeoForge archive pins verified from disk, one-byte modifications refused, no fetches.");
+    }
+    std::puts("Forge and NeoForge warm caches resolve independently with zero HTTP calls; missing/tampered bytes are disallowed offline and only exact trusted bytes can refresh online.");
     const auto foreign=owner.filePath("foreign");
     if(!QDir().mkdir(foreign) || !write(QDir(foreign).filePath("sentinel"),"other attempt")) return 2;
     const auto originalTemp=qEnvironmentVariable("TEMP");
@@ -64,6 +110,26 @@ int main(int argc,char **argv) {
     }
     QStringList args;
     QProcessEnvironment env;
+#ifdef Q_OS_WIN
+    {
+        const auto unicode=owner.filePath(QStringLiteral("\u0421\u0431\u043e\u0440\u043a\u0430"));
+        const auto cwd=QDir(unicode).filePath("game");
+        if(!QDir().mkpath(cwd)) return 31;
+        QString subtree;
+        {
+            ForgeInstallerTemp::Scratch scratch(unicode);
+            QProcessEnvironment ownEnv;
+            QStringList ownArgs;
+            if(!scratch.configure(ownEnv,ownArgs,cwd) || ownArgs.size()!=1) return 32;
+            subtree=QDir::fromNativeSeparators(ownEnv.value("TEMP"));
+            const auto arg=QDir::fromNativeSeparators(ownArgs.value(0).section('=',1));
+            if(!arg.startsWith("../.forge-jvm-") ||
+               QDir::cleanPath(QDir(cwd).absoluteFilePath(arg))!=subtree ||
+               ownEnv.value("TEMP")!=ownEnv.value("TMP") || ownEnv.value("TEMP")!=ownEnv.value("TMPDIR")) return 33;
+        }
+        if(QFileInfo::exists(subtree) || !QFileInfo::exists(cwd)) return 34;
+    }
+#endif
     ForgeInstallerTemp::Scratch untrusted(owner.filePath("missing"));
     if(untrusted.configure(env,args) || !args.isEmpty() || env.contains("TEMP")) return 11;
     std::puts("Forge attempt TEMP/TMP/TMPDIR and java.io.tmpdir verified. Success, installer error and forced cancellation cleaned up; foreign sentinel and parent environment unchanged.");

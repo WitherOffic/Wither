@@ -15,6 +15,25 @@ inline QString machArch(quint32 id) {
     if(id==7) return "x86";
     return {};
 }
+inline QStringList machArchitectures(QIODevice &file) {
+    const auto header=file.read(8);
+    if(header.size()!=8) return {};
+    const auto magic=qFromBigEndian<quint32>(header.constData());
+    if(magic==0xcafebabe || magic==0xcafebabf) {
+        const auto count=qFromBigEndian<quint32>(header.constData()+4);
+        const auto width=magic==0xcafebabf?32:20;
+        if(!count || count>16) return {};
+        const auto table=file.read(count*width);
+        if(table.size()!=count*width) return {};
+        QStringList found;
+        for(quint32 n=0;n<count;++n) {const auto arch=machArch(qFromBigEndian<quint32>(table.constData()+n*width)); if(!arch.isEmpty()) found.append(arch);}
+        return found;
+    }
+    const auto little=magic==0xcffaedfe || magic==0xcefaedfe;
+    if(!little && magic!=0xfeedfacf && magic!=0xfeedface) return {};
+    const auto arch=machArch(little?qFromLittleEndian<quint32>(header.constData()+4):qFromBigEndian<quint32>(header.constData()+4));
+    return arch.isEmpty()?QStringList{}:QStringList{arch};
+}
 inline QStringList binary(const QFileInfo &info) {
     if(!info.isFile() || PackFiles::redirected(info) || !PackFiles::plainDirectoryTree(info.absolutePath())) return {};
     QFile file(info.absoluteFilePath());
@@ -35,26 +54,29 @@ inline QStringList binary(const QFileInfo &info) {
     const auto arch=arch16(header[5]==1?qFromLittleEndian<quint16>(cpu):qFromBigEndian<quint16>(cpu),false);
     return arch.isEmpty()?QStringList{}:QStringList{arch};
 #elif defined(Q_OS_MACOS)
-    const auto header=file.read(8);
-    if(header.size()!=8) return {};
-    const auto magic=qFromBigEndian<quint32>(header.constData());
-    if(magic==0xcafebabe || magic==0xcafebabf) {
-        const auto count=qFromBigEndian<quint32>(header.constData()+4);
-        const auto width=magic==0xcafebabf?32:20;
-        if(!count || count>16) return {};
-        const auto table=file.read(count*width);
-        if(table.size()!=count*width) return {};
-        QStringList found;
-        for(quint32 n=0;n<count;++n) {const auto arch=machArch(qFromBigEndian<quint32>(table.constData()+n*width)); if(!arch.isEmpty()) found.append(arch);}
-        return found;
-    }
-    const auto little=magic==0xcffaedfe || magic==0xcefaedfe;
-    if(!little && magic!=0xfeedfacf && magic!=0xfeedface) return {};
-    const auto arch=machArch(little?qFromLittleEndian<quint32>(header.constData()+4):qFromBigEndian<quint32>(header.constData()+4));
-    return arch.isEmpty()?QStringList{}:QStringList{arch};
+    return machArchitectures(file);
 #else
     return {};
 #endif
+}
+inline QString executable(const QString &home) {
+#ifdef Q_OS_WIN
+    return QDir(home).filePath("bin/java.exe");
+#else
+    return QDir(home).filePath("bin/java");
+#endif
+}
+struct Invocation { QString executable; QStringList arguments; };
+inline Invocation gameInvocationForHost(QString java,QStringList args,bool mac,const QString &arch) {
+    if(mac && arch=="arm64") {
+        args.prepend(java);
+        args.prepend("-arm64");
+        return {QStringLiteral("/usr/bin/arch"),std::move(args)};
+    }
+    return {std::move(java),std::move(args)};
+}
+inline Invocation nativeInvocation(QString java,QStringList args) {
+    return gameInvocationForHost(std::move(java),std::move(args),PackReadiness::hostOs()=="osx",PackReadiness::gameArchitecture());
 }
 inline QVariantMap inspect(const QUrl &folder,int required) {
     const auto error=[](const QString &message){return QVariantMap{{"state","unavailable"},{"message",message}};};
@@ -87,19 +109,16 @@ inline QVariantMap inspect(const QUrl &folder,int required) {
     const auto matched=version.size()<=80?format.match(version):QRegularExpressionMatch{};
     const auto major=matched.hasMatch()?matched.captured(1).toInt():0;
     if(major<1 || major>100) return error(QStringLiteral("Не удалось определить Java из файла release."));
-#if defined(Q_OS_WIN)
-    const auto candidates=binary(QFileInfo(QDir(home).filePath("bin/java.exe")));
-#else
-    const auto candidates=binary(QFileInfo(QDir(home).filePath("bin/java")));
-#endif
-    if(candidates.isEmpty()) return error(QStringLiteral("Не удалось прочитать заголовок bin/java для этой системы."));
-    const auto host=PackReadiness::canonicalArch(QSysInfo::buildCpuArchitecture());
+    const auto java=executable(home);
+    const auto candidates=binary(QFileInfo(java));
+    if(candidates.isEmpty()) return error(QStringLiteral("Не удалось проверить исполняемый файл Java для этой системы."));
+    const auto host=PackReadiness::gameArchitecture();
     const auto detail=QStringLiteral("Java %1 · %2.").arg(version,candidates.join(", "));
     if(host.isEmpty() || !candidates.contains(host))
         return {{"state","architecture"},{"message",detail+QStringLiteral(" Архитектура отличается от Wither.")}};
     if(required<=0 || required>100) return {{"state","unknown"},{"message",detail+QStringLiteral(" Требование сборки неизвестно.")}};
     if(major<required) return {{"state","older"},{"message",detail+QStringLiteral(" Нужна Java %1.").arg(required)}};
     if(major>required) return {{"state","newer"},{"message",detail+QStringLiteral(" Манифест требует Java %1. Совместимость с более новой не подтверждена.").arg(required)}};
-    return {{"state","match"},{"message",detail+QStringLiteral(" Версия и архитектура совпали. Java не запускалась.")}};
+    return {{"state","match"},{"executable",java},{"message",detail+QStringLiteral(" Версия и архитектура совпали. Java не запускалась.")}};
 }
 }

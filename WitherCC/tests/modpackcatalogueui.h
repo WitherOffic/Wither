@@ -3,6 +3,9 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <QJSValue>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <QWindow>
 #include <cstdio>
 
 namespace ModpackCatalogueUi {
@@ -36,8 +39,24 @@ inline int run(QObject *root,Library &library,const QString &profile,const std::
        !QMetaObject::invokeMethod(entry,"loadCatalog",Q_ARG(int,0)) || !wait(idle)) return fail(521);
     const auto rows=list(entry->property("catalogRows"));
     const QString project="BYN9yKrV",version="z0yA5wkL";
-    if(std::none_of(rows.cbegin(),rows.cend(),[&](const QVariant &r){return r.toMap().value("slug")==project;}) ||
-       !QMetaObject::invokeMethod(entry,"selectProject",Q_ARG(QString,project)) || !wait(idle)) return fail(522);
+    auto *query=entry->findChild<QObject *>("packEntrySearch");
+    auto *resultList=entry->findChild<QObject *>("ContentCatalogResults");
+    auto *window=qobject_cast<QWindow *>(root);
+    const auto target=std::find_if(rows.cbegin(),rows.cend(),[&](const QVariant &r){return r.toMap().value("slug")==project;});
+    if(!query || !resultList || !window || target==rows.cend() ||
+       !wait([&]{return query->property("activeFocus").toBool();},1500)) return fail(522);
+    const auto key=[&](Qt::Key code){
+        QKeyEvent press(QEvent::KeyPress,code,Qt::NoModifier);
+        QKeyEvent release(QEvent::KeyRelease,code,Qt::NoModifier);
+        QGuiApplication::sendEvent(window,&press);
+        QGuiApplication::sendEvent(window,&release);
+    };
+    key(Qt::Key_Down);
+    if(!resultList->property("activeFocus").toBool() || resultList->property("currentIndex").toInt()!=0) return fail(522);
+    for(auto at=rows.cbegin();at!=target;++at) key(Qt::Key_Down);
+    if(resultList->property("currentIndex").toInt()!=std::distance(rows.cbegin(),target)) return fail(522);
+    key(Qt::Key_Return);
+    if(!wait(idle)) return fail(522);
     const auto choices=list(map(entry->property("liveProject")).value("versions"));
     int selected=-1;
     for(int i=0;i<choices.size();++i) if(choices.at(i).toMap().value("id")==version) selected=i;

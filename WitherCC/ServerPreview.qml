@@ -212,7 +212,7 @@ ColumnLayout {
     component Head: Label { color: view.theme[14]; Layout.fillWidth: true; font.weight: Font.DemiBold; elide: Text.ElideRight }
     component Note: Label { color: view.theme[15]; Layout.fillWidth: true; wrapMode: Text.WordWrap }
     component Field: TextField { Layout.fillWidth: true; color: view.theme[14]; placeholderTextColor: view.theme[15]; background: Rectangle { radius: 8; color: view.theme[11]; border.color: parent.activeFocus ? view.theme[16] : view.theme[5] } }
-    component Select: ComboBox { Layout.fillWidth: true; palette.buttonText: view.theme[14]; background: Rectangle { radius: 8; color: view.theme[11]; border.color: view.theme[5] } }
+    component Select: WpfSettingsChoice { theme: view.theme; Layout.fillWidth: true; palette.buttonText: view.theme[14]; background: Rectangle { radius: 8; color: view.theme[11]; border.color: view.theme[5] } }
     component Plate: Rectangle {
         id: panel
         default property alias entries: group.data
@@ -758,8 +758,9 @@ ColumnLayout {
             readonly property bool canEdit: local && !!snapshot.revision
                 && snapshot.profile === view.vanillaControl.selectedProfile
                 && !view.vanillaControl.busy && !view.vanillaControl.running
+            readonly property int ramLimit: snapshot.memoryLimit || view.settingsBridge?.memoryLimit || 4096
             readonly property bool valid: [draftMin,draftMax,draftThreads].every(value => value === "" || /^\d+$/.test(value))
-                && [draftMin,draftMax].every(value => Number(value) === 0 || Number(value) >= 32 && Number(value) <= 32768)
+                && [draftMin,draftMax].every(value => Number(value) === 0 || Number(value) >= 32 && Number(value) <= ramLimit)
                 && Number(draftThreads) <= 1024 && (!Number(draftMax) || Number(draftMin) <= Number(draftMax))
             readonly property bool dirty: !!snapshot.revision && (snapshot.java !== draftJava || snapshot.min !== Number(draftMin)
                 || snapshot.max !== Number(draftMax) || snapshot.threads !== Number(draftThreads))
@@ -808,26 +809,26 @@ ColumnLayout {
                             Note { text: "Минимум (Xms), МБ" }
                             Field { objectName: "LaunchMinRam"; text: local ? launchForm.draftMin : "1024"
                                 placeholderText: "Авто"; readOnly: local ? !launchForm.canEdit : view.running; maximumLength: 5
-                                validator: IntValidator { bottom: 0; top: 32768 }
+                                validator: IntValidator { bottom: 0; top: launchForm.ramLimit }
                                 onTextEdited: if (local) launchForm.draftMin = text }
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
                             Note { text: "Максимум (Xmx), МБ" }
-                            Field { objectName: "LaunchMaxRam"; text: local ? launchForm.draftMax : String(view.launchMemory)
+                            Field { objectName: "LaunchMaxRam"; text: local ? launchForm.draftMax : String(Math.min(view.launchMemory,launchForm.ramLimit))
                                 placeholderText: "Авто"; readOnly: local ? !launchForm.canEdit : view.running; maximumLength: 5
-                                validator: IntValidator { bottom: 0; top: 32768 }
+                                validator: IntValidator { bottom: 0; top: launchForm.ramLimit }
                                 onTextEdited: if (local) launchForm.draftMax = text
                                 onEditingFinished: {
                                     if (local) return
                                     const n = Number(text)
-                                    if (/^\d+$/.test(text) && n >= 1024 && n <= 32768) view.launchMemory = n
-                                    text = String(view.launchMemory)
+                                    if (/^\d+$/.test(text) && n >= 32 && n <= launchForm.ramLimit) view.launchMemory = n
+                                    text = String(Math.min(view.launchMemory,launchForm.ramLimit))
                                 }
                             }
                         }
                     }
-                    Note { text: "Память Java: 1 ГБ = 1024 МБ." }
+                    Note { text: qsTr("Лимит на этом ПК: %1 МБ. 1 ГБ = 1024 МБ.").arg(launchForm.ramLimit) }
                     Note { visible: local; text: "Потоки процессора" }
                     Field { visible: local; objectName: "LaunchThreads"; text: launchForm.draftThreads; placeholderText: "Авто"
                         readOnly: !launchForm.canEdit; maximumLength: 4; validator: IntValidator { bottom: 0; top: 1024 }
@@ -836,7 +837,7 @@ ColumnLayout {
                     Field { placeholderText: local ? "Пользовательские аргументы не подключены" : "Дополнительные аргументы не заданы"
                         readOnly: local || view.running }
                     WButton { visible: local; objectName: "LaunchAuto"; theme: view.theme; text: "Автоподбор"; enabled: launchForm.canEdit
-                        onClicked: { launchForm.draftJava = 0; launchForm.draftMin = ""; launchForm.draftMax = "2048"; launchForm.draftThreads = "" } }
+                        onClicked: { launchForm.draftJava = 0; launchForm.draftMin = ""; launchForm.draftMax = String(Math.min(2048,launchForm.ramLimit)); launchForm.draftThreads = "" } }
                     Note { visible: local && launchForm.dirty && !launchForm.valid; text: "Проверь пределы памяти и число потоков."; color: view.theme[18] }
                 }
                 Plate {
@@ -866,8 +867,8 @@ ColumnLayout {
             }
             Plate {
                 Head { text: "Автоматизация" }
-                CheckBox { text: "Запускать автоматически"; enabled: !local && !view.running; palette.windowText: view.theme[14] }
-                CheckBox { text: "Перезапускать при аварии"; enabled: !local && !view.running; palette.windowText: view.theme[14] }
+                WitherCheck { theme: view.theme; text: "Запускать автоматически"; enabled: !local && !view.running; palette.windowText: view.theme[14] }
+                WitherCheck { theme: view.theme; text: "Перезапускать при аварии"; enabled: !local && !view.running; palette.windowText: view.theme[14] }
                 Note { text: local ? "Автозапуск и перезапуск пока не подключены." : "Изменения в предпросмотре не сохраняются." }
             }
         }
@@ -1090,7 +1091,7 @@ ColumnLayout {
                             RuleLine {}
                             RowLayout {
                                 Layout.fillWidth: true
-                                CheckBox {
+                                WitherCheck { theme: view.theme;
                                     objectName: "WorldSpawnProtection"; text: "Защита спавна"; checked: rules.activeRadius > 0
                                     enabled: rules.canEdit; palette.windowText: view.theme[14]
                                     onClicked: rules.setRadius(checked ? rules.lastRadius : 0)
@@ -1154,9 +1155,9 @@ ColumnLayout {
                             }
                             Flow {
                                 Layout.fillWidth: true; spacing: 7
-                                CheckBox { text: "Не отключать за полёт"; checked: !!view.worldValue("allow-flight", false)
+                                WitherCheck { theme: view.theme; text: "Не отключать за полёт"; checked: !!view.worldValue("allow-flight", false)
                                     enabled: rules.local && rules.canEdit; onClicked: view.changeWorld("allow-flight", checked); palette.windowText: view.theme[14] }
-                                CheckBox { text: "Назначать режим при каждом входе"; checked: !!view.worldValue("force-gamemode", false)
+                                WitherCheck { theme: view.theme; text: "Назначать режим при каждом входе"; checked: !!view.worldValue("force-gamemode", false)
                                     enabled: rules.local && rules.canEdit; onClicked: view.changeWorld("force-gamemode", checked); palette.windowText: view.theme[14] }
                             }
                         }

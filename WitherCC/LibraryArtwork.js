@@ -9,6 +9,21 @@ function tone(theme, actual) {
     if (Qt.colorEqual(theme[16],"#D9B8FA")) return actual
     const base=Qt.tint("transparent",theme[0]), accent=Qt.tint("transparent",theme[16]), ink=Qt.tint("transparent",theme[14])
     const c=Qt.tint("transparent",actual)
+    // Exact matrices from Wither-Seasons.html, applied to the live vector
+    // chrome colors only. Images, imported artwork and game covers are untouched.
+    const seasonal = theme[19]
+    if (seasonal) {
+        const clamp = x => Math.max(0,Math.min(1,x))
+        const horizon = seasonal[seasonal.length-1] === "horizon"
+        if (seasonal[0] === "winter")
+            return Qt.rgba(clamp(1.04*c.r+.84*c.g-.88*c.b-.014),
+                           clamp(.42*c.r+.24*c.g+.34*c.b-.008),
+                           clamp(.29*c.r-.35*c.g+1.06*c.b+.025),c.a)
+        const channel = i => horizon
+            ? clamp(c.g + (seasonal[i+1]-.07)*.56*(c.b-c.r) + (seasonal[i+4]-6)/255)
+            : clamp(c.g + seasonal[i+1]*(c.b-c.g) + seasonal[i+4]/255)
+        return Qt.rgba(channel(0),channel(1),channel(2),c.a)
+    }
     const y=.213*c.r+.715*c.g+.072*c.b
     function mix(a,b,x) { const t=Math.max(0,Math.min(1,x)); return Qt.rgba(a.r+(b.r-a.r)*t,a.g+(b.g-a.g)*t,a.b+(b.b-a.b)*t,c.a) }
     const color = x => Qt.tint("transparent",x)

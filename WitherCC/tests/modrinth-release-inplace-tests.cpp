@@ -8,7 +8,11 @@ int main(int argc,char **argv) {
     if(!lab.isValid()) return 1;
     const auto root=lab.filePath("owned"), before=lab.filePath("before"), after=lab.filePath("after");
     const QString id="3d958fb4-38c0-4b89-bcac-692c95ded429";
-    const auto current=PackReleaseInPlace::slot(root,id);
+    const bool named=app.arguments().contains("--named");
+    if(!QDir().mkpath(root)) return 10;
+    if(named && PackFiles::newInstancePath(root,id,QString::fromUtf8("Моя сборка")).isEmpty()) return 11;
+    const auto current=PackFiles::ensureFolder(root,id,true);
+    if(current.isEmpty()) return 12;
     const auto put=[](const QString &where,const QString &rel,const QByteArray &v){
         const auto target=QDir(where).filePath(rel);
         QFile f(target);
@@ -68,14 +72,19 @@ int main(int argc,char **argv) {
     // Restart recovery with disk arrangement from each durable boundary.
     for(int state=0;state<4;++state) {
         const auto caseRoot=lab.filePath("restart-"+QString::number(state));
+        if(!QDir().mkpath(caseRoot)) return 13;
+        if(named && PackFiles::newInstancePath(caseRoot,id,QString::fromUtf8("Моя сборка")).isEmpty()) return 14;
         const auto slot=PackReleaseInPlace::slot(caseRoot,id);
+        if(slot.isEmpty()) return 15;
         const auto tx=PackReleaseInPlace::transaction(caseRoot,id);
         const QString marker="42dce89c-3032-4abd-96c8-9852910cc065";
         if(!QDir().mkpath(tx) || !PackReleaseInPlace::write(QDir(tx).filePath("transaction.json"),
                 {{"Id",id},{"Nonce",marker},{"Old",old},{"New",next}}) ||
            !put(state==0?slot:QDir(tx).filePath("original"),"game/saves/test","old world")) return 7;
+        if(named && !PackFiles::bindInstanceOwner(state==0?slot:QDir(tx).filePath("original"),id)) return 16;
         if(state>=2 && (!put(slot,"game/saves/test","copied world") ||
             !PackReleaseInPlace::write(QDir(slot).filePath(".withercc-release-ready.json"),{{"Nonce",marker}}))) return 8;
+        if(named && state>=2 && !PackFiles::bindInstanceOwner(slot,id)) return 17;
         if(!PackReleaseInPlace::recover(caseRoot,id,state==3?next:old) ||
            get(slot,"game/saves/test")!=(state==3?"copied world":"old world") ||
            QFileInfo::exists(tx) || !PackReleaseInPlace::recover(caseRoot,id,state==3?next:old)) return 9;

@@ -1,7 +1,12 @@
 #include "../src/clientcontinue.h"
 #include "../src/vanillalaunchplan.h"
+#include "../src/forgeserverprep.h"
+#include "../src/javagamepath.h"
 #include "../src/fabricprofile.h"
 #include "../src/packreadiness.h"
+#include "../src/offlinelaunch.h"
+#include "../src/packgamerepair.h"
+#include "../src/packshareruntime.h"
 #include "jarfixture.h"
 #include "launcherupdateconfig.h"
 #include <QCoreApplication>
@@ -23,6 +28,28 @@ int main(int argc,char **argv) {
     QCoreApplication app(argc,argv);
     QTemporaryDir tmp;
     if(!tmp.isValid()) return 1;
+    {
+        const auto cache=tmp.filePath("offline-docs.json");
+        const auto url=QUrl("https://piston-meta.mojang.com/cache-fixture.json");
+        VanillaPrepare::Source upstream;
+        int reads=0;
+        upstream.document=[&](const QUrl &,qint64,ContentTransfer &){
+            ++reads;return QByteArray("trusted fixture");
+        };
+        ContentTransfer meter;
+        OfflineLaunch::Documents docs;
+        // Parseable cache with a missing requested document used to block refresh.
+        if(!put(cache,R"({"https://example.invalid/old.json":"b2xk"})")) return 70;
+        auto stale=docs.forLaunch(cache,upstream,true,false);
+        if(!stale.document || !stale.document(url,1024,meter).isEmpty() || reads!=0) return 71;
+        auto refresh=docs.forLaunch(cache,upstream,true,true);
+        if(!refresh.document || refresh.document(url,1024,meter)!="trusted fixture" || reads!=1 || !docs.save(cache)) return 72;
+        upstream.document={};
+        auto offline=docs.forLaunch(cache,upstream,true,false);
+        if(!offline.document || offline.document(url,1024,meter)!="trusted fixture" || reads!=1) return 73;
+        auto missing=docs.forLaunch(tmp.filePath("missing.json"),upstream,true,false);
+        if(missing.document) return 74;
+    }
     const auto args=app.arguments();
     const bool real=args.value(1)=="--real-java-probe";
     if(real && args.size()!=4) return 2;
@@ -165,6 +192,63 @@ int main(int argc,char **argv) {
        VanillaLaunch::prepare(game,version,raw,{},2048,t).error.isEmpty()) return 7;
     const auto working=tmp.filePath("game");
     const auto unrelated=tmp.filePath("other/game");
+    const auto sharedRuntime=tmp.filePath("vanilla-runtime-0123456789abcdef01234567");
+    if(!QDir().mkpath(working) || !QDir().mkpath(unrelated) || !QDir().rename(game,sharedRuntime)) return 26;
+    {
+        const auto shared=VanillaLaunch::prepare(sharedRuntime,version,raw,{home},2048,t,nullptr,working);
+        const auto ready=PackReadiness::scan(tmp.path(),version,"Vanilla",{},t,sharedRuntime);
+        if(ready.value("rows").toList().isEmpty() || ready.value("java").toInt()!=17 ||
+           !PackReadiness::scan(tmp.path(),version,"Vanilla",{},t).value("rows").toList().isEmpty() ||
+           !PackReadiness::scan(tmp.filePath("other"),version,"Vanilla",{},t,sharedRuntime).value("rows").toList().isEmpty()) return 29;
+        if(!shared.error.isEmpty() || shared.workingDirectory!=working || !shared.game.contains(working) ||
+           !shared.classpath.contains(sharedRuntime+"/"+base+".jar") ||
+           VanillaLaunch::prepare(sharedRuntime,version,raw,{home},2048,t,nullptr,unrelated).error.isEmpty()) return 27;
+    }
+    if(!QDir().rename(sharedRuntime,game)) return 28;
+#ifdef Q_OS_WIN
+    {
+        const auto namedHome=tmp.filePath(QStringLiteral("\u0418\u0433\u0440\u043E\u043A"));
+        const auto namedPack=QDir(namedHome).filePath(QStringLiteral("\u0421\u0431\u043E\u0440\u043A\u0430"));
+        const auto namedGame=QDir(namedPack).filePath("game");
+        const auto namedRuntime=QDir(namedPack).filePath("vanilla-runtime-0123456789abcdef01234567");
+        if(!QDir().mkpath(namedPack) || !QDir().rename(game,namedGame)) return 30;
+        const auto paths=[&](const VanillaLaunch::Plan &plan,const QString &prefix) {
+            return plan.error.isEmpty() && plan.workingDirectory==namedGame &&
+                plan.jvm.value(plan.jvm.indexOf("-cp")+1).contains(prefix+base+".jar") &&
+                plan.game.value(plan.game.indexOf("--gameDir")+1)=="." &&
+                plan.jvm.filter(QRegularExpression("\\A-Djava[.]library[.]path=[.][.]/[.]natives-")).size()==1;
+        };
+        {
+            const auto local=VanillaLaunch::prepare(namedGame,version,raw,{home},2048,t);
+            if(!paths(local,QString{}) || local.classpath.value(0)!=namedGame+"/"+base+".jar") return 31;
+        }
+        if(!QDir().rename(namedGame,namedRuntime) || !QDir().mkpath(namedGame)) return 32;
+        {
+            const auto shared=VanillaLaunch::prepare(namedRuntime,version,raw,{home},2048,t,nullptr,namedGame);
+            if(!paths(shared,"../vanilla-runtime-0123456789abcdef01234567/") ||
+               shared.classpath.value(0)!=namedRuntime+"/"+base+".jar") return 33;
+        }
+        const auto namedForge=QDir(namedPack).filePath("forge-runtime-0123456789abcdef01234567");
+        const QString module="libraries/com/wither/module/1/module-1.jar";
+        if(!QDir().rename(namedRuntime,namedForge) || !put(namedForge+"/"+module,"fixture module")) return 34;
+        {
+            const ForgeClientPrep::Profile forge{"1.20.1-forge-47.4.13","cpw.mods.bootstraplauncher.BootstrapLauncher",{module},
+                QJsonObject{{"jvm",QJsonArray{"-p","${library_directory}/com/wither/module/1/module-1.jar",
+                    "-DlibraryDirectory=${library_directory}"}},{"game",QJsonArray{"--launchTarget","forgeclient"}}},false};
+            const auto plan=VanillaLaunch::prepare(namedForge,version,raw,{home},2048,t,nullptr,namedGame,&forge);
+            const auto prefix="../forge-runtime-0123456789abcdef01234567/";
+            if(!plan.error.isEmpty() || plan.workingDirectory!=namedGame ||
+               plan.jvm.value(plan.jvm.indexOf("-p")+1)!=prefix+module ||
+               !plan.jvm.contains(QStringLiteral("-DlibraryDirectory=")+prefix+"libraries") ||
+               plan.jvm.value(plan.jvm.indexOf("-cp")+1)!=prefix+module) return 35;
+        }
+        const auto otherDrive=QString(namedPack.startsWith("Z:",Qt::CaseInsensitive)?"Y:":"Z:");
+        if(!JavaGamePath::argument(namedGame,otherDrive+QStringLiteral("/\u0418\u0433\u0440\u043E\u043A/runtime.jar")).isEmpty() ||
+           JavaGamePath::argument(namedGame,otherDrive+"/ASCII/runtime.jar")!=otherDrive+"/ASCII/runtime.jar" ||
+           !JavaGamePath::argument(namedGame,QDir(namedPack).filePath(QStringLiteral("\u0418\u0433\u0440\u043E\u043A/runtime.jar"))).isEmpty()) return 36;
+        if(!QDir().rename(namedForge,game)) return 37;
+    }
+#endif
     const QByteArray mod="user mod bytes";
     const auto sha256=QCryptographicHash::hash(mod,QCryptographicHash::Sha256).toHex();
     const FabricProfile::Profile fabric{version,"0.16.10","fabric-loader-0.16.10-1.20.1",
@@ -184,5 +268,35 @@ int main(int argc,char **argv) {
     if(!changed.open(QIODevice::WriteOnly|QIODevice::Truncate) || changed.write("bad")!=3) return 8;
     changed.close();
     if(VanillaLaunch::prepare(game,version,raw,{home},2048,t).error.isEmpty()) return 9;
+    {
+        const auto pack=tmp.filePath("split repair");
+        const auto runtime=PackShareRuntime::path(pack,version,"Vanilla",{});
+        const auto target=runtime+"/versions/"+version+"/"+version+".jar";
+        const auto modrinth=PackShareRuntime::path(pack,version,"Fabric","0.16.10","Modrinth");
+        const auto previousKey=QCryptographicHash::hash((version+"|0.16.10").toUtf8(),QCryptographicHash::Sha256).toHex().left(24);
+        if(modrinth!=pack+"/fabric-runtime-"+QString::fromLatin1(previousKey) ||
+           modrinth==PackShareRuntime::path(pack,version,"Fabric","0.16.10","Wither")) return 81;
+        const auto world=pack+"/game/saves/test/level.dat";
+        const auto verified=tmp.filePath("verified-copy.jar");
+        QFile originalFile(game+"/versions/"+version+"/"+version+".jar");
+        if(runtime.isEmpty() || !originalFile.open(QIODevice::ReadOnly)) return 75;
+        const auto clean=originalFile.readAll();
+        if(!put(world,"world sentinel") || !put(runtime+"/versions/"+version+"/"+version+".json",raw) ||
+           !put(target,"broken") || !put(verified,clean)) return 76;
+        ContentTransfer repair;
+        if(!PackGameRepair::copyMissing(pack,version,"Vanilla",{},"client",QUrl::fromLocalFile(verified),
+                                       repair,nullptr,true,runtime).isEmpty()) return 77;
+        const auto read=[](const QString &p){QFile f(p);return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray{};};
+        auto points=PackGameRepair::listRescues(runtime);
+        if(read(target)!=clean || read(world)!="world sentinel" || points.size()!=1 ||
+           QFileInfo::exists(pack+"/game/versions/"+version+"/"+version+".jar")) return 78;
+        ContentTransfer undo;
+        if(!PackGameRepair::undoReplacement(pack,version,"Vanilla",{},points.first().toMap().value("id").toString(),
+                                             undo,runtime).isEmpty() || read(target)!="broken" ||
+           read(world)!="world sentinel") return 79;
+        ContentTransfer wrong;
+        if(PackGameRepair::copyMissing(pack,version,"Vanilla",{},"client",QUrl::fromLocalFile(verified),
+                                      wrong,nullptr,true,game).isEmpty() || read(target)!="broken") return 80;
+    }
     return 0;
 }

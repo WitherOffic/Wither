@@ -56,7 +56,7 @@ $output=Join-Path $stage 'packages'
 [IO.Directory]::CreateDirectory((Join-Path $output 'Installer'))|Out-Null
 [IO.Directory]::CreateDirectory((Join-Path $output 'Portable'))|Out-Null
 $versionFile=Join-Path $stage 'Version.cs'
-$productVersion=if($Version -ceq '0.40.0'){$Version}else{"$Version Preview"}
+$productVersion=if([version]$Version -ge [version]'0.40.0'){$Version}else{"$Version Preview"}
 @"
 using System.Reflection;
 [assembly: AssemblyVersion("$Version.0")]

@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QFutureWatcher>
 #include <QTimer>
+#include <QSet>
 #include <memory>
 
 class Library;
@@ -68,7 +69,8 @@ private:
     QString offlineNickname() const;
     QString offlineCache(const QString &id,const QVariantMap &pack) const;
     std::function<QString()> offlineProfile_;
-    QString launchOfflineName_;
+    QString launchOfflineName_,launchOfflineCache_;
+    QSet<QString> invalidOfflineMetadata_;
     bool runningOffline_=false,offlineSelected_=false;
     ClientContinue::Target launchTarget_;
     QVariantMap runningPack_;

@@ -868,7 +868,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
         if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-game-readiness-"+QString::number(theme)+".png"))) return 304;
     }
 
-    const auto javaArch=QSysInfo::buildCpuArchitecture();
+    const auto javaArch=PackReadiness::gameArchitecture();
     const bool isArm=javaArch=="arm64" || javaArch=="aarch64";
     const bool is32=javaArch=="i386" || javaArch=="x86" || javaArch=="i686";
     QByteArray header;
@@ -926,12 +926,12 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
        lib.setPackJavaSelection(forgeId,java21) ||
        !call(saveJava,"clicked") || lib.packJavaSelection(assetId).value("folder").toUrl()!=java21) return 314;
     Library javaReload;
-    if(!javaReload.setOwnedPath(tmp.filePath("catalog.json")) ||
-       javaReload.packJavaSelection(assetId).value("folder").toUrl()!=java21 ||
-       !javaReload.packJavaSelection(forgeId).isEmpty() ||
-       !call(readinessDialog,"close") || !openScan(assetId) || !scanWait() ||
-       !forgetJava || !forgetJava->property("visible").toBool() ||
-       readinessDialog->property("canSaveJava").toBool()) return 315;
+    if(!javaReload.setOwnedPath(tmp.filePath("catalog.json"))) {qWarning("315: catalog reopen");return 315;}
+    if(javaReload.packJavaSelection(assetId).value("folder").toUrl()!=java21 ||
+       !javaReload.packJavaSelection(forgeId).isEmpty()) {qWarning("315: saved java reopen");return 315;}
+    if(!call(readinessDialog,"close") || !openScan(assetId) || !scanWait()) {qWarning("315: readiness popup reopen");return 315;}
+    if(!forgetJava || !forgetJava->property("visible").toBool()) {qWarning("315: missing reset action");return 315;}
+    if(readinessDialog->property("canSaveJava").toBool()) {qWarning("315: same java reported as changed");return 315;}
     for(int theme=0;theme<5;++theme) {
         window->setProperty("currentTheme",theme); wait(90);
         if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-java-readiness-"+QString::number(theme)+".png"))) return 313;

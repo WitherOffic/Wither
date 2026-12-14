@@ -490,7 +490,7 @@ ColumnLayout {
             onTextEdited: view.queryEdited(text)
             background: Rectangle { radius: 8; color: view.theme[11]; border.color: parent.activeFocus? view.theme[16]:view.theme[5] }
         }
-        ComboBox {
+        WpfSettingsChoice { theme: view.theme;
             id: sorter
             Layout.fillWidth: true; implicitHeight: 32
             objectName: "packContentSort"
@@ -957,7 +957,7 @@ ColumnLayout {
                 }
                 }
                 Head { text: "Версия для установки"; font.pixelSize: 13 }
-                ComboBox {
+                WpfSettingsChoice { theme: view.theme;
                     id: versionSelect; objectName: "packContentModrinthVersions"
                     Layout.fillWidth: true; implicitHeight: 35
                     enabled: projectBody.cardState.choices.length>0; textRole: "label"; model: projectBody.cardState.choices
@@ -1014,6 +1014,7 @@ ColumnLayout {
         property int requestedPage: 0
         property int failedPage: -1
         property bool manualMore: false
+        property bool queryOutdated: false
         readonly property bool initialPending: pending && requestedPage===0
         property string errorNotice: ""
         property var results: []
@@ -1037,7 +1038,7 @@ ColumnLayout {
             photoIndex=-1; photoSource=""; photoPending=false
         }
         function chooseProject(retry) {
-            if(!currentScope() || initialPending) return
+            if(!currentScope() || initialPending || queryOutdated) return
             const key=choice?.id || ""
             if(!/^[A-Za-z0-9]{8}$/.test(key)) { clearProject(); return }
             const version=cacheMode ? choice.pinnedVersion || "" : ""
@@ -1054,7 +1055,7 @@ ColumnLayout {
         }
         function websiteError(message) { projectError=message }
         function projectResult(data) {
-            if(!visible || !projectPending || !projectKey || (data.project && data.project!==projectKey)) return
+            if(!visible || queryOutdated || !projectPending || !projectKey || (data.project && data.project!==projectKey)) return
             projectPending=false; projectError=data.error || ""; details=data; choices=data.versions || []
             searchDetails.resetVersion(false)
             if(captions.length) showPhoto(0)
@@ -1069,7 +1070,7 @@ ColumnLayout {
             photoPending=false; photoSource=source
         }
         function reviewVersion() {
-            if(!visible || !forMods || initialPending || projectPending || !searchDetails.versionChoice) return
+            if(!visible || !forMods || queryOutdated || initialPending || projectPending || !searchDetails.versionChoice) return
             reviewedVersion=Object.assign({},searchDetails.versionChoice,{title: details.title || ""})
             modReview.open()
             startReview()
@@ -1092,7 +1093,7 @@ ColumnLayout {
                 "Обнаружено несовпадение или конфликт зависимостей. Установка остановлена."
         }
         function installVersion() {
-            if(forMods || !currentScope() || initialPending || projectPending || !searchDetails.versionChoice) return
+            if(forMods || !currentScope() || queryOutdated || initialPending || projectPending || !searchDetails.versionChoice) return
             if(!view.libraryModel.installModrinthPreview(packSnapshot,kindSnapshot,searchDetails.versionChoice.id)) {
                 projectError=view.libraryModel.jobNotice
                 return
@@ -1139,13 +1140,14 @@ ColumnLayout {
             if(!currentScope() || cacheMode===local) return
             view.libraryModel.clearModrinthSearch(packSnapshot,kindSnapshot)
             cacheMode=local
+            resetResults()
             pending=false
             request(0)
         }
         function request(target) {
             if(!currentScope() || target<0 || target>249 || (target>0 && (pending || target!==page+1))) return
             debounce.stop()
-            if(target===0) resetResults()
+            if(target===0) queryOutdated=true
             requestedPage=target; pending=true; failedPage=-1; errorNotice=""
             const started=cacheMode ? view.libraryModel.searchCachedMods(packSnapshot,searchField.text,target) :
                 view.libraryModel.searchModrinthContent(packSnapshot,kindSnapshot,searchField.text,target)
@@ -1153,7 +1155,7 @@ ColumnLayout {
                 searchResult({error: view.libraryModel.jobNotice || "Каталог не ответил."})
         }
         function tryAppend() {
-            if(!currentScope() || !hasNext || pending || failedPage>=0 || manualMore || page>=249 ||
+            if(!currentScope() || queryOutdated || !hasNext || pending || failedPage>=0 || manualMore || page>=249 ||
                resultsList.height<=0 || resultsList.contentHeight-(resultsList.contentY-resultsList.originY)-resultsList.height>105) return
             request(page+1)
         }
@@ -1162,7 +1164,9 @@ ColumnLayout {
             pending=false; searched=true
             errorNotice=data.error || ""
             if(errorNotice) { failedPage=requestedPage; return }
-            failedPage=-1; page=requestedPage
+            const target=requestedPage
+            if(target===0) resetResults()
+            queryOutdated=false; searched=true; failedPage=-1; page=target
             const existing=results.length
             const next=results.slice()
             const hits=data.rows || []
@@ -1181,7 +1185,7 @@ ColumnLayout {
             if(currentScope()) chooseProject(false)
             if(!manualMore) Qt.callLater(tryAppend)
         }
-        Timer { id: debounce; interval: 350; onTriggered: modrinthSearch.request(0) }
+        Timer { id: debounce; interval: 300; onTriggered: modrinthSearch.request(0) }
         onOpened: {
             searchField.forceActiveFocus()
             if(packSnapshot) request(0)
@@ -1192,7 +1196,7 @@ ColumnLayout {
             resetResults()
             packSnapshot=""; gameSnapshot=""; kindSnapshot=0; loaderSnapshot=""; cacheMode=false
             searchField.clear()
-            pending=false
+            pending=false; queryOutdated=false
         }
         Connections {
             target: view.libraryModel
@@ -1223,10 +1227,11 @@ ColumnLayout {
             Rectangle {
                 x: 18; y: 15; width: 40; height: 40; radius: 10
                 color: view.theme[17]; border.color: view.theme[6]
-                LibraryGlyph { anchors.centerIn: parent; name: modrinthSearch.forMods ? "Cube" : modrinthSearch.kindSnapshot===3 ? "Sun" : "Layers"; ink: view.theme[14] }
+                LibraryGlyph { anchors.centerIn: parent; name: "ModrinthMark"; ink: view.theme[16] }
             }
             Action { anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 11; implicitWidth: 32; implicitHeight: 30
                 text: "×"; Accessible.name: "Закрыть"; onClicked: modrinthSearch.close() }
+            Note { x: 69; y: 27; text: "Modrinth"; font.pixelSize: 13; color: view.theme[16] }
             Head { anchors.left: parent.left; anchors.leftMargin: 18; y: 71; text: modrinthSearch.forMods ? "Скачать моды" : "Каталог Modrinth"; font.pixelSize: 21 }
         }
         contentItem: ColumnLayout {
@@ -1295,7 +1300,8 @@ ColumnLayout {
                             onTextEdited: {
                                 if(!modrinthSearch.currentScope()) return
                                 view.libraryModel.clearModrinthSearch(modrinthSearch.packSnapshot,modrinthSearch.kindSnapshot)
-                                modrinthSearch.resetResults()
+                                if(modrinthSearch.projectKey) view.libraryModel.clearModrinthPreview(modrinthSearch.packSnapshot,modrinthSearch.kindSnapshot)
+                                modrinthSearch.queryOutdated=true; modrinthSearch.requestedPage=0
                                 modrinthSearch.pending=true
                                 debounce.restart()
                             }
@@ -1303,6 +1309,7 @@ ColumnLayout {
                         }
                         ListView {
                             id: resultsList; objectName: "packContentModrinthSearchResults"
+                            enabled: !modrinthSearch.queryOutdated
                             Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
                             model: catalogueRows; keyNavigationEnabled: true
                             onContentYChanged: Qt.callLater(modrinthSearch.tryAppend)
@@ -1375,6 +1382,7 @@ ColumnLayout {
                     color: view.theme[3]; border.color: view.theme[5]
                     ScrollView {
                         id: detailScroll
+                        enabled: !modrinthSearch.queryOutdated
                         anchors.fill: parent; anchors.margins: 13; clip: true
                         contentWidth: availableWidth
                         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -1409,7 +1417,7 @@ ColumnLayout {
                 Action {
                     objectName: "packContentModrinthSearchProject"
                     text: modrinthSearch.forMods ? "Проверить версию" : "Установить версию"; highlightedAction: true
-                    enabled: !modrinthSearch.initialPending && !modrinthSearch.projectPending && !!searchDetails.versionChoice
+                    enabled: !modrinthSearch.queryOutdated && !modrinthSearch.initialPending && !modrinthSearch.projectPending && !!searchDetails.versionChoice
                     onClicked: modrinthSearch.forMods ? modrinthSearch.reviewVersion() : modrinthSearch.installVersion()
                 }
             }

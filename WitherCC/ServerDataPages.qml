@@ -100,7 +100,7 @@ ColumnLayout {
         color: view.theme[14]; placeholderTextColor: view.theme[15]; selectByMouse: true
         background: Rectangle { radius: 8; color: view.theme[11]; border.color: parent.activeFocus ? view.theme[16] : view.theme[5] }
     }
-    component Select: ComboBox {
+    component Select: WpfSettingsChoice { theme: view.theme;
         Layout.fillWidth: true; Layout.minimumWidth: 130; implicitHeight: 32
         palette.button: view.theme[11]; palette.window: view.theme[3]; palette.base: view.theme[3]
         palette.buttonText: view.theme[14]; palette.text: view.theme[14]

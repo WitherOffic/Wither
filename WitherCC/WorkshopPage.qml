@@ -16,9 +16,14 @@ ColumnLayout {
     }
     Copy { text: page.shop.live ? "Примеряй бесплатно. Баланс и коллекцию подтверждает Wither." : "Примеряй бесплатно. Покупки в предпросмотре не тратят настоящие монеты." }
     RowLayout {
-        Layout.fillWidth: true; visible: page.shop.live && (!page.shop.loaded || !!page.shop.service?.shopNotice)
-        Copy { text: page.shop.service?.shopNotice || "Мастерская не загружена."; Layout.fillWidth: true }
+        Layout.fillWidth: true; visible: page.shop.live && (page.shop.artOnly || !!page.shop.service?.shopNotice)
+        Copy { text: page.shop.service?.shopNotice || (page.shop.loaded ? "Сервер не вернул предложения." : "Мастерская не загружена."); Layout.fillWidth: true }
         WButton { theme: page.theme; text: "Обновить"; enabled: !page.shop.busy; onClicked: page.shop.service?.watchShop(true) }
+    }
+    Copy {
+        objectName: "workshopArtOnlyNotice"
+        visible: page.shop.artOnly
+        text: "Доступен просмотр оформлений. Покупки и коллекция появятся после загрузки витрины."
     }
     GridLayout {
         id: grid
@@ -125,7 +130,7 @@ ColumnLayout {
             }
             RowLayout {
                 Layout.fillWidth: true
-                ComboBox {
+                WpfSettingsChoice { theme: page.theme;
                     model: page.dialog.rarities; currentIndex: page.dialog.rarity
                     Layout.preferredWidth: 175
                     palette.buttonText: page.theme[14]
@@ -136,7 +141,7 @@ ColumnLayout {
             }
             Copy {
                 visible: !offers.count
-                text: page.dialog.slot>=3 ? "В этой категории пока нет перенесённых предложений." : "В этой категории ничего не найдено."
+                text: page.shop.artOnly && page.dialog.collection ? "Коллекция пока недоступна: нужны данные Wither." : page.dialog.slot>=3 ? "В этой категории пока нет перенесённых предложений." : "В этой категории ничего не найдено."
             }
             GridView {
                 id: offers
@@ -169,7 +174,7 @@ ColumnLayout {
                             Copy { text: page.dialog.rarities[tile.modelData.rarity]; font.pixelSize: 10 }
                             Title { text: tile.modelData.title; elide: Text.ElideRight; wrapMode: Text.NoWrap; font.pixelSize: 12 }
                             Copy {
-                                text: tile.mine ? (tile.worn ? "На профиле" : "В коллекции") :
+                                text: page.shop.artOnly ? "Предпросмотр" : tile.mine ? (tile.worn ? "На профиле" : "В коллекции") :
                                       (tile.modelData.price===null ? "Награда" : tile.modelData.price+" монет")+" · ур. "+tile.modelData.level
                                 font.pixelSize: 10; elide: Text.ElideRight; wrapMode: Text.NoWrap
                             }
@@ -183,6 +188,7 @@ ColumnLayout {
                                     onClicked: page.dialog.tryOffer(tile.modelData.id)
                                 }
                                 WButton {
+                                    visible: !page.shop.artOnly
                                     theme: page.theme; font.pixelSize: 11; leftPadding: 7; rightPadding: 7; implicitHeight: 27
                                     text: tile.worn ? "Надето" : tile.mine ? "Надеть" : tile.modelData.price===null ? "Награда" : tile.modelData.level>page.shop.level ? "Ур. " + tile.modelData.level : tile.modelData.price>page.shop.coins ? "Мало монет" : "Купить"
                                     enabled: !!page.shop.account && !page.shop.busy && !tile.worn && (tile.mine || page.shop.canBuy(tile.modelData.id))
