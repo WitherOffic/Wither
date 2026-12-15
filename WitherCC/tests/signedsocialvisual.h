@@ -85,18 +85,26 @@ inline int localZipRoundtrip(QQuickWindow *window,QQuickItem *center,WitherTimeF
        submit->property("enabled").toBool() || !QMetaObject::invokeMethod(entry,"submit") ||
        library->sharedImportBusy() || library->total()!=count+1) return 206;
     QString imported;
+    const auto previousPage=window->property("currentPage");
     QMetaObject::Connection connected=QObject::connect(library,&Library::sharedImportFinished,window,
         [&](const QString &value,const QString &){imported=value;});
     const bool ready=entry->setProperty("packName","ZIP fixture restored") &&
         QMetaObject::invokeMethod(trust,"click") && click(submit);
-    for(int i=0;ready && i<100 && library->sharedImportBusy();++i) wait(30);
+    auto *libraryPage=find("libraryPage");
+    const auto background=libraryPage?qmlValue(libraryPage->property("backgroundArchive")).toMap():QVariantMap{};
+    const bool dispatched=library->sharedImportBusy() && libraryPage &&
+        libraryPage->property("backgroundArchiveActive").toBool() &&
+        background.value("title").toString()=="ZIP fixture restored" &&
+        window->property("currentPage")==previousPage;
+    for(int i=0;ready && i<100 && (library->sharedImportBusy() || entry->property("visible").toBool());++i) wait(30);
     QObject::disconnect(connected);
-    if(!ready || library->sharedImportBusy() || imported.isEmpty() || imported==id || library->total()!=count+2 ||
+    if(!ready || !dispatched || library->sharedImportBusy() || imported.isEmpty() || imported==id || library->total()!=count+2 ||
        !fixture.valid || fixture.chatSends || fixture.relayChunks || fixture.relayCompletes) return 207;
     const auto restored=library->ensurePackFolder(imported);
     QFile config(restored+"/game/config/sample.txt");
     if(restored.isEmpty() || !config.open(QIODevice::ReadOnly) || config.readAll()!="local ZIP contents" ||
-       QFile::exists(restored+"/game/saves/test/private.txt") || window->property("currentPage")!="library") return 208;
+       QFile::exists(restored+"/game/saves/test/private.txt") || window->property("currentPage")!=previousPage ||
+       entry->property("visible").toBool()) return 208;
     std::puts("Friends ZIP: real activity buttons, cancel, trust gate, local export/import, preserved config, excluded world; no relay writes.");
     return 0;
 }

@@ -21,9 +21,12 @@ int main(int argc,char **argv) {
         if(bridgeMode) {
             const auto directory=value("-cp").section(QDir::listSeparator(),0,0);
             QFile bytecode(QDir(directory).filePath("dev/wither/offline/WitherOfflineNameBridge.class"));
-            if(args.value(args.indexOf("dev.wither.offline.WitherOfflineNameBridge")+1)!="040104360438043a005f003100300031" ||
+            const auto entry=args.value(args.indexOf("dev.wither.offline.WitherOfflineNameBridge")+2);
+            if((entry!="net.minecraft.client.main.Main" && entry!="net.fabricmc.loader.impl.launch.knot.KnotClient") ||
+               args.value(args.indexOf("dev.wither.offline.WitherOfflineNameBridge")+1)!="040104360438043a005f003100300031" ||
+               args.value(args.indexOf("dev.wither.offline.WitherOfflineNameBridge")-1)!="-Dfile.encoding=UTF-8" ||
                value("--username")!="WitherOfflinePlaceholder" || !bytecode.open(QIODevice::ReadOnly) ||
-               QCryptographicHash::hash(bytecode.readAll(),QCryptographicHash::Sha256).toHex()!="f4632ffe431380c30924e70e3cf272ada0823a51ad9c20993893a36373680e93") return 25;
+               QCryptographicHash::hash(bytecode.readAll(),QCryptographicHash::Sha256).toHex()!="9bcca8e1c1d8d572c4660c7c65cae6b3c1c65dd1bd523996e9d23a5c054c9b59") return 25;
         }
         const bool cyrillic=bridgeMode || value("--username")==russian;
         if((!cyrillic && value("--username")!="Local_Wither") || value("--accessToken")!="0" ||
@@ -112,7 +115,8 @@ int main(int argc,char **argv) {
 #ifdef Q_OS_WIN
         if(args.contains("--russian")) {
             if(process.startOffline(offline,nick)) return 35; // Unverified loader must not receive a mangled name.
-            offline.mainClass="net.minecraft.client.main.Main";
+            offline.mainClass=args.contains("--fabric") ? "net.fabricmc.loader.impl.launch.knot.KnotClient"
+                                                       : "net.minecraft.client.main.Main";
             offline.jvm<<"-cp"<<"fixture-classpath";
         }
 #endif

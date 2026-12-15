@@ -1,4 +1,5 @@
 #include "packmodjournal_p.h"
+#include "packmodprovenance.h"
 #include "worldzip.h"
 #include <QDirIterator>
 #include <QJsonObject>
@@ -354,6 +355,8 @@ Recovery resumeCleanup(const QString &dir,const QString &pack,const ContentTrans
     if (replay.cancelled()) return {"cancelled",dir};
     int removed = 0;
     for (auto &group : replay.groups) if (group->remove && !group->done) {
+        if (!PackModProvenance::preserve(dir,pack,QFileInfo(group->path).fileName(),group->saved,group->entries))
+            return {"retry",group->path,{},0,removed};
         if (!replay.erase(*group,progress)) return {"retry",group->path,{},0,removed};
         ++removed;
     }

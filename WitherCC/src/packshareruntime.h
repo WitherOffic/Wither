@@ -3,7 +3,8 @@
 
 namespace PackShareRuntime {
 inline bool splitArchive(const QString &format) {
-    return format==QStringLiteral("Wither") || format==QStringLiteral("WpfContent");
+    return format==QStringLiteral("Wither") || format==QStringLiteral("WpfContent") ||
+           format==QStringLiteral("Prism") || format==QStringLiteral("LocalZip");
 }
 inline bool separateArchiveRuntime(const QString &format) {
     return splitArchive(format) || format==QStringLiteral("Modrinth");

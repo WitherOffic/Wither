@@ -3,6 +3,7 @@
 #include "minecraftauthcontroller.h"
 #include "relayreceive.h"
 #include "chatpage.h"
+#include <QElapsedTimer>
 
 class Library;
 class ScreenshotGallery;
@@ -376,6 +377,8 @@ private:
     bool friendsOpen_=false,friendsNeedsSession_=false, startupRosterRequested_=false;
     QDateTime friendsSharingConfirmedUntil_;
     QVariantMap friendsRoster_;
+    QElapsedTimer friendsRosterAge_;
+    QTimer friendsRosterExpiry_;
     QString friendsNotice_;
     QUuid chatPeer_;
     QVariantList chatLines_;

@@ -17,6 +17,7 @@ Item {
     required property bool selected
     property bool winter: false
     property bool checkLocal: false
+    property bool missingArchiveFiles: false
     property bool installLocal: false
     property bool clientBlocked: false
     property bool playLocal: false
@@ -24,6 +25,9 @@ Item {
     required property bool motion
     required property int jobStage
     required property int jobProgress
+    property bool coverProgress: jobStage === 2
+    property bool allowJobCancel: true
+    property string cancelJobLabel: "Отменить установку " + title
     required property string jobText
     required property string jobBadge
     signal prepare()
@@ -56,11 +60,19 @@ Item {
         contentItem: ColumnLayout {
             spacing: 0
             Rectangle {
+                id: coverFrame
                 Layout.fillWidth: true; Layout.preferredHeight: footer.stacked ? 66 : 82
+                property real revealed: card.coverProgress ? Math.max(0, Math.min(1, card.jobProgress/100)) : 1
+                readonly property real revealPixels: width * revealed
+                Behavior on revealed {
+                    enabled: card.coverProgress && tile.animateCard
+                    NumberAnimation { duration: 230; easing.type: Easing.OutCubic }
+                }
                 color: card.theme[11]
                 radius: 11; topLeftRadius: 11; topRightRadius: 11; bottomLeftRadius: 0; bottomRightRadius: 0
                 clip: true
                 Image {
+                    id: coverColor
                     // Same focal point as LibraryCoverCrop.Convert in WPF.
                     width: Math.max(parent.width,parent.height*implicitWidth/Math.max(1,implicitHeight))
                     height: Math.max(parent.height,parent.width*implicitHeight/Math.max(1,implicitWidth))
@@ -70,6 +82,20 @@ Item {
                     fillMode: Image.Stretch
                     scale: tile.hovered && tile.animateCard ? 1.045 : 1
                     Behavior on scale { enabled: tile.animateCard; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                }
+                Item {
+                    objectName: "libraryCoverPendingShade"
+                    x: coverFrame.revealPixels
+                    width: Math.max(0, coverFrame.width-x); height: coverFrame.height
+                    visible: card.coverProgress && width > 0 && grayCover.status === Image.Ready
+                    clip: true
+                    Image {
+                        id: grayCover
+                        x: coverColor.x-parent.x; y: coverColor.y
+                        width: coverColor.width; height: coverColor.height; scale: coverColor.scale
+                        source: card.coverProgress ? "image://witherbanner/card-gray/" + (card.cover || "java") : ""
+                        asynchronous: true; sourceSize.width: 480; fillMode: Image.Stretch
+                    }
                 }
                 Rectangle {
                     anchors.fill: parent
@@ -102,14 +128,25 @@ Item {
                     background: Rectangle { radius: 7; color: card.theme[13]; border.color: card.theme[6] }
                 }
                 Rectangle {
-                    visible: card.jobStage === 2
+                    objectName: "libraryCoverProgress"
+                    visible: card.coverProgress
                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                    height: 4; color: card.theme[11]
+                    anchors.bottomMargin: 5
+                    height: 4; radius: height/2; color: Qt.alpha(card.theme[11], .86)
                     Rectangle {
-                        id: jobFill
-                        width: parent.width*Math.max(0,Math.min(100,card.jobProgress))/100
-                        height: parent.height; color: card.theme[16]
-                        Behavior on width { enabled: tile.animateCard && jobFill.visible; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        objectName: "libraryCoverProgressFill"
+                        width: coverFrame.revealPixels
+                        visible: width > 0; height: parent.height; radius: Math.min(width, height)/2
+                        color: card.theme[16]
+                        Rectangle {
+                            anchors.right: parent.right; anchors.bottom: parent.bottom
+                            width: Math.min(parent.width,56); height: parent.height
+                            radius: Math.min(width,height)/2
+                            gradient: Gradient { orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: Qt.alpha(card.theme[16],0) }
+                                GradientStop { position: 1; color: Qt.lighter(card.theme[16],1.28) }
+                            }
+                        }
                     }
                 }
                 Label {
@@ -177,8 +214,9 @@ Item {
                     WButton {
                         id: primary
                         objectName: "libraryPackCardPrimary"
-                        theme: card.theme; text: card.checkLocal ? (card.gameRunning ? "Игра идёт" : card.playLocal ? "Играть" : card.installLocal ? "Подготовить" : "Проверить") : card.prepared ? "Играть" : "Подготовить"
+                        theme: card.theme; text: card.checkLocal ? (card.missingArchiveFiles ? "Доп. файлы" : card.gameRunning ? "Игра идёт" : card.playLocal ? "Играть" : card.installLocal ? "Подготовить" : "Проверить") : card.prepared ? "Играть" : "Подготовить"
                         wpfGlyph: !card.checkLocal ? "Play" : ""
+                        Accessible.name: card.missingArchiveFiles ? "Недостающие файлы сборки" : text
                         highlightedAction: true; visible: !card.selected || card.prepared || card.playLocal; enabled: !card.gameRunning && !card.clientBlocked
                         readonly property real fullCaptionWidth: Math.ceil(primaryMetrics.advanceWidth(text)) +
                             leftPadding + rightPadding + (wpfGlyph ? 22 : 0)
@@ -209,8 +247,9 @@ Item {
                     WButton {
                         objectName: "libraryCancelInstall"
                         theme: card.theme; text: "×"; implicitHeight: 27; width: 31
-                        enabled: card.jobStage === 1 || card.jobStage === 2
-                        Accessible.name: "Отменить установку " + card.title
+                        visible: card.jobStage === 1 || card.jobStage === 2
+                        enabled: visible && card.allowJobCancel
+                        Accessible.name: card.cancelJobLabel
                         onClicked: card.cancelJob()
                     }
                 }

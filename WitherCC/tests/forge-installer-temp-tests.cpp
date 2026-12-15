@@ -47,6 +47,12 @@ int main(int argc,char **argv) {
         if(!ForgeClientCache::obtain(path,recipe,cacheTransfer,false,fetch).isEmpty() || network!=1 ||
            !ForgeClientCache::obtain(path,recipe,cacheTransfer,true,[&]{++network;return spoiled;}).isEmpty() || network!=2 ||
            ForgeClientCache::obtain(path,recipe,cacheTransfer,true,fetch)!=known || network!=3) return 33;
+        const auto fresh=path+".stage", corruptCopy=path+".corrupt";
+        if(!write(corruptCopy,spoiled) ||
+           ForgeClientCache::prepare(fresh,path,recipe,cacheTransfer,fetch)!=known || network!=3 ||
+           ForgeClientCache::readVerified(fresh,recipe,cacheTransfer)!=known ||
+           ForgeClientCache::prepare(path+".retry",corruptCopy,recipe,cacheTransfer,fetch)!=known || network!=4)
+            return 38;
     }
     if(ForgeClientCache::pin("1.20.1","47.4.13","NeoForge").size ||
        ForgeClientCache::pin("1.21.1","21.1.209","Forge").size ||

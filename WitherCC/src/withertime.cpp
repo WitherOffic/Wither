@@ -27,6 +27,7 @@
 #include <utility>
 
 namespace {
+constexpr int FriendsRosterFreshMs=30000;
 struct VerifiedSnapshot { WitherHttp::Result profile,community; };
 struct Snapshot {
     std::optional<WitherHttp::Session> session;
@@ -49,6 +50,15 @@ WitherTime::WitherTime(MinecraftAuthController &auth,WitherHttp::Api api,QObject
     connect(&receiptTimer_,&QTimer::timeout,this,&WitherTime::markViewed);
     friendsPoll_.setSingleShot(true);
     connect(&friendsPoll_,&QTimer::timeout,this,&WitherTime::refreshFriends);
+    friendsRosterExpiry_.setSingleShot(true);
+    friendsRosterExpiry_.setTimerType(Qt::PreciseTimer);
+    connect(&friendsRosterExpiry_,&QTimer::timeout,this,[this]{
+        if(friendsOpen_) return;
+        friendsRosterAge_.invalidate();
+        friendsRoster_.clear();
+        watchRosterPortraits({});
+        emit friendsChanged();
+    });
     presencePoll_.setSingleShot(true);
     connect(&presencePoll_,&QTimer::timeout,this,&WitherTime::pulseBackgroundPresence);
     connect(&poll_,&QTimer::timeout,this,&WitherTime::fetch);
@@ -232,6 +242,8 @@ void WitherTime::reset() {
     if(friendsTask_) friendsTask_->cancel();
     friendsTask_.reset();
     friendsRoster_.clear();
+    friendsRosterAge_.invalidate();
+    friendsRosterExpiry_.stop();
     clearChat();
     if(pendingSendOwner_!=owner_) {
         pendingSends_.clear();
@@ -289,7 +301,12 @@ void WitherTime::watchFriends(bool open) {
         presencePoll_.stop();
         if(presenceTask_) presenceTask_->cancel();
         presenceTask_.reset();
-        refreshFriends();refreshRequests();refreshGameInvitations();
+        friendsRosterExpiry_.stop();
+        const auto remaining=friendsRosterAge_.isValid() && friendsRoster_.contains("sharing")
+            ? FriendsRosterFreshMs-friendsRosterAge_.elapsed() : 0;
+        if(remaining>0 && !friendsTask_) friendsPoll_.start(int(remaining));
+        else refreshFriends();
+        refreshRequests();refreshGameInvitations();
     }
     else {
         watchPackCode(false);
@@ -304,11 +321,10 @@ void WitherTime::watchFriends(bool open) {
         friendsNeedsSession_=false;
         friendsPoll_.stop();
         scheduleBackgroundPresence(0);
-        if(friendsTask_) friendsTask_->cancel();
-        friendsTask_.reset();
-        friendsRoster_.clear();
+        // Keep the same-account roster briefly and let an in-flight refresh finish.
+        if(friendsRosterAge_.isValid())
+            friendsRosterExpiry_.start(int(qMax<qint64>(0,FriendsRosterFreshMs-friendsRosterAge_.elapsed())));
         clearChat();
-        friendsNotice_.clear();
         emit friendsChanged();
     }
 }
@@ -432,7 +448,7 @@ void WitherTime::refreshFriends() {
         const auto response=watcher->result();
         const auto &result=response.wire;
         watcher->deleteLater();
-        if(friendsTask_!=task || (!friendsOpen_ && !startup) || !trackingAllowed() || owner!=owner_ || task->cancelled()) return;
+        if(friendsTask_!=task || !trackingAllowed() || owner!=owner_ || task->cancelled()) return;
         friendsTask_.reset();
         const auto parsed=result.ok ? parseFriendsRoster(result.body) : std::nullopt;
         // A read already in flight at the time of a mutation cannot reconfirm sharing.
@@ -449,12 +465,16 @@ void WitherTime::refreshFriends() {
                 }
             }
             friendsRoster_.insert("friends",rows);
+            friendsRosterAge_.start();
+            if(!friendsOpen_) friendsRosterExpiry_.start(FriendsRosterFreshMs);
             if(!friendActionTask_ && parsed->value("sharing").toBool())
                 friendsSharingConfirmedUntil_=QDateTime::currentDateTimeUtc().addSecs(60);
         }
         else {
             // Do not continue to show old presence/statistics after they can have been hidden.
             friendsRoster_.clear();
+            friendsRosterAge_.invalidate();
+            friendsRosterExpiry_.stop();
             friendsNotice_=tr("Не удалось обновить список друзей.");
         }
         if(result.status==401 && session_ && session_->token==used) session_.reset();

@@ -10,10 +10,11 @@ Item {
     required property var prefs
     required property var themeNames
     required property var bridge
+    property string uninstallNotice: ""
     required property var diagnostics
     property int tab: 0
     property string versionLabel: ""
-    readonly property var updateCheck: bridge.launcherUpdates
+    property var updateCheck: bridge.launcherUpdates
     property bool motion: true
     readonly property alias headingShift: settingsHeadingMotion
     readonly property bool light: Qt.colorEqual(theme[16],"#00695e")
@@ -261,7 +262,8 @@ Item {
                     Choice {
                         objectName: "settingsTheme"; Accessible.name: settings.tr("WitherThemeTitle")
                         readonly property var englishBase: ["Lilac Twilight","Glacier Glass","Pine Moss","Ocean Tide · light","Obsidian"]
-                        model: settings.en ? (prefs.seasonalAvailable ? englishBase.concat([prefs.selectedSeasonNameEn]) : englishBase) : settings.themeNames
+                        readonly property var baseNames: settings.en ? englishBase : settings.themeNames.slice(0,prefs.seasonalIndex)
+                        model: prefs.seasonalAvailable ? baseNames.concat([prefs.seasonChoiceLabel(settings.en)]) : baseNames
                         currentIndex: prefs.appearanceDraftIndex
                         onActivated: i => prefs.chooseAppearanceTheme(i)
                     }
@@ -322,7 +324,7 @@ Item {
                     onClicked: settings.updateCheck.check()
                 }
                 Command {
-                    visible: [9,13].includes(settings.updateCheck?.state)
+                    visible: [9,13].includes(settings.updateCheck?.state) && typeof settings.updateCheck?.cancelPreparation === "function"
                     text: settings.words("Отменить подготовку","Cancel preparation")
                     implicitHeight: 32
                     onClicked: settings.updateCheck.cancelPreparation()
@@ -354,6 +356,53 @@ Item {
             Flow { Layout.fillWidth: true; Layout.topMargin: 12; spacing: 7
                 Command { glyph: "Link"; text: settings.tr("L39"); onClicked: info.show("sources",text) }
                 Command { glyph: "File"; text: settings.tr("LicensesTitle"); onClicked: info.show("licenses",text) }
+                Command {
+                    objectName: "settingsOpenManagedUninstaller"
+                    visible: !!settings.bridge.managedUninstallAvailable
+                    text: settings.words("Удалить лаунчер","Uninstall launcher")
+                    style: "reset"
+                    onClicked: { settings.uninstallNotice = ""; uninstallConfirm.open() }
+                }
+            }
+            Note { visible: !!settings.uninstallNotice; text: settings.uninstallNotice; textFormat: Text.PlainText }
+        }
+    }
+    WDialog {
+        id: uninstallConfirm
+        objectName: "settingsUninstallConfirm"
+        theme: settings.theme
+        modal: true
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(465, parent ? parent.width - 26 : 465)
+        closePolicy: Popup.NoAutoClose
+        title: settings.words("Удаление Wither","Uninstall Wither")
+        contentItem: ColumnLayout {
+            spacing: 10
+            Note {
+                text: settings.words("Если сборка открыта, Wither закроет игру. Сначала сохрани мир. Локальный сервер получит команду остановки. Какие файлы удалять, ты подтвердишь в следующем окне.",
+                                     "Save your world first. Wither will close its game and stop its local server. Confirm which files to delete in the next window.")
+            }
+            Note {
+                text: settings.uninstallNotice || settings.bridge.managedUninstallNotice || ""
+                textFormat: Text.PlainText
+                visible: !!text
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Command {
+                    text: settings.words("Отмена","Cancel")
+                    enabled: !settings.bridge.managedUninstallBusy
+                    onClicked: uninstallConfirm.close()
+                }
+                Command {
+                    style: "reset"
+                    text: settings.words("Закрыть игру и продолжить","Close game and continue")
+                    enabled: !settings.bridge.managedUninstallBusy
+                    onClicked: settings.uninstallNotice = settings.bridge.openManagedUninstaller() ? "" :
+                        settings.words("Не удалось запустить удаление Wither.","Could not start the Wither uninstaller.")
+                }
             }
         }
     }

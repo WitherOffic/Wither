@@ -72,6 +72,16 @@ PlaytimeProof::ProcessWitness::~ProcessWitness() { if(handle_) CloseHandle(handl
 bool PlaytimeProof::ProcessWitness::alive() const {
     return handle_ && WaitForSingleObject(handle_,0)==WAIT_TIMEOUT;
 }
+bool PlaytimeProof::ProcessWitness::stopForConfirmedUninstall() const {
+    if(!alive()) return true;
+    const auto target=OpenProcess(PROCESS_TERMINATE|PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,fingerprint_.pid);
+    if(!target) return !alive();
+    const auto close=qScopeGuard([&]{CloseHandle(target);});
+    const auto current=inspect(target,uptimeMs());
+    if(!current || current->pid!=fingerprint_.pid || current->creation100ns!=fingerprint_.creation100ns ||
+       !equalWindowsPath(current->image,fingerprint_.image)) return !alive();
+    return TerminateProcess(target,1) || !alive();
+}
 std::optional<quint64> PlaytimeProof::ProcessWitness::exitTime100ns() const {
     if(!handle_ || WaitForSingleObject(handle_,0)!=WAIT_OBJECT_0) return {};
     FILETIME start{},exit{},cpu{},kernel{};
@@ -92,6 +102,7 @@ std::unique_ptr<PlaytimeProof::ProcessWitness> PlaytimeProof::ProcessWitness::la
 std::unique_ptr<PlaytimeProof::ProcessWitness> PlaytimeProof::ProcessWitness::recover(const Fingerprint &) { return {}; }
 PlaytimeProof::ProcessWitness::~ProcessWitness() = default;
 bool PlaytimeProof::ProcessWitness::alive() const { return false; }
+bool PlaytimeProof::ProcessWitness::stopForConfirmedUninstall() const { return false; }
 std::optional<quint64> PlaytimeProof::ProcessWitness::exitTime100ns() const { return {}; }
 std::optional<int> PlaytimeProof::ProcessWitness::exitCode() const { return {}; }
 #endif

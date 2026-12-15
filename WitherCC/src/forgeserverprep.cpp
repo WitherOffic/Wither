@@ -339,7 +339,7 @@ QList<QByteArray> neoPins(const QString &build) {
             patched.value(build)};
 }
 bool verifyFiles(const QString &root,const Documents &docs,const QString &build,const QString &family,
-                 ContentTransfer &task,QJsonObject &checks,QStringList &libs,QString &error) {
+                 ContentTransfer &task,QJsonObject &checks,QStringList &libs,QString &error,bool *damagedLibrary=nullptr) {
     const auto id=docs.version["id"].toString();
     const auto profilePath="versions/"+id+"/"+id+".json";
     const QFileInfo metadata(QDir(root).filePath(profilePath));
@@ -351,8 +351,16 @@ bool verifyFiles(const QString &root,const Documents &docs,const QString &build,
     QSet<QString> keys;
     qint64 budget=1024LL*1024*1024;
     const auto verify=[&](const QString &rel,qint64 size,const QString &sha) {
-        if(rel.isEmpty() || size<=0 || size>256LL*1024*1024 || keys.contains(rel.toCaseFolded()) ||
-           PackReadiness::check(root,rel,size,sha,budget,task)!=PackReadiness::Match) return false;
+        if(!PackReadiness::safeRelative(rel) || !PackReadiness::sha1(sha) || size<=0 ||
+           size>256LL*1024*1024 || keys.contains(rel.toCaseFolded())) return false;
+        const auto state=PackReadiness::check(root,rel,size,sha,budget,task);
+        if(state!=PackReadiness::Match) {
+            if(damagedLibrary && !task.cancelled() && (state==PackReadiness::Missing || state==PackReadiness::Unreadable)) {
+                const QFileInfo target(QDir(root).filePath(rel));
+                *damagedLibrary=!PackFiles::redirected(target) && PackFiles::plainDirectoryTree(target.absolutePath());
+            }
+            return false;
+        }
         keys.insert(rel.toCaseFolded());
         checks.insert(rel,QJsonObject{{"size",size},{"sha1",sha}});
         return true;
@@ -402,7 +410,8 @@ bool cachedInstallerPresent(const QString &root,const QString &game,const QStrin
     return QFileInfo(root).isAbsolute() &&
            ForgeClientCache::present(ForgeClientCache::archivePath(root,family),ForgeClientCache::pin(game,shortBuild(game,selectedBuild),family));
 }
-std::optional<Profile> resolve(const QString &root,const QString &game,const QString &selectedBuild,ContentTransfer &task,QString &error,const QString &family,bool allowNetwork) {
+std::optional<Profile> resolve(const QString &root,const QString &game,const QString &selectedBuild,ContentTransfer &task,QString &error,const QString &family,bool allowNetwork,bool *damagedLibrary) {
+    if(damagedLibrary) *damagedLibrary=false;
     const auto build=shortBuild(game,selectedBuild);
     const auto recipe=ForgeClientCache::pin(game,build,family);
     const auto fail=[&](const QString &problem)->std::optional<Profile>{error=problem;return std::nullopt;};
@@ -437,7 +446,7 @@ std::optional<Profile> resolve(const QString &root,const QString &game,const QSt
     }
     QJsonObject checks;
     QStringList libraries;
-    if(!verifyFiles(root,docs,build,family,task,checks,libraries,error)) return std::nullopt;
+    if(!verifyFiles(root,docs,build,family,task,checks,libraries,error,damagedLibrary)) return std::nullopt;
     error.clear();
     return Profile{docs.version["id"].toString(),docs.version["mainClass"].toString(),libraries,docs.version["arguments"].toObject(),family=="NeoForge"};
 }
@@ -457,11 +466,16 @@ VanillaPrepare::Result install(const QString &game,const QString &selectedBuild,
         QTemporaryDir installer(QFileInfo(root).absolutePath()+"/.forge-client-XXXXXX");
         if(!installer.isValid()) return fail(QStringLiteral("Не удалось создать временную папку установщика Forge."));
         const auto jarPath=installer.filePath("forge-installer.jar");
-        auto error=ForgeServerPrep::fetchInstaller(game,build,family,jarPath,task);
-        if(!error.isEmpty()) return fail(error);
+        QString error;
         const auto recipe=ForgeClientCache::pin(game,build,family);
-        const auto installerBytes=ForgeClientCache::readVerified(jarPath,recipe,task);
-        if(installerBytes.isEmpty() || !ForgeClientCache::cache(ForgeClientCache::archivePath(root,family),installerBytes,recipe,task))
+        const auto previous=source.reuseRuntime.isEmpty()?QString{}:ForgeClientCache::archivePath(source.reuseRuntime,family);
+        const auto installerBytes=ForgeClientCache::prepare(ForgeClientCache::archivePath(root,family),previous,recipe,task,[&](){
+            const auto officialPath=installer.filePath("official-download.jar");
+            error=ForgeServerPrep::fetchInstaller(game,build,family,officialPath,task);
+            return error.isEmpty()?ForgeClientCache::readVerified(officialPath,recipe,task):QByteArray{};
+        });
+        if(!error.isEmpty()) return fail(error);
+        if(installerBytes.isEmpty() || task.cancelled() || !ForgeServerPrep::write(jarPath,installerBytes))
             return fail(QStringLiteral("Загрузчик не прошёл проверку или не удалось сохранить проверенную копию."));
         Documents docs;
         if(!readInstaller(jarPath,game,build,family,task,docs,error)) return fail(error);

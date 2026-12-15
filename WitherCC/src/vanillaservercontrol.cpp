@@ -756,7 +756,7 @@ bool VanillaServerControl::importModrinthLink(const QString &url) {
     watcher_.setFuture(QtConcurrent::run([dir=pendingDir_,offer,task,homes=javaHomes()]{
         const auto permitted=[&](const QUrl &url){return url==offer.archive;};
         return ServerModrinth::install(offer,dir,homes,WitherHttp::download(permitted),
-                                       WitherHttp::download(MrpackFiles::allowedUrl),*task);
+                                       WitherHttp::downloadPackFiles(MrpackFiles::allowedUrl),*task);
     }));
     return true;
 }
@@ -771,7 +771,7 @@ bool VanillaServerControl::importModrinth(const QUrl &archive) {
     task_=task;
     report(tr("Проверяю архив и подготавливаю серверную сборку…"));
     watcher_.setFuture(QtConcurrent::run([dir=pendingDir_,path,task,homes=javaHomes()]{
-        return ServerMrpack::install(path,dir,VanillaPrepare::official(),WitherHttp::download(MrpackFiles::allowedUrl),*task,homes);
+        return ServerMrpack::install(path,dir,VanillaPrepare::official(),WitherHttp::downloadPackFiles(MrpackFiles::allowedUrl),*task,homes);
     }));
     return true;
 }

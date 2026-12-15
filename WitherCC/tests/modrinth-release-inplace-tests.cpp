@@ -1,4 +1,5 @@
 #include "packreleaseinplace.h"
+#include "mrpackfiles.h"
 #include <QCoreApplication>
 #include <cstdio>
 
@@ -6,6 +7,27 @@ int main(int argc,char **argv) {
     QCoreApplication app(argc,argv);
     QTemporaryDir lab;
     if(!lab.isValid()) return 1;
+    const auto partialStage=lab.filePath("partial");
+    if(!QDir().mkpath(partialStage)) return 30;
+    const QList<QUrl> mirrors{QUrl("https://cdn.modrinth.com/fixture.jar")};
+    const QJsonObject downloadRow{{"Path","mods/fixture.jar"},{"Bytes",6},
+        {"Sha512",QString::fromLatin1(QCryptographicHash::hash("abcdef",QCryptographicHash::Sha512).toHex())}};
+    const auto downloaded=lab.filePath("published/mods/fixture.jar");
+    ContentTransfer partial;
+    partial.copied=100;
+    const ContentDownload::Source interrupted=[](const QUrl &,qint64,QIODevice &sink,ContentTransfer &) {
+        sink.write("abc",3);
+        return false;
+    };
+    if(MrpackFiles::fetch(downloadRow,mirrors,partialStage,downloaded,interrupted,partial).isEmpty() ||
+       partial.copied!=100 || partial.networkBytes!=3 || partial.downloading || partial.verifying ||
+       QFileInfo::exists(downloaded) || !QDir(partialStage).entryList(QDir::Files|QDir::Hidden).isEmpty()) return 31;
+    const ContentDownload::Source complete=[](const QUrl &,qint64,QIODevice &sink,ContentTransfer &) {
+        return sink.write("abcdef",6)==6;
+    };
+    if(!MrpackFiles::fetch(downloadRow,mirrors,partialStage,downloaded,complete,partial).isEmpty() ||
+       partial.copied!=106 || partial.networkBytes!=9 || partial.downloading || partial.verifying ||
+       QFileInfo(downloaded).size()!=6) return 32;
     const auto root=lab.filePath("owned"), before=lab.filePath("before"), after=lab.filePath("after");
     const QString id="3d958fb4-38c0-4b89-bcac-692c95ded429";
     const bool named=app.arguments().contains("--named");

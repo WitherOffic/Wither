@@ -15,6 +15,8 @@ ColumnLayout {
     required property var libraryModel
     required property string packId
     required property string packName
+    property bool compactList: false
+    property real panelHeight: 0
     readonly property bool fixture: libraryModel ? libraryModel.fixtureMode : true
     property var installedRows: []
     property double metadataRevision: 0
@@ -96,7 +98,10 @@ ColumnLayout {
         transfer=(!fixture && libraryModel && libraryModel.contentImportBusy && visible && packId && kind>0) ? libraryModel.contentTransferStatus(packId,kind) : ({})
     }
     function cancelTransfer() {
-        if (transfer.active) libraryModel.cancelContentImport(packId,kind)
+        if (transfer.active && libraryModel.cancelContentImport(packId,kind) && modDropPack===packId) {
+            modDropSkipped+=modDropPending.length
+            modDropPending=[]
+        }
         syncTransfer()
     }
     onImportingChanged: syncTransfer()
@@ -108,6 +113,90 @@ ColumnLayout {
     property int sortMode: 0
     property string selectedKey: ""
     property string notice: ""
+    property var modDropPending: []
+    property string modDropPack: ""
+    property bool modDropInFlight: false
+    property int modDropAdded: 0
+    property int modDropSkipped: 0
+    property var modDropErrors: []
+    readonly property bool canDropMods: !fixture && kind===1 && !!packId && !locked && !importing && !modDropPack
+    function modDropName(value): string {
+        const uri=String(value)
+        if (!/^file:\/\/\/[^?#]+$/i.test(uri)) return ""
+        try { return decodeURIComponent(uri.substring(uri.lastIndexOf("/")+1)) }
+        catch (_) { return "" }
+    }
+    function acceptedModFileName(value): string {
+        const name=modDropName(value)
+        return /\.jar$/i.test(name) && !/[/\\\x00-\x1f]/.test(name) ? name : ""
+    }
+    function canAcceptModDrop(files): bool {
+        if (!canDropMods || !visible || !files || !files.length || files.length>64) return false
+        for (const file of files)
+            if (acceptedModFileName(file)) return true
+        return false
+    }
+    function clearModDrop() {
+        modDropPending=[]
+        modDropPack=""
+        modDropInFlight=false
+    }
+    function reportModDropIssue(message) {
+        ++modDropSkipped
+        if (modDropErrors.length<3 && !modDropErrors.includes(message))
+            modDropErrors=modDropErrors.concat([message])
+    }
+    function beginModDrop(files): bool {
+        if (!canDropMods || !visible || !files || !files.length) return false
+        if (files.length>64) {notice="За один раз можно добавить до 64 файлов JAR."; return false}
+        modDropAdded=0; modDropSkipped=0; modDropErrors=[]
+        const items=[], names=new Set()
+        for (const file of files) {
+            const name=acceptedModFileName(file)
+            if (!name) {
+                reportModDropIssue("Поддерживаются только локальные файлы .jar.")
+                continue
+            }
+            const key=name.toLowerCase()
+            if (names.has(key)) {
+                reportModDropIssue("Повтор в списке: "+name)
+                continue
+            }
+            names.add(key)
+            items.push({file:file,name:name})
+        }
+        modDropPack=packId
+        modDropPending=items
+        continueModDrop()
+        return items.length>0
+    }
+    function continueModDrop() {
+        if (!modDropPack || modDropPack!==packId || kind!==1 || !visible || locked) {
+            clearModDrop(); return
+        }
+        if (modDropInFlight || importing) return
+        while (modDropPending.length>0) {
+            const item=modDropPending[0]
+            modDropPending=modDropPending.slice(1)
+            if (libraryModel.importPackContent(modDropPack,1,item.file)) {
+                modDropInFlight=true
+                notice="Копирую мод: "+item.name
+                return
+            }
+            reportModDropIssue(item.name+": "+(libraryModel.jobNotice || "Не удалось добавить файл."))
+        }
+        notice="Добавлено: "+modDropAdded+" · Пропущено: "+modDropSkipped+
+            (modDropErrors.length ? "\n"+modDropErrors.join("\n") : "")
+        clearModDrop()
+    }
+    function finishModDrop(id,contentKind,ok,message): bool {
+        if (contentKind!==1 || !modDropInFlight || modDropPack!==id) return false
+        modDropInFlight=false
+        if (ok) ++modDropAdded
+        else reportModDropIssue(message || "Не удалось добавить файл.")
+        Qt.callLater(continueModDrop)
+        return true
+    }
     property string pendingDelete: ""
     property string pendingPack: ""
     property int pendingKind: 0
@@ -132,12 +221,12 @@ ColumnLayout {
     spacing: 8
 
     onListingArchiveChanged: if(!listingArchive) archiveQuery=""
-    onKindChanged: { if(modrinthSearch.visible) modrinthSearch.close(); if(modrinthZip.visible) modrinthZip.close(); if(worldZipPreviewDialog.visible) worldZipPreviewDialog.close(); if(worldGitHub.visible) worldGitHub.close(); if(modAuditDialog.visible) modAuditDialog.close(); if(confirmation.visible) confirmation.close(); pendingDelete=""; selectedKey=""; installedRows=[]; sortMode=0; notice=""; listingArchive=false; refresh() }
-    onVisibleChanged: { if(!visible && modrinthSearch.visible) modrinthSearch.close(); if(!visible && modrinthZip.visible) modrinthZip.close(); if(!visible && worldZipPreviewDialog.visible) worldZipPreviewDialog.close(); if(!visible && modAuditDialog.visible) modAuditDialog.close(); refresh() }
+    onKindChanged: { clearModDrop(); if(modrinthSearch.visible) modrinthSearch.close(); if(modrinthZip.visible) modrinthZip.close(); if(worldZipPreviewDialog.visible) worldZipPreviewDialog.close(); if(worldGitHub.visible) worldGitHub.close(); if(modAuditDialog.visible) modAuditDialog.close(); if(confirmation.visible) confirmation.close(); pendingDelete=""; selectedKey=""; installedRows=[]; sortMode=0; notice=""; listingArchive=false; refresh() }
+    onVisibleChanged: { if(!visible) clearModDrop(); if(!visible && modrinthSearch.visible) modrinthSearch.close(); if(!visible && modrinthZip.visible) modrinthZip.close(); if(!visible && worldZipPreviewDialog.visible) worldZipPreviewDialog.close(); if(!visible && modAuditDialog.visible) modAuditDialog.close(); refresh() }
     onGameChanged: { if(modrinthSearch.visible) modrinthSearch.close(); if(modrinthZip.visible) modrinthZip.close() }
     onLoaderChanged: if(modrinthSearch.visible && modrinthSearch.kindSnapshot===1) modrinthSearch.close()
     onLockedChanged: if(locked && modrinthSearch.visible) modrinthSearch.close()
-    onPackIdChanged: { if(modrinthSearch.visible) modrinthSearch.close(); if(modrinthZip.visible) modrinthZip.close(); if(worldZipPreviewDialog.visible) worldZipPreviewDialog.close(); if(worldGitHub.visible) worldGitHub.close(); if(modAuditDialog.visible) modAuditDialog.close(); if(confirmation.visible) confirmation.close(); pendingDelete=""; selectedKey=""; installedRows=[]; listingArchive=false; refresh() }
+    onPackIdChanged: { clearModDrop(); if(modrinthSearch.visible) modrinthSearch.close(); if(modrinthZip.visible) modrinthZip.close(); if(worldZipPreviewDialog.visible) worldZipPreviewDialog.close(); if(worldGitHub.visible) worldGitHub.close(); if(modAuditDialog.visible) modAuditDialog.close(); if(confirmation.visible) confirmation.close(); pendingDelete=""; selectedKey=""; installedRows=[]; listingArchive=false; refresh() }
     Component.onDestruction: {
         if(modrinthSearch && modrinthSearch.packSnapshot && libraryModel) {
             libraryModel.clearModrinthSearch(modrinthSearch.packSnapshot,modrinthSearch.kindSnapshot)
@@ -293,9 +382,10 @@ ColumnLayout {
         }
         function onContentImportChanged() { view.syncTransfer() }
         function onContentImportFinished(id,kind,ok,message) {
+            const queued=view.finishModDrop(id,kind,ok,message)
             if (view.packId!==id || view.kind!==kind || view.fixture || !view.visible) return
             view.refresh()
-            view.notice=message
+            if (!queued) view.notice=message
         }
     }
     component Head: Label { color: view.theme[14]; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
@@ -310,6 +400,10 @@ ColumnLayout {
     }
     component Toolbar: Flow {
         id: tools
+        function chooseLocalFiles() {
+            view.pickerPack=view.packId; view.pickerKind=view.kind
+            localFile.open()
+        }
         spacing: 6
         readonly property bool mods: view.kind===1
         readonly property real idealWidth: !mods ? 70 + (liveCatalogueButton.visible ? liveCatalogueButton.implicitWidth+spacing : 0) : folderButton.implicitWidth + (liveCatalogueButton.visible ? liveCatalogueButton.implicitWidth+spacing : 0) + (catalogueButton.visible ? catalogueButton.implicitWidth+spacing : 0) + (addButton.visible ? addButton.implicitWidth+spacing : 0) + (modAuditButton.visible ? modAuditButton.implicitWidth+spacing : 0)
@@ -392,7 +486,12 @@ ColumnLayout {
             id: localFile
             title: view.kind===1 ? "Выбрать мод" : "Выбрать архив"
             nameFilters: view.kind===1 ? ["Моды (*.jar)"] : ["Архив ZIP (*.zip)"]
-            onAccepted: view.attachChosen(selectedFile,false)
+            fileMode: view.kind===1 && !view.fixture ? FileDialog.OpenFiles : FileDialog.OpenFile
+            onAccepted: {
+                if (view.kind===1 && !view.fixture) {
+                    if (view.pickerPack===view.packId && view.pickerKind===view.kind) view.beginModDrop(selectedFiles)
+                } else view.attachChosen(selectedFile,false)
+            }
         }
         FolderDialog {
             id: localFolder; title: view.kind===4 ? "Выбрать папку мира" : "Выбрать папку для импорта"
@@ -479,8 +578,42 @@ ColumnLayout {
                 text: view.kind===1 ? "Всего: "+view.total+" · Включено: "+view.enabledCount :
                     (view.kind===4 ? "Сохранённые миры · " : "Установлено · ")+view.total
             }
-            Toolbar { Layout.alignment: Qt.AlignRight; Layout.preferredWidth: idealWidth; Layout.maximumWidth: Math.max(0, view.width - 26) }
+            Toolbar { id: packToolbar; Layout.alignment: Qt.AlignRight; Layout.preferredWidth: idealWidth; Layout.maximumWidth: Math.max(0, view.width - 26) }
         }
+        Action {
+            id: jarDrop
+            objectName: "packContentDropJar"
+            visible: !view.fixture && view.kind===1
+            enabled: view.canDropMods
+            Layout.fillWidth: true
+            implicitHeight: 34
+            text: "Перетащи JAR-файлы сюда или выбери их"
+            Accessible.description: "Добавляет локальные моды в текущую сборку. Существующие файлы не заменяются."
+            background: Rectangle {
+                radius: 8
+                color: dropJar.containsDrag ? view.theme[13] : view.theme[11]
+                border.color: dropJar.containsDrag || jarDrop.activeFocus ? view.theme[16] : view.theme[7]
+                Behavior on color { enabled: jarDrop.animateControl; ColorAnimation { duration: 160 } }
+            }
+            onClicked: packToolbar.chooseLocalFiles()
+            DropArea {
+                id: dropJar
+                anchors.fill: parent
+                enabled: jarDrop.enabled
+                onEntered: drag => {
+                    drag.accepted = drag.hasUrls && (drag.supportedActions & Qt.CopyAction) && view.canAcceptModDrop(drag.urls)
+                }
+                onDropped: drop => {
+                    if (drop.hasUrls && (drop.supportedActions & Qt.CopyAction) &&
+                        view.canAcceptModDrop(drop.urls) && view.beginModDrop(drop.urls))
+                        drop.accept(Qt.CopyAction)
+                }
+            }
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: view.compactList && width >= 390 ? 2 : 1
+            columnSpacing: 7; rowSpacing: 6
         TextField {
             objectName: "packContentSearch"
             visible: view.kind!==4 || view.total>0
@@ -492,7 +625,8 @@ ColumnLayout {
         }
         WpfSettingsChoice { theme: view.theme;
             id: sorter
-            Layout.fillWidth: true; implicitHeight: 32
+            Layout.fillWidth: parent.columns === 1; implicitHeight: 32
+            Layout.preferredWidth: parent.columns === 2 ? 170 : -1
             objectName: "packContentSort"
             visible: view.kind!==4 || view.total>0
             Accessible.name: "Сортировка"
@@ -501,6 +635,7 @@ ColumnLayout {
             onActivated: index => view.sortMode=index
             palette.text: view.theme[14]; palette.buttonText: view.theme[14]; palette.window: view.theme[3]; palette.base: view.theme[3]
             background: Rectangle { radius: 8; color: view.theme[11]; border.color: view.theme[5] }
+        }
         }
         Note {
             objectName:"packContentEmpty"
@@ -511,13 +646,20 @@ ColumnLayout {
             objectName: "packContentItems"
             visible: count>0
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(view.kind===1 ? 261 : 216, count*52)
-            clip: true; spacing: 4; model: view.visibleRows
+            Layout.preferredHeight: view.compactList ? Math.min(count*36,Math.max(108,view.panelHeight-192)) :
+                Math.min(view.kind===1 ? 261 : 216, count*52)
+            pressDelay: 0
+            flickDeceleration: 3600
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true; spacing: view.compactList ? 2 : 4; model: view.visibleRows
             ScrollBar.vertical: ScrollBar {}
             delegate: Action {
                 id: tile
                 required property var modelData
-                width: ListView.view.width; height: 48; flatRail: true
+                width: Math.max(0,ListView.view.width-(view.compactList ? 9 : 0))
+                height: view.compactList ? 34 : 48; flatRail: true
+                topPadding: view.compactList ? 1 : 5
+                bottomPadding: topPadding
                 text: Data.displayName(modelData); selected: modelData.id===view.selectedKey
                 WitherHint { visible: parent.hovered && !!parent.text; text: parent.text }
                 onClicked: view.selectedKey=modelData.id
@@ -546,7 +688,7 @@ ColumnLayout {
                         Note {
                             objectName: "packContentRowMetadata"
                             text: Data.displayMetadata(tile.modelData)
-                            font.pixelSize: 11; maximumLineCount: 1; elide: Text.ElideRight
+                            font.pixelSize: view.compactList ? 10 : 11; maximumLineCount: 1; elide: Text.ElideRight
                         }
                     }
                     Action {
@@ -1309,14 +1451,15 @@ ColumnLayout {
                         }
                         ListView {
                             id: resultsList; objectName: "packContentModrinthSearchResults"
-                            enabled: !modrinthSearch.queryOutdated
+                            // Keep earlier results visible and scrollable while the text settles.
+                            // The old rows cannot activate a project for the new query.
                             Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
-                            model: catalogueRows; keyNavigationEnabled: true
+                            model: catalogueRows; keyNavigationEnabled: !modrinthSearch.queryOutdated
                             onContentYChanged: Qt.callLater(modrinthSearch.tryAppend)
                             onHeightChanged: Qt.callLater(modrinthSearch.tryAppend)
                             Accessible.name: "Результаты Modrinth"
                             ScrollBar.vertical: ScrollBar {}
-                            Keys.onReturnPressed: if(searchDetails.versionChoice) searchDetails.focusVersion()
+                            Keys.onReturnPressed: if(!modrinthSearch.queryOutdated && searchDetails.versionChoice) searchDetails.focusVersion()
                             delegate: Action {
                                 id: entry
                                 required property int index
@@ -1352,8 +1495,15 @@ ColumnLayout {
                                             font.pixelSize: 11; wrapMode: Text.NoWrap; elide: Text.ElideRight }
                                     }
                                 }
-                                onClicked: { resultsList.currentIndex=index; resultsList.forceActiveFocus() }
-                                onDoubleClicked: { resultsList.currentIndex=index; if(searchDetails.versionChoice) searchDetails.focusVersion() }
+                                onClicked: {
+                                    if(modrinthSearch.queryOutdated) return
+                                    resultsList.currentIndex=index; resultsList.forceActiveFocus()
+                                }
+                                onDoubleClicked: {
+                                    if(modrinthSearch.queryOutdated) return
+                                    resultsList.currentIndex=index
+                                    if(searchDetails.versionChoice) searchDetails.focusVersion()
+                                }
                             }
                         }
                         Note {

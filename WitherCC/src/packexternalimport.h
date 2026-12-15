@@ -1,6 +1,7 @@
 #pragma once
 #include "packshareimport.h"
 #include "mrpackfiles.h"
+#include "localpackarchive.h"
 #include <QMap>
 
 namespace PackExternalImport {
@@ -28,10 +29,11 @@ inline QByteArray snapshot(QFile &file,const QFileInfo &original,ContentTransfer
 }
 inline PackShareImport::Prepared read(const QString &root,const QString &path,const QString &rename,
                                       const QSet<QString> &existing,ContentTransfer &meter,int expectedKind,bool preview=false,
-                                      const QByteArray &confirmed={},const ContentDownload::Source &source={}) {
+                                      const QByteArray &confirmed={},const ContentDownload::Source &source={},
+                                      const LocalPackArchive::Selection &manual={}) {
     using PackShareImport::Prepared;
     const auto fail=[](const QString &problem){return Prepared{problem};};
-    const auto invalid=QStringLiteral("Нужен корректный .mrpack Modrinth, ZIP CurseForge или ZIP, созданный в Wither.");
+    const auto invalid=QStringLiteral("Не удалось прочитать ZIP сборки: архив повреждён или содержит неподдерживаемые пути либо записи.");
     const auto metadataError=QStringLiteral("Манифест сборки не поддерживается или повреждён.");
     const auto io=QStringLiteral("Не удалось сохранить вложенные файлы сборки.");
     const auto cancelled=QStringLiteral("Импорт отменён. Сборка не добавлена.");
@@ -55,7 +57,10 @@ inline PackShareImport::Prepared read(const QString &root,const QString &path,co
         if(row.path=="wither-share.json") wither=&row;
     }
     const int recognized=int(bool(mr))+int(bool(cf))+int(bool(wither));
-    if(recognized!=1 || (expectedKind==1 && !mr) || (expectedKind==2 && !cf)) return fail(invalid);
+    if(recognized==0 && expectedKind==0)
+        return LocalPackArchive::read(root,file,original,layout,rename,existing,meter,preview,fingerprint,manual);
+    if(recognized!=1 || (expectedKind==1 && !mr) || (expectedKind==2 && !cf) ||
+       !manual.game.isEmpty() || !manual.loader.isEmpty() || !manual.build.isEmpty()) return fail(invalid);
     if(wither) {
         file.close();
         auto result=PackShareImport::read(root,path,rename,existing,meter,preview);

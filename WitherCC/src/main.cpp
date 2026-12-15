@@ -7,6 +7,9 @@
 #include <QCryptographicHash>
 #include <QIcon>
 #include "launcherupdateconfig.h"
+#ifdef WITHER_MAC_SPARKLE
+#include "maclauncherupdate.h"
+#endif
 #include "settingsbridge.h"
 #include "footerapi.h"
 #include "seasonaltheme.h"
@@ -763,6 +766,11 @@ int main(int argc, char **argv) {
     const QString clientFamily=neoClientUi?QStringLiteral("NeoForge"):QStringLiteral("Forge");
     const bool clientUi=clientFixture || fabricUi || forgeClientUi || args.isSet("vanilla-client-ui-test");
     const auto clientVersion=clientFixture ? QStringLiteral("1.20.1") : args.value(neoClientUi?"neoforge-client-ui-test":forgeClientUi?"forge-client-ui-test":quiltUi?"quilt-client-ui-test":fabricUi?"fabric-client-ui-test":"vanilla-client-ui-test");
+#ifdef WITHER_OWNED_REAL_CLIENT_TEST
+    const bool realClientProbe=clientUi && !clientFixture && args.isSet("test-java-home") &&
+                               qEnvironmentVariableIntValue("WITHER_OWNED_REAL_CLIENT_TEST")==1;
+    if(realClientProbe) qputenv("JAVA_HOME",args.value("test-java-home").toUtf8());
+#endif
     if(forgeClientUi) {
         if(!ForgeClientPrep::supported(clientVersion,forgeBuild,clientFamily) || !args.isSet("test-java-home")) return 461;
         qputenv("JAVA_HOME",args.value("test-java-home").toUtf8());
@@ -801,7 +809,7 @@ int main(int argc, char **argv) {
         mrpackScope=std::make_unique<QTemporaryDir>();
         if(!mrpackScope->isValid()) return 260;
         library.setOwnedPath(mrpackScope->filePath("pack-catalog.json"));
-        const auto source=WitherHttp::download(MrpackFiles::allowedUrl);
+        const auto source=WitherHttp::downloadPackFiles(MrpackFiles::allowedUrl);
         if(mrpackCacheUi) library.setModrinthImportSource([&mrpackNetwork,&mrpackJarNetwork,&mrpackBlockJars,source](const QUrl &u,qint64 size,QIODevice &sink,ContentTransfer &task){
             ++mrpackNetwork;
             const bool jar=u.path().endsWith(".jar",Qt::CaseInsensitive);
@@ -842,7 +850,7 @@ int main(int argc, char **argv) {
         }
         if(pinnedInviteUi) {
             library.setPinnedMetadata(WitherHttp::publicDocument);
-            library.setModrinthImportSource(WitherHttp::download(MrpackFiles::allowedUrl));
+            library.setModrinthImportSource(WitherHttp::downloadPackFiles(MrpackFiles::allowedUrl));
         }
     } else if(profileLab || offlineUi || maintenanceSession || wpfImportTest) {
         if(!library.setOwnedPath(scope.path("pack-catalog.json"))) return 106;
@@ -850,7 +858,7 @@ int main(int argc, char **argv) {
         if(scope.root.isEmpty() || (portable && !QDir().mkpath(scope.root))) return 10;
         library.setOwnedPath(scope.path("pack-catalog.json"));
         library.setPinnedMetadata(WitherHttp::publicDocument);
-        library.setModrinthImportSource(WitherHttp::download(MrpackFiles::allowedUrl));
+        library.setModrinthImportSource(WitherHttp::downloadPackFiles(MrpackFiles::allowedUrl));
         library.setModCatalogSource(std::make_shared<ModrinthLocalCatalog::PublicSource>(scope.root),
                                     WitherHttp::download(ModJarCache::official));
         if(args.isSet("library")) library.openFile(QUrl::fromLocalFile(QFileInfo(args.value("library")).absoluteFilePath()));
@@ -1289,9 +1297,9 @@ int main(int argc, char **argv) {
     if (engine.rootObjects().isEmpty()) return 3;
     auto *updateService=settingsBridge.launcherUpdates();
     const QPointer<QObject> updateRoot=engine.rootObjects().first();
-    updateService->bindRestartGate([&,updateRoot]{
+    const auto restartGate=[&,updateRoot]{
         using Block=LauncherUpdateCheck::RestartBlock;
-        if(!updateRoot) return Block::Other;
+        if(!updateRoot || settingsBridge.managedUninstallBusy()) return Block::Other;
         if(vanillaClient.liveGame() || !vanillaClient.runningId().isEmpty() || editionsStatus.bedrockActive() || editionsStatus.isHorizonBusy() ||
            (interactive && !localSmoke && !profileLab && WindowsEditions::retailBedrockRunning()))
             return Block::Game;
@@ -1303,12 +1311,74 @@ int main(int argc, char **argv) {
         for(const auto *center:updateRoot->findChildren<QObject *>("friendsCenter"))
             if(center->property("hasUnsentInput").toBool()) return Block::Draft;
         if(minecraftAuth.busy() || playedGame.pending() || vanillaClient.busy() || vanillaServer.busy() ||
-           library.backupBusy() || library.cloneBusy() || library.packExportBusy() ||
+           library.packRemovalBusy() || library.backupBusy() || library.cloneBusy() || library.packExportBusy() ||
            library.sharedImportBusy() || library.contentImportBusy() || library.pendingFileBusy() ||
            (witherTime && (witherTime->chatSending() || witherTime->outgoingBusy() || witherTime->gameInviteSending())))
             return Block::Other;
         return Block::None;
+    };
+    updateService->bindRestartGate(restartGate);
+#ifdef Q_OS_WIN
+    QTimer uninstallWait;
+    QElapsedTimer uninstallClock;
+    uninstallWait.setInterval(120);
+    QObject::connect(&uninstallWait,&QTimer::timeout,&app,[&]{
+        if(!vanillaClient.liveGame() && vanillaClient.runningId().isEmpty() && !vanillaServer.running() &&
+           DurableClient::occupancy(scope.root)==DurableClient::Occupancy::Idle) {
+            uninstallWait.stop();
+            if(settingsBridge.spawnManagedUninstaller()) {
+                settingsBridge.setManagedUninstallStatus(false,{});
+                app.exit(0);
+            } else settingsBridge.setManagedUninstallStatus(false,QObject::tr("Не удалось открыть деинсталлятор Wither."));
+        } else if(uninstallClock.elapsed()>38000) {
+            uninstallWait.stop();
+            settingsBridge.setManagedUninstallStatus(false,QObject::tr("Не удалось дождаться остановки игры или сервера. Удаление не начато."));
+        }
     });
+    settingsBridge.bindManagedUninstall([&]{
+        const auto *settings=updateRoot ? updateRoot->findChild<QObject *>("launcherSettingsState") : nullptr;
+        const auto updateState=updateService->state();
+        if(!settings || settings->property("dirty").toBool() ||
+           updateState==2 || updateState==6 || updateState==9 || updateState==13 ||
+           library.packRemovalBusy() || library.runningJobs() || library.queuedJobs() || library.cleaningJobs() ||
+           library.backupBusy() || library.contentImportBusy() || library.cloneBusy() || library.packExportBusy() ||
+           library.sharedImportBusy() || library.pendingFileBusy() || library.comparisonBusy() ||
+           vanillaClient.busy() || vanillaServer.busy() || minecraftAuth.busy() || editionsStatus.isHorizonBusy() ||
+           (witherTime && (witherTime->chatSending() || witherTime->outgoingBusy() || witherTime->relayBusy() ||
+                           witherTime->lanSendBusy() || witherTime->gameInviteSending()))) {
+            settingsBridge.setManagedUninstallStatus(false,QObject::tr("Сохрани настройки и дождись завершения текущих операций."));
+            return;
+        }
+        if(!vanillaClient.stopForConfirmedUninstall() || (vanillaServer.running() && !vanillaServer.stop())) {
+            settingsBridge.setManagedUninstallStatus(false,QObject::tr("Не удалось безопасно определить или остановить игру либо сервер. Удаление не начато."));
+            return;
+        }
+        settingsBridge.setManagedUninstallStatus(true,QObject::tr("Закрываю игру и сервер, запущенные в Wither…"));
+        uninstallClock.start();
+        uninstallWait.start();
+    });
+#endif
+#ifdef WITHER_MAC_SPARKLE
+    std::unique_ptr<MacLauncherUpdate> macUpdates;
+    if(interactive && !localSmoke && !profileLab && !args.isSet("portable-data")) {
+        macUpdates=std::make_unique<MacLauncherUpdate>([&,updateRoot]{
+            if(restartGate()!=LauncherUpdateCheck::RestartBlock::None || !updateRoot ||
+               library.runningJobs() || library.queuedJobs() || library.cleaningJobs() ||
+               library.comparisonBusy() || library.archiveInspectBusy() ||
+               (witherTime && (witherTime->relayBusy() || witherTime->lanSendBusy() || witherTime->gameInvitationsBusy())))
+                return false;
+            const auto *dialogs=QGuiApplication::modalWindow();
+            return !dialogs || dialogs==qobject_cast<QWindow *>(updateRoot.data());
+        });
+        if(macUpdates->configured() && updateRoot->setProperty("launcherUpdateOfferSource",QVariant::fromValue(static_cast<QObject *>(macUpdates.get())))) {
+            QTimer::singleShot(400,macUpdates.get(),&MacLauncherUpdate::check);
+            auto *daily=new QTimer(macUpdates.get());
+            daily->setInterval(24*60*60*1000);
+            QObject::connect(daily,&QTimer::timeout,macUpdates.get(),&MacLauncherUpdate::check);
+            daily->start();
+        }
+    }
+#endif
     if(!wpfHome.isEmpty()) QTimer::singleShot(350,&library,[&library,wpfHome]{
         library.startWpfUpgradeImport(wpfHome);
     });
@@ -1756,6 +1826,16 @@ int main(int argc, char **argv) {
         if(!page || !primary) return 277;
         QString id;
         const bool fromCreate=quiltUi || (forgeClientUi && (forgeBuild=="47.4.0" || forgeBuild=="47.3.0" || forgeBuild=="21.1.168" || forgeBuild=="21.1.133"));
+#ifdef WITHER_OWNED_REAL_CLIENT_TEST
+        if(realClientProbe && fromCreate) {
+            // An owned live probe must keep the persistent, isolated catalogue.
+            // The form's hardcoded test rows require fixtureMode; supplying those
+            // rows here would conflate UI fixture health with a real game launch.
+            id=library.addPreviewPack(createFamily+" live QA",clientVersion,createFamily,createBuild,"",false);
+            if(id.isEmpty() || library.previewPack(id).value("build").toString()!=createBuild ||
+               library.previewPack(id).value("loader").toString()!=createFamily) return 465;
+        } else
+#endif
         if(fromCreate) {
             auto *form=root->findChild<QObject *>("packEntry");
             if(!form || !QMetaObject::invokeMethod(form,"showEntry") ||
@@ -1783,6 +1863,84 @@ int main(int argc, char **argv) {
             const QDir game(QDir(library.ensurePackFolder(id)).filePath("game"));
             const bool assets=game.exists("assets/objects") && !vanillaClient.canPrepare(id);
             if(!ok || !assets || (clientFixture ? count!=3 : count<=100) || java<8) {app.exit(280);return;}
+#ifdef WITHER_OWNED_REAL_CLIENT_TEST
+            if(realClientProbe) {
+                const auto scope=QFileInfo(vanillaTest->path()).canonicalFilePath();
+                const auto gameFolder=QFileInfo(game.absolutePath()).canonicalFilePath();
+                const auto nickname=qEnvironmentVariableIntValue("WITHER_OWNED_CYRILLIC_NAME")==1 ?
+                    QStringLiteral("\u0401\u0436\u0438\u043a_101") : QStringLiteral("WitherQA");
+                if(scope.isEmpty() || !gameFolder.startsWith(scope+"/",Qt::CaseInsensitive) ||
+                   !vanillaClient.offlineReady(id)) {app.exit(781);return;}
+                vanillaClient.setOfflineProfile([nickname]{return nickname;});
+                vanillaClient.selectOfflineMode(true);
+                if(!vanillaClient.launchOffline(id,false)) {app.exit(782);return;}
+                auto *observe=new QTimer(&app);
+                observe->setInterval(500);
+                auto clock=std::make_shared<QElapsedTimer>();
+                clock->start();
+                auto sawGame=std::make_shared<bool>(false);
+                auto outcome=std::make_shared<int>(-1);
+                const auto log=game.filePath("logs/latest.log");
+                const auto journals=QDir(QFileInfo(game.absolutePath()).absolutePath()).filePath("wither-journals");
+                const auto reportLog=[log,journals] {
+                    const auto dump=[](const QString &filePath) {
+                        QFileInfo info(filePath);
+                        QFile f(filePath);
+                        if(!info.isFile() || PackFiles::redirected(info) ||
+                           !PackFiles::plainDirectoryTree(info.absolutePath()) || !f.open(QIODevice::ReadOnly)) return;
+                        if(!f.seek(qMax<qint64>(0,f.size()-24000))) return;
+                        const auto tail=f.read(24000);
+                        std::fprintf(stderr,"QA_LOG %s (%lld bytes)\n",qUtf8Printable(info.fileName()),static_cast<long long>(f.size()));
+                        std::fwrite(tail.constData(),1,static_cast<size_t>(tail.size()),stderr);
+                        std::fputc('\n',stderr);
+                    };
+                    dump(log);
+                    if(!PackFiles::plainDirectoryTree(journals)) return;
+                    const auto files=QDir(journals).entryInfoList(QDir::Files|QDir::NoSymLinks,QDir::Time);
+                    if(!files.isEmpty()) dump(files.first().absoluteFilePath());
+                };
+                QObject::connect(observe,&QTimer::timeout,&app,[&,observe,clock,sawGame,outcome,log,nickname,reportLog] {
+                    const bool running=vanillaClient.liveGame();
+                    if(*outcome>=0) {
+                        if(!running && vanillaClient.runningId().isEmpty()) {
+                            observe->stop();
+                            app.exit(*outcome);
+                        } else if(clock->elapsed()>10000) {observe->stop();app.exit(784);}
+                        return;
+                    }
+                    if(running && !*sawGame) {
+                        *sawGame=true;
+                        std::fputs("QA_REAL_CLIENT_PROCESS_STARTED\n",stderr);
+                    }
+                    if(!running && !vanillaClient.busy() && vanillaClient.runningId().isEmpty()) {
+                        std::fprintf(stderr,"QA_REAL_CLIENT_STOPPED: %s\n",qUtf8Printable(vanillaClient.notice()));
+                        reportLog();observe->stop();app.exit(*sawGame?785:782);return;
+                    }
+                    QFile output(log);
+                    if(running && PackFiles::plainDirectoryTree(QFileInfo(output).absolutePath()) &&
+                       !PackFiles::redirected(QFileInfo(output)) && output.open(QIODevice::ReadOnly)) {
+                        const auto body=output.read(4*1024*1024);
+                        const bool renders=body.contains("Backend library") && (body.contains("atlas") || body.contains("Sound engine started"));
+                        const bool nicknameSeen=body.contains("Setting user: "+nickname.toUtf8());
+                        if(renders && (nickname=="WitherQA" || nicknameSeen)) {
+                            std::fprintf(stderr,"QA_REAL_CLIENT_RENDER_READY nickname_seen=%d\n",int(nicknameSeen));
+                            *outcome=0;
+                        }
+                    }
+                    if(*outcome<0 && clock->elapsed()>480000) {
+                        std::fputs("QA_REAL_CLIENT_READINESS_TIMEOUT\n",stderr);
+                        *outcome=783;
+                    }
+                    if(*outcome>=0) {
+                        reportLog();
+                        if(running && !vanillaClient.stopForConfirmedUninstall()) *outcome=784;
+                        clock->restart();
+                    }
+                });
+                observe->start();
+                return;
+            }
+#endif
             if(cachePair) {
                 const auto hits=vanillaClient.lastCacheHits();
                 std::fprintf(stderr,"Preparation %d: %d verified Mojang files; %d cache hits; %lld ms.\n",
@@ -1798,7 +1956,7 @@ int main(int argc, char **argv) {
                     if(id.isEmpty() || !QMetaObject::invokeMethod(page,"choosePack",Q_ARG(QString,id))) {app.exit(477);return;}
                     QTimer::singleShot(100,&app,[&]{
                         prepareTime.restart();
-                        if(primary->property("text").toString()!=QStringLiteral("Инициализировать сборку") ||
+                        if(primary->property("text").toString()!=QStringLiteral("Скачать сборку") ||
                            !QMetaObject::invokeMethod(primary,"clicked") || !vanillaClient.busy()) app.exit(477);
                     });
                 });
@@ -1889,7 +2047,7 @@ int main(int argc, char **argv) {
             if(!QMetaObject::invokeMethod(page,"choosePack",Q_ARG(QString,id))){app.exit(279);return;}
             QTimer::singleShot(100,&app,[&]{
                 prepareTime.start();
-                if(primary->property("text").toString()!=QStringLiteral("Инициализировать сборку") ||
+                if(primary->property("text").toString()!=QStringLiteral("Скачать сборку") ||
                    vanillaClient.busy() || !QMetaObject::invokeMethod(primary,"clicked") ||
                    !vanillaClient.busy() || primary->property("text").toString()!=QStringLiteral("Подготовка…")) app.exit(279);
             });
@@ -2271,7 +2429,12 @@ int main(int argc, char **argv) {
                 frames.append(art);
             }
             if(!testArt.requestImage(key+"/unknown",nullptr,requested).isNull()) return 164;
+            const auto gray=testArt.requestImage("card-gray/"+cover,&provided,QSize(480,0));
+            if(gray.isNull() || gray.width()>480 || provided!=gray.size() ||
+               gray.format()!=QImage::Format_Grayscale8) return 164;
         }
+        if(testArt.requestImage("card-gray/java",nullptr,QSize(480,0)).isNull() ||
+           !testArt.requestImage("card-gray/unknown",nullptr,QSize(480,0)).isNull()) return 164;
         const auto findVisual=[&](auto &&self,QQuickItem *parent,const QString &name)->QQuickItem *{
             if(!parent) return nullptr;
             if(parent->objectName()==name) return parent;
@@ -3311,7 +3474,7 @@ QtObject {
             root->setProperty("currentPage",QStringLiteral("library"));
             if(!QMetaObject::invokeMethod(page,"choosePack",Q_ARG(QString,id))) {app.exit(398);return;}
             QTimer::singleShot(100,&app,[&]{
-                if(primary->property("text").toString()!=QStringLiteral("Инициализировать сборку") ||
+                if(primary->property("text").toString()!=QStringLiteral("Скачать сборку") ||
                    !QMetaObject::invokeMethod(primary,"clicked") || !vanillaClient.busy()) app.exit(398);
             });
         });

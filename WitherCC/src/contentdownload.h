@@ -14,10 +14,23 @@ class Sink final : public QIODevice {
     QFile &file;
     ContentTransfer &task;
     qint64 left;
+    const qint64 capacity;
+    const bool rewindEligible;
+    const bool countNetwork;
 public:
     bool failed = false;
-    Sink(QFile &file, ContentTransfer &task, qint64 size) : file(file), task(task), left(size) {
+    Sink(QFile &file, ContentTransfer &task, qint64 size, bool countNetwork=false) : file(file), task(task), left(size), capacity(size), rewindEligible(file.isWritable() && !file.isSequential() && file.pos()==0 && file.size()==0), countNetwork(countNetwork) {
         open(WriteOnly | Unbuffered);
+    }
+    // Retry an unpublished partial response without appending or crediting it twice.
+    bool rewindUnpublishedAttempt() {
+        const auto written=capacity-left;
+        if(!rewindEligible || failed || task.cancelled() || !file.isWritable() || file.isSequential() ||
+           written<0 || !file.flush() || file.size()!=written || file.pos()!=written ||
+           !file.resize(0) || !file.seek(0)) return false;
+        task.copied.fetch_sub(written);
+        left=capacity;
+        return true;
     }
     bool isSequential() const override { return true; }
     qint64 readData(char *,qint64) override { return -1; }
@@ -28,6 +41,7 @@ public:
         }
         left -= size;
         task.copied.fetch_add(size);
+        if(countNetwork) task.networkBytes.fetch_add(size);
         return size;
     }
 };

@@ -11,6 +11,7 @@ Dialog {
     property int safeRamLimit: 32768
     property int preferredRam: 0
     property bool english: false
+    property bool progressMotion: true
     readonly property int ramLimit: Math.max(512,Math.min(32768,safeRamLimit))
     readonly property var ramPresets: [512,2048,4096,8192,16384,32768]
     property int userRamMiB: 0
@@ -35,6 +36,15 @@ Dialog {
     property url manifestFile: ""
     property bool sharedZip: false
     property var archivePreview: ({})
+    property string rawGame: ""
+    property string rawLoader: ""
+    property string rawBuild: ""
+    readonly property var rawLoaders: ["Vanilla", "Fabric", "Quilt", "Forge", "NeoForge"]
+    readonly property bool rawArchive: sharedZip && !!archivePreview.fingerprint && archivePreview.format === "LocalZip"
+    readonly property bool rawArchiveReady: rawArchive && !friendZipOnly && !curseOnly && !modrinthFileOnly &&
+        /^[0-9][A-Za-z0-9.+_-]{0,59}$/.test(rawGame.trim()) && rawLoaders.includes(rawLoader) &&
+        (rawLoader === "Vanilla" || /^[0-9][A-Za-z0-9.+_-]{0,59}$/.test(rawBuild.trim()))
+    onArchivePreviewChanged: { rawGame = ""; rawLoader = ""; rawBuild = "" }
     property bool mrpackDownloadAvailable: false
     property bool friendZipOnly: false
     function openFriendZip() {
@@ -52,6 +62,7 @@ Dialog {
         if (!libraryModel.fixtureMode && versionCatalog) versionCatalog.cancel()
     }
     property var zipProgress: ({})
+    property bool backgroundingArchive: false
     readonly property bool zipImporting: libraryModel.sharedImportBusy
     function syncZip() { zipProgress = libraryModel.sharedImportStatus() }
     Timer { interval: 180; repeat: true; running: view.visible && view.zipImporting; onTriggered: view.syncZip() }
@@ -86,7 +97,7 @@ Dialog {
             if (view.stage === "source") view.stage="release"
         }
         function onSharedImportFinished(id,message) {
-            if (!view.visible || (!view.catalogImport && (view.stage !== "file" || !view.sharedZip))) return
+            if (view.backgroundingArchive || !view.visible || (!view.catalogImport && (view.stage !== "file" || !view.sharedZip))) return
             view.catalogImport=false
             view.notice = message
             if (id) { view.close(); view.added(id) }
@@ -200,11 +211,12 @@ Dialog {
         catalogue:"Каталог Modrinth", release:"Выбрать версию Modrinth"
     })[stage] || "Добавить сборку"
     signal added(string id)
+    signal backgroundArchiveStarted(var details)
     function showEntry() {
         if (zipImporting || inspectingArchive) return
         friendZipOnly = false; sharedZip = false; archivePreview = ({})
         searchDelay.stop(); libraryModel.clearLiveModpack(); catalogRows=[]; liveProject=null
-        catalogBusy=false; catalogImport=false; catalogNext=false; catalogPage=0
+        catalogBusy=false; catalogImport=false; backgroundingArchive=false; catalogNext=false; catalogPage=0
         stage = "source"; notice = ""; packName = ""; linkText = ""; archiveTitle = ""
         searchText = ""; chosenSlug = ""; gameIndex = 0; loaderIndex = 0; buildIndex = testVersions ? 0 : -1
         requestedGame = ""; gameFilter = ""; userRamMiB=0
@@ -320,8 +332,23 @@ Dialog {
             id = libraryModel.createPackWithMemory(packName,selectedGame,selectedLoader,selectedBuild,selectedRamMiB,autoPrepare)
         } else if (stage === "file" && !libraryModel.fixtureMode && sharedZip && archivePreview.fingerprint) {
             if ((downloadsMrpack || friendZipOnly) && !confirmed) return
-            notice = libraryModel.importInspectedArchive(manifestFile,packName,curseOnly,archivePreview.fingerprint) ? "" : libraryModel.jobNotice
-            syncZip()
+            if (rawArchive && !rawArchiveReady) return
+            const accepted = rawArchive
+                ? libraryModel.importInspectedRawArchive(manifestFile,packName,archivePreview.fingerprint,
+                                                        rawGame.trim(),rawLoader,rawLoader === "Vanilla" ? "" : rawBuild.trim())
+                : libraryModel.importInspectedArchive(manifestFile,packName,curseOnly,archivePreview.fingerprint)
+            notice = accepted ? "" : libraryModel.jobNotice
+            if (accepted) {
+                backgroundingArchive=true
+                backgroundArchiveStarted({
+                    title: packName.trim() || archivePreview.name || "Импорт сборки",
+                    game: rawArchive ? rawGame.trim() : archivePreview.game || "",
+                    loader: rawArchive ? rawLoader : archivePreview.loader || "",
+                    build: rawArchive ? (rawLoader === "Vanilla" ? "" : rawBuild.trim()) : archivePreview.build || "",
+                    provider: archivePreview.format || ""
+                })
+                close()
+            } else syncZip()
             return
         } else if (stage === "file" && !libraryModel.fixtureMode && inspectedManifest.fingerprint) {
             id = libraryModel.importManifest(manifestFile,inspectedManifest.fingerprint,packName)
@@ -398,7 +425,7 @@ Dialog {
                 view.stage === "catalogue" ? "Установить версию" : view.stage === "release" ? "Установить" : view.curseOnly && libraryModel.fixtureMode ? "Продолжить" : "Импортировать"
             enabled: !view.zipImporting && !view.inspectingArchive && !view.catalogBusy && (view.stage === "source" ? !!view.linkText.trim() : view.stage === "create" ? view.createAvailable :
                 view.stage === "catalogue" ? !view.catalogueStale && !!view.chosen?.versions?.[view.releaseIndex] :
-                view.stage === "file" && !libraryModel.fixtureMode ? (view.sharedZip ? !!view.archivePreview.fingerprint && (!(view.downloadsMrpack || view.friendZipOnly) || view.confirmed) : !!view.inspectedManifest.fingerprint && !!view.packName.trim()) :
+                view.stage === "file" && !libraryModel.fixtureMode ? (view.sharedZip ? !!view.archivePreview.fingerprint && (!view.rawArchive || view.rawArchiveReady) && (!(view.downloadsMrpack || view.friendZipOnly) || view.confirmed) : !!view.inspectedManifest.fingerprint && !!view.packName.trim()) :
                 view.confirmed && (view.stage === "file" ? !!view.archiveTitle : !!view.chosen))
             highlightedAction: true
             onClicked: view.stage === "source" ? view.findLink() : view.stage === "catalogue" ? view.reviewCatalogueRelease() : view.submit()
@@ -709,19 +736,54 @@ Dialog {
                                           : "Выбери ZIP, MRPACK или манифест Wither. Версию берёт манифест, а не поля формы." }
                 Tile {
                     text: view.archiveTitle || "Выбрать файл"
-                    detail: !libraryModel.fixtureMode ? (view.sharedZip ? (view.inspectingArchive ? "Проверяем архив…" : view.archivePreview.format || "Локальный архив") : view.archiveTitle ? "Minecraft " + view.inspectedManifest.game + "   ·   " + view.inspectedManifest.loader + (view.inspectedManifest.build ? " " + view.inspectedManifest.build : "") : view.curseOnly ? ".zip CurseForge" : view.modrinthFileOnly ? ".mrpack Modrinth" : ".zip, .mrpack или .with") : view.archiveTitle ? "Выбран локальный файл. Нажми, чтобы заменить." : "Файл только выбирается, не открывается и не распаковывается."
+                    detail: !libraryModel.fixtureMode ? (view.sharedZip ? (view.inspectingArchive ? "Проверяем архив…" : (view.rawArchive ? (view.english ? "ZIP without a manifest" : "ZIP без манифеста") : view.archivePreview.format) || "Локальный архив") : view.archiveTitle ? "Minecraft " + view.inspectedManifest.game + "   ·   " + view.inspectedManifest.loader + (view.inspectedManifest.build ? " " + view.inspectedManifest.build : "") : view.curseOnly ? ".zip CurseForge" : view.modrinthFileOnly ? ".mrpack Modrinth" : ".zip, .mrpack или .with") : view.archiveTitle ? "Выбран локальный файл. Нажми, чтобы заменить." : "Файл только выбирается, не открывается и не распаковывается."
                     glyph: "Folder"; enabled: !view.zipImporting && !view.inspectingArchive; onClicked: picker.open()
                 }
                 Note { objectName: "archivePreviewDetails"; visible: view.sharedZip && !!view.archivePreview.fingerprint
-                    text: "Minecraft " + view.archivePreview.game + " · " + view.archivePreview.loader +
+                    text: view.rawArchive ? ((view.english ? "Files to import: " : "Файлов к импорту: ") + view.archivePreview.embedded) : "Minecraft " + view.archivePreview.game + " · " + view.archivePreview.loader +
                           (view.archivePreview.build ? " " + view.archivePreview.build : "") +
                           "\nВложенных файлов: " + view.archivePreview.embedded +
-                          (view.archivePreview.format !== "Wither" ? " · Требуют скачивания: " + view.archivePreview.pending : "")
+                          (view.archivePreview.pending > 0 ? " · Требуют скачивания: " + view.archivePreview.pending : "")
+                }
+                ColumnLayout {
+                    visible: view.rawArchive && !view.friendZipOnly
+                    Layout.fillWidth: true; spacing: 5
+                    Note {
+                        text: view.english
+                            ? "This ZIP does not declare a Minecraft version or loader. Enter the versions required by the modpack."
+                            : "В ZIP не указаны версии. Выбери Minecraft и загрузчик, которые нужны этой сборке."
+                    }
+                    Note { text: view.english ? "Minecraft version" : "Версия Minecraft" }
+                    Field {
+                        objectName: "packEntryRawGame"; Accessible.name: view.english ? "Minecraft version" : "Версия Minecraft"
+                        enabled: !view.zipImporting; maximumLength: 60; placeholderText: "1.21.1"
+                        text: view.rawGame; onTextEdited: view.rawGame = text
+                    }
+                    Note { text: view.english ? "Loader" : "Загрузчик" }
+                    WpfSettingsChoice {
+                        objectName: "packEntryRawLoader"; Accessible.name: view.english ? "Loader" : "Загрузчик"
+                        theme: view.theme; Layout.fillWidth: true; implicitHeight: 34; enabled: !view.zipImporting
+                        model: view.rawLoaders; currentIndex: view.rawLoaders.indexOf(view.rawLoader)
+                        displayText: currentIndex < 0 ? (view.english ? "Choose a loader" : "Выбери загрузчик") : currentText
+                        onActivated: index => { view.rawLoader = view.rawLoaders[index]; view.rawBuild = "" }
+                    }
+                    Note { visible: !!view.rawLoader && view.rawLoader !== "Vanilla"; text: view.english ? "Exact loader version" : "Точная версия загрузчика" }
+                    Field {
+                        visible: !!view.rawLoader && view.rawLoader !== "Vanilla"
+                        objectName: "packEntryRawBuild"; Accessible.name: view.english ? "Exact loader version" : "Точная версия загрузчика"
+                        enabled: !view.zipImporting; maximumLength: 60
+                        text: view.rawBuild; onTextEdited: view.rawBuild = text
+                    }
+                    Note { text: view.english ? "Only use archives from sources you trust." : "Импортируй архивы только из источников, которым доверяешь." }
+                }
+                Note {
+                    visible: view.rawArchive && view.friendZipOnly
+                    text: view.english ? "Import this ZIP from your library instead." : "Импортируй этот ZIP через библиотеку сборок."
                 }
                 Heading { visible: !libraryModel.fixtureMode && !!view.archiveTitle && (!view.sharedZip || !!view.archivePreview.fingerprint); text: "Название сборки" }
                 Field { objectName: "packEntryManifestName"; visible: !libraryModel.fixtureMode && !!view.archiveTitle && (!view.sharedZip || !!view.archivePreview.fingerprint); enabled: !view.zipImporting;
                     placeholderText: view.sharedZip ? "Название из архива" : ""; maximumLength: 84; text: view.packName; onTextEdited: view.packName = text }
-                Note { visible: !libraryModel.fixtureMode && !!view.archiveTitle && (!view.sharedZip || !!view.archivePreview.fingerprint); text: view.sharedZip ? (view.downloadsMrpack ? "Wither скачает и проверит обязательные файлы .mrpack. Minecraft и загрузчик пока не устанавливаются." : "Будет создана отдельная сборка. Minecraft и загрузчик не устанавливаются.") : "Импортируется запись сборки. Minecraft и моды не скачиваются, настройки WPF не меняются." }
+                Note { visible: !libraryModel.fixtureMode && !!view.archiveTitle && (!view.sharedZip || !!view.archivePreview.fingerprint); text: view.sharedZip ? (view.downloadsMrpack ? "Wither скачает и проверит обязательные файлы .mrpack." : "Файлы попадут в отдельную сборку в библиотеке.") : "Сборка появится в библиотеке." }
                 Note { visible: libraryModel.fixtureMode && !!view.archiveTitle; text: "Параметры импорта будут демонстрационными. Содержимое файла не проверяется." }
                 Rectangle {
                     visible: view.friendZipOnly && !!view.archiveTitle
@@ -802,10 +864,46 @@ Dialog {
                       "Распаковываю и проверяю файлы · " + view.zipProgress.label : "Проверяю манифест и список файлов…"
             }
             ProgressBar {
-                visible: view.zipImporting; Layout.fillWidth: true
+                id: archiveProgress
+                objectName: "packEntryArchiveProgress"
+                visible: view.zipImporting
+                Layout.fillWidth: true
+                implicitHeight: 8
+                padding: 0
                 indeterminate: !view.zipProgress.total
                 value: view.zipProgress.fraction || 0
-                palette.highlight: view.theme[16]
+                background: Rectangle {
+                    radius: height / 2
+                    color: Qt.lighter(view.theme[7], 1.12)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.07)
+                }
+                contentItem: Item {
+                    id: archiveProgressContent
+                    clip: true
+                    property real sweepPhase: 0.5
+                    SequentialAnimation on sweepPhase {
+                        running: view.visible && archiveProgress.visible &&
+                                 archiveProgress.indeterminate && !view.zipProgress.cancelling && view.progressMotion
+                        loops: Animation.Infinite
+                        NumberAnimation { from: 0; to: 1; duration: 920; easing.type: Easing.InOutSine }
+                        NumberAnimation { from: 1; to: 0; duration: 920; easing.type: Easing.InOutSine }
+                    }
+                    Rectangle {
+                        width: archiveProgressContent.width * (archiveProgress.indeterminate ? 0.22 : archiveProgress.position)
+                        height: archiveProgressContent.height
+                        x: archiveProgress.indeterminate
+                           ? (archiveProgressContent.width - width) * (view.progressMotion && !view.zipProgress.cancelling
+                              ? archiveProgressContent.sweepPhase : 0.5)
+                           : (archiveProgress.mirrored ? archiveProgressContent.width - width : 0)
+                        radius: Math.min(width, height) / 2
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: "#a6ebff" }
+                            GradientStop { position: 0.48; color: "#73cbe7" }
+                            GradientStop { position: 1; color: "#519fca" }
+                        }
+                    }
+                }
             }
             Note { visible: !!view.notice && view.stage!=="catalogue"; text: view.notice; color: view.theme[18] }
         }

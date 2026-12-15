@@ -1,5 +1,6 @@
 #pragma once
 #include "packexternalimport.h"
+#include "packmodprovenance.h"
 #include <QLockFile>
 #include <QLocale>
 #include <QSaveFile>
@@ -54,12 +55,40 @@ inline bool registered(const QString &game,const Row &row,const QJsonObject &rec
         !PackFiles::redirected(target) && PackFiles::plainDirectoryTree(target.absolutePath()) &&
         rec["Stamp"].toString()==receipt(target);
 }
-inline QVariantMap display(const QString &instance) {
+inline bool updated(const Row &row,const PackModProvenance::Coverage &history) {
+    const auto supplied=history.payload({row.path,row.hash,row.size});
+    return supplied.relative!=row.path || supplied.sha512!=row.hash || supplied.bytes!=row.size;
+}
+inline QString updatedError() {
+    return QStringLiteral("У этого файла уже есть новая проверенная версия. Восстановление исходного файла отменено, чтобы не откатывать обновление. Верните файл новой версии или откатите обновление через резервную копию модов.");
+}
+inline bool intentionallyInactive(const QString &instance,const Row &row) {
+    const auto located=PackModProvenance::locate(instance,row.path,true);
+    return (located.exists() || PackFiles::redirected(located)) &&
+        QDir(instance).relativeFilePath(located.absoluteFilePath())!="game/"+row.path;
+}
+inline QString inactiveError() {
+    return QStringLiteral("Файл отключён или находится в архиве сборки. Чтобы вернуть его в игру, включите или восстановите его во вкладке модов.");
+}
+inline bool covered(const QString &instance,const Row &row,const QJsonObject &receipts,const PackModProvenance::Coverage &history) {
+    const auto expected=history.payload({row.path,row.hash,row.size});
+    const auto f=PackModProvenance::locate(instance,expected.relative,true);
+    if(!f.isFile() || f.size()!=expected.bytes || PackFiles::redirected(f) || !PackFiles::plainDirectoryTree(f.absolutePath()))
+        return false;
+    const auto rec=receipts.value(row.path).toObject();
+    const auto actualPath=QDir(instance).relativeFilePath(f.absoluteFilePath());
+    const auto legacy=rec["CurrentPath"].isUndefined();
+    return rec["Sha512"].toString().toLatin1()==row.hash && rec["Stamp"].toString()==receipt(f) &&
+        (legacy ? actualPath=="game/"+row.path && expected.sha512==row.hash :
+            rec["CurrentPath"].toString()==actualPath && rec["CurrentSha512"].toString().toLatin1()==expected.sha512);
+}
+inline QVariantMap display(const QString &instance,const QString &pack={}) {
     const auto data=plan(instance);
     if(!data.valid) return {{"available",false}};
     const auto game=QDir(instance).filePath("game");
     QVariantList list;
-    for(const auto &row:data.rows) if(!registered(game,row,data.receipts)) {
+    const PackModProvenance::Coverage history(instance,pack);
+    for(const auto &row:data.rows) if(!covered(instance,row,data.receipts,history)) {
         const QFileInfo info(QDir(game).filePath(row.path));
         list.append(QVariantMap{{"path",row.path},{"size",QLocale().formattedDataSize(row.size)},
             {"replaceable",info.isFile() && !PackFiles::redirected(info) && PackFiles::plainDirectoryTree(info.absolutePath())}});
@@ -143,7 +172,7 @@ inline QVariantList repairPoints(const QString &instance) {
     return list;
 }
 
-inline Result repair(const QString &instance,const QString &requested,const QUrl &file,ContentTransfer &meter,bool rollback=false) {
+inline Result repair(const QString &instance,const QString &requested,const QUrl &file,ContentTransfer &meter,bool rollback=false,const QString &pack={}) {
     const auto fail=[](const QString &problem){return Result{problem,-1};};
     const auto cancelled=QStringLiteral("Замена отменена. Сборка не изменена.");
     const auto unavailable=QStringLiteral("Файл недоступен для замены.");
@@ -162,6 +191,9 @@ inline Result repair(const QString &instance,const QString &requested,const QUrl
     const auto wanted=rollback?point.path:requested;
     const auto row=std::find_if(data.rows.cbegin(),data.rows.cend(),[&](const Row &r){return r.path==wanted;});
     if(row==data.rows.cend()) return fail(unavailable);
+    const PackModProvenance::Coverage history(instance,pack);
+    if(updated(*row,history)) return fail(updatedError());
+    if(intentionallyInactive(instance,*row)) return fail(inactiveError());
     const Row incoming=rollback?Row{point.path,point.hash,point.size}:*row;
     if(rollback) src=QDir(QDir(instance).filePath(point.key)).filePath("original.bak");
     const auto target=QDir(QDir(instance).filePath("game")).filePath(row->path);
@@ -213,13 +245,13 @@ inline Result repair(const QString &instance,const QString &requested,const QUrl
     if(!saveReceipts(instance,data.receipts))
         return fail(QStringLiteral("Файл записан, но отметку не удалось сохранить. Запусти сверку. Копия: %1/original.bak.").arg(folder));
     int remaining=0;
-    for(const auto &required:data.rows) if(!registered(QDir(instance).filePath("game"),required,data.receipts)) ++remaining;
+    for(const auto &required:data.rows) if(!covered(instance,required,data.receipts,history)) ++remaining;
     Result result{{},remaining,1};
     result.rescue=folder+QStringLiteral("/original.bak");
     return result;
 }
 
-inline Result verifyInstalled(const QString &instance,ContentTransfer &meter) {
+inline Result verifyInstalled(const QString &instance,ContentTransfer &meter,const QString &pack={}) {
     const auto fail=[](const QString &problem){return Result{problem,-1};};
     const auto cancelled=QStringLiteral("Проверка отменена. Сборка не изменена.");
     const auto unavailable=QStringLiteral("Не удалось прочитать список файлов Modrinth.");
@@ -238,26 +270,35 @@ inline Result verifyInstalled(const QString &instance,ContentTransfer &meter) {
     constexpr qint64 limit=8LL*1024*1024*1024;
     qint64 work=0;
     int checked=0, missing=0, mismatched=0;
+    const PackModProvenance::Coverage history(instance,pack);
     QJsonObject verified;
     for(const auto &row:data.rows) {
         if(meter.cancelled()) return fail(cancelled);
-        const auto target=QDir(game).filePath(row.path);
-        const QFileInfo before(target);
+        const auto expected=history.payload({row.path,row.hash,row.size});
+        const auto before=PackModProvenance::locate(instance,expected.relative,true);
+        const auto target=before.absoluteFilePath();
+        const Row actual{expected.relative,expected.sha512,expected.bytes};
         if(PackFiles::redirected(before)) { ++mismatched; continue; }
         if(!before.exists()) { ++missing; continue; }
-        if(!before.isFile() || !PackFiles::plainDirectoryTree(before.absolutePath()) || before.size()!=row.size) {
+        if(!before.isFile() || !PackFiles::plainDirectoryTree(before.absolutePath()) || before.size()!=actual.size) {
             ++mismatched; continue;
         }
-        if(row.size>limit-work) return fail(QStringLiteral("Проверка превышает лимит 8 ГиБ. Статус файлов не изменён."));
-        work+=row.size;
+        if(actual.size>limit-work) return fail(QStringLiteral("Проверка превышает лимит 8 ГиБ. Статус файлов не изменён."));
+        work+=actual.size;
         const auto stamp=receipt(before);
-        const auto digest=stream(target,row,meter,nullptr);
+        const auto digest=stream(target,actual,meter,nullptr);
         const QFileInfo after(target);
-        if(digest!=row.hash || receipt(after)!=stamp || after.size()!=row.size || !after.isFile() ||
+        if(digest!=actual.hash || receipt(after)!=stamp || after.size()!=actual.size || !after.isFile() ||
            PackFiles::redirected(after) || !PackFiles::plainDirectoryTree(after.absolutePath())) {
             ++mismatched; continue;
         }
-        verified[row.path]=QJsonObject{{"Sha512",QString::fromLatin1(row.hash)},{"Stamp",stamp}};
+        const auto local=QDir(instance).relativeFilePath(target);
+        QJsonObject rec{{"Sha512",QString::fromLatin1(row.hash)},{"Stamp",stamp}};
+        if(local!="game/"+row.path || actual.hash!=row.hash) {
+            rec["CurrentPath"]=local;
+            rec["CurrentSha512"]=QString::fromLatin1(actual.hash);
+        }
+        verified[row.path]=rec;
         ++checked;
     }
     if(!meter.beginCommit()) return fail(cancelled);
@@ -268,7 +309,7 @@ inline Result verifyInstalled(const QString &instance,ContentTransfer &meter) {
     return result;
 }
 
-inline Result add(const QString &instance,const QString &requested,const QUrl &file,ContentTransfer &meter) {
+inline Result add(const QString &instance,const QString &requested,const QUrl &file,ContentTransfer &meter,const QString &pack={}) {
     const auto fail=[](const QString &problem){return Result{problem,-1};};
     const auto cancelled=QStringLiteral("Добавление отменено. Сборка не изменена.");
     const auto unavailable=QStringLiteral("Список Modrinth недоступен или выбранный файл не входит в этот список.");
@@ -284,6 +325,9 @@ inline Result add(const QString &instance,const QString &requested,const QUrl &f
     if(!data.valid) return fail(unavailable);
     const auto row=std::find_if(data.rows.cbegin(),data.rows.cend(),[&](const Row &r){return r.path==requested;});
     if(row==data.rows.cend()) return fail(unavailable);
+    const PackModProvenance::Coverage history(instance,pack);
+    if(updated(*row,history)) return fail(updatedError());
+    if(intentionallyInactive(instance,*row)) return fail(inactiveError());
     const auto game=QDir(instance).filePath("game");
     const auto target=QDir(game).filePath(row->path);
     const QFileInfo current(target);
@@ -312,10 +356,10 @@ inline Result add(const QString &instance,const QString &requested,const QUrl &f
     if(!saveReceipts(instance,data.receipts))
         return fail(QStringLiteral("Файл проверен, но не удалось записать отметку. Повтори проверку; файл не будет перезаписан."));
     int remaining=0;
-    for(const auto &required:data.rows) if(!registered(game,required,data.receipts)) ++remaining;
+    for(const auto &required:data.rows) if(!covered(instance,required,data.receipts,history)) ++remaining;
     return {{},remaining,1,0};
 }
-inline Result addFolder(const QString &instance,const QUrl &folder,ContentTransfer &meter) {
+inline Result addFolder(const QString &instance,const QUrl &folder,ContentTransfer &meter,const QString &pack={}) {
     const auto fail=[](const QString &problem){return Result{problem,-1};};
     const auto cancelled=QStringLiteral("Проверка папки отменена. Сборка не изменена.");
     const auto unavailable=QStringLiteral("Выбери обычную локальную папку с файлами Modrinth.");
@@ -332,6 +376,7 @@ inline Result addFolder(const QString &instance,const QUrl &folder,ContentTransf
     if(!lock.tryLock(0)) return fail(QStringLiteral("Обработка файла уже выполняется."));
     auto data=plan(instance);
     if(!data.valid) return fail(QStringLiteral("Список Modrinth недоступен."));
+    const PackModProvenance::Coverage history(instance,pack);
     constexpr qint64 limit=2LL*1024*1024*1024;
     QTemporaryDir stage(QDir(instance).filePath(".withercc-pending-batch-XXXXXX"));
     if(!stage.isValid()) return fail(QStringLiteral("Не удалось подготовить временную папку."));
@@ -342,7 +387,10 @@ inline Result addFolder(const QString &instance,const QUrl &folder,ContentTransf
     int conflicts=0;
     for(const auto &row:data.rows) {
         if(meter.cancelled()) return fail(cancelled);
-        if(registered(game,row,data.receipts)) continue;
+        if(covered(instance,row,data.receipts,history)) continue;
+        // Never feed an approved newer release into the original download
+        // bucket. Only its own recheck or the explicit mod rollback can fix it.
+        if(updated(row,history) || intentionallyInactive(instance,row)) {++conflicts;continue;}
         const auto dest=QDir(game).filePath(row.path);
         const QFileInfo found(dest);
         if(found.exists() || PackFiles::redirected(found)) {
@@ -404,7 +452,7 @@ inline Result addFolder(const QString &instance,const QUrl &folder,ContentTransf
     if(added && !saveReceipts(instance,data.receipts))
         return fail(QStringLiteral("Файлы проверены, но не удалось записать отметки. Повтори проверку; файлы не перезапишутся."));
     int remaining=0;
-    for(const auto &row:data.rows) if(!registered(game,row,data.receipts)) ++remaining;
+    for(const auto &row:data.rows) if(!covered(instance,row,data.receipts,history)) ++remaining;
     return {{},remaining,added,conflicts};
 }
 }

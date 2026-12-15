@@ -15,6 +15,19 @@ public:
     QImage requestImage(const QString &id, QSize *size, const QSize &request) override {
         const auto parts=id.split('/');
         static const QSet<QString> keys{"mountains","ruins","pines","desert","snow","mushrooms","coast","swamp","cherry","islands"};
+        if(parts.size()==2 && parts[0]=="card-gray") {
+            const auto &key=parts[1];
+            if(key!="java" && !keys.contains(key)) return {};
+            const auto root=QStringLiteral(":/qt/qml/Wither/assets/");
+            QImageReader reader(key=="java" ? root+"java.jpg" : root+"server/covers/"+key+"/summer/sunset.jpg");
+            const auto original=reader.size();
+            if(original.isEmpty()) return {};
+            const int width=std::min(original.width(),std::clamp(request.width()>0?request.width():480,16,768));
+            reader.setScaledSize(QSize(width,std::max(1,qRound(double(width)*original.height()/original.width()))));
+            const auto grayscale=reader.read().convertToFormat(QImage::Format_Grayscale8);
+            if(size) *size=grayscale.size();
+            return grayscale;
+        }
         if((parts.size()!=2 && parts.size()!=3) || !keys.contains(parts[0]) || request.isEmpty()) return {};
         const QString season=parts.value(2,QStringLiteral("winter"));
         static const QSet<QString> seasons{"winter","spring","summer","autumn"};

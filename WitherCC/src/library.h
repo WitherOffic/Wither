@@ -30,6 +30,7 @@ class Library final : public QAbstractListModel {
     Q_PROPERTY(int runningJobs READ runningJobs NOTIFY jobsChanged)
     Q_PROPERTY(int queuedJobs READ queuedJobs NOTIFY jobsChanged)
     Q_PROPERTY(int cleaningJobs READ cleaningJobs NOTIFY jobsChanged)
+    Q_PROPERTY(bool packRemovalBusy READ packRemovalBusy NOTIFY jobsChanged)
     Q_PROPERTY(QString jobNotice READ jobNotice NOTIFY jobsChanged)
     Q_PROPERTY(bool fixtureMode READ fixtureMode NOTIFY storageChanged)
     Q_PROPERTY(bool readOnly READ readOnly NOTIFY storageChanged)
@@ -81,6 +82,8 @@ public:
     Q_INVOKABLE bool inspectLocalArchive(const QUrl &file,bool curseOnly);
     Q_INVOKABLE bool cancelArchiveInspection();
     Q_INVOKABLE bool importInspectedArchive(const QUrl &file,const QString &rename,bool curseOnly,const QString &fingerprint);
+    Q_INVOKABLE bool importInspectedRawArchive(const QUrl &file,const QString &rename,const QString &fingerprint,
+        const QString &game,const QString &loader,const QString &build);
     bool archiveInspectBusy() const { return bool(archiveInspection_); }
     Q_SIGNAL void archiveInspectChanged();
     Q_SIGNAL void archiveInspected(const QUrl &file,const QVariantMap &data,const QString &error);
@@ -267,6 +270,7 @@ public:
     int runningJobs() const;
     int queuedJobs() const;
     int cleaningJobs() const;
+    bool packRemovalBusy() const { return bool(removalProgress_); }
     QString jobNotice() const { return jobNotice_; }
 signals:
     void errorChanged();
@@ -285,7 +289,7 @@ signals:
 private:
     QString addPackRecord(const QString &name,const QString &game,const QString &loader,const QString &build,
                           const QString &provider,int memoryMiB,bool prepare);
-    enum Stage { Idle, Queued, Preparing, Cancelling, Cleaning };
+    enum Stage { Idle, Queued, Preparing, Cancelling, Cleaning, Removing };
     struct Pack {
         QString id, name, minecraft, loader, loaderVersion, provider, cover;
         int memory; bool prepared; qint64 lastLaunch, played;
@@ -300,6 +304,8 @@ private:
         int pendingFiles=0;
     };
     std::optional<OwnedPackCatalog> catalog_;
+    std::shared_ptr<ContentTransfer> removalProgress_;
+    QString removalId_,removalTitle_;
     bool external_=false, blocked_=false, contentImportBusy_=false;
     struct ModUpdateState {
         PackModUpdate::Scope scope;
@@ -333,7 +339,8 @@ private:
     std::shared_ptr<ContentTransfer> backup_;
     QString backupId_;
     std::shared_ptr<ContentTransfer> archiveInspection_;
-    bool importLocalArchiveImpl(const QUrl &file,const QString &rename,bool curseOnly,const QByteArray &fingerprint,const QVariantMap &invite={},bool catalogue=false);
+    bool importLocalArchiveImpl(const QUrl &file,const QString &rename,bool curseOnly,const QByteArray &fingerprint,const QVariantMap &invite={},bool catalogue=false,
+        const QString &rawGame={},const QString &rawLoader={},const QString &rawBuild={});
     std::shared_ptr<ContentTransfer> pending_;
     QString pendingId_;
     bool runPendingFileJob(const QString &id,const QString &key,const QUrl &file,bool verify,bool repair=false,bool rollback=false);

@@ -61,6 +61,7 @@ void Library::rememberPackAction(const QString &id,const QString &event) {
 }
 
 bool Library::setOwnedPath(const QString &path) {
+    if(packRemovalBusy()) return false;
     if(archiveInspectBusy() || comparisonBusy() || cloneBusy() || backupBusy() || pendingFileBusy() || sharedImportBusy() || packExportBusy() || contentImportBusy_) return false;
     clearModrinthPreview(modrinthPreviewId_,modrinthPreviewKind_);
     clearModrinthSearch(modrinthSearchId_,modrinthSearchKind_);
@@ -186,7 +187,8 @@ QVariantMap Library::sharedImportStatus() const {
     const auto expected=t.expected.load(),copied=t.copied.load();
     return {{"cancelling",t.cancelled()},{"finishing",t.phase.load()==ContentTransfer::Committing},
             {"downloading",t.downloading.load()},{"verifying",t.verifying.load()},
-            {"label",QLocale().formattedDataSize(copied)},{"total",expected},
+            {"label",QLocale().formattedDataSize(copied)},{"totalLabel",QLocale().formattedDataSize(expected)},
+            {"networkBytes",t.networkBytes.load()},{"total",expected},
             {"fraction",expected>0?qBound(0.0,double(copied)/double(expected),1.0):0.0}};
 }
 bool Library::cancelSharedImport() {
@@ -236,7 +238,7 @@ QString Library::commitFriendPack(const QString &root,const PackShareImport::Pre
         return {};
     }
     rememberPackAction(id,"share-in");
-    announce(tr("Сборка друга добавлена. Minecraft и загрузчик ещё не установлены."));
+    announce(tr("Сборка друга добавлена в библиотеку."));
     return id;
 }
 bool Library::cancelArchiveInspection() {
@@ -272,6 +274,14 @@ bool Library::importInspectedArchive(const QUrl &file,const QString &rename,bool
     static const QRegularExpression hex(QStringLiteral("\\A[0-9a-f]{64}\\z"));
     if(!hex.match(fingerprint).hasMatch()) return announce(tr("Сначала проверь архив."));
     return importLocalArchiveImpl(file,rename,curseOnly,fingerprint.toLatin1());
+}
+bool Library::importInspectedRawArchive(const QUrl &file,const QString &rename,const QString &fingerprint,
+                                     const QString &game,const QString &loader,const QString &build) {
+    static const QRegularExpression hex(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+    LocalPackArchive::Selection selection{game.trimmed(),loader,build.trimmed()};
+    if(!hex.match(fingerprint).hasMatch()) return announce(tr("Сначала проверь архив."));
+    if(!LocalPackArchive::checked(selection)) return announce(tr("Проверь версии Minecraft и загрузчика."));
+    return importLocalArchiveImpl(file,rename,false,fingerprint.toLatin1(),{},false,selection.game,selection.loader,selection.build);
 }
 bool Library::importLocalArchive(const QUrl &file,const QString &rename,bool curseOnly) {
     return importLocalArchiveImpl(file,rename,curseOnly,{});
@@ -654,11 +664,12 @@ bool Library::importPinnedInvite(const QVariantMap &invite) {
     return importLocalArchiveImpl({},invite.value("pack").toString().simplified().left(84),false,{},invite);
 }
 
-bool Library::importLocalArchiveImpl(const QUrl &file,const QString &rename,bool curseOnly,const QByteArray &fingerprint,const QVariantMap &invite,bool catalogue) {
+bool Library::importLocalArchiveImpl(const QUrl &file,const QString &rename,bool curseOnly,const QByteArray &fingerprint,const QVariantMap &invite,bool catalogue,
+                                     const QString &rawGame,const QString &rawLoader,const QString &rawBuild) {
     const auto pin=QJsonObject::fromVariantMap(invite.value("source").toMap());
     const bool pinned=PackFiles::validSource(pin);
     if(fixtureMode() || readOnly() || (!pinned && !isLocalPackArchive(file)) || (curseOnly && !isSharedZip(file)) || archiveInspectBusy() || sharedImportBusy() || comparisonBusy() || cloneBusy() || backupBusy() || pendingFileBusy() || packExportBusy() || contentImportBusy_)
-        return announce(tr("Сейчас нельзя импортировать ZIP. Выбери локальный архив Wither и дождись других операций."));
+        return announce(tr("Сейчас нельзя импортировать сборку. Выбери локальный архив и дождись других операций."));
     if(!PackFiles::plain(rename) || rename.simplified().size()>84)
         return announce(tr("Укажи название длиной до 84 символов или оставь название из архива."));
     const auto root=catalog_->directory();
@@ -695,10 +706,9 @@ bool Library::importLocalArchiveImpl(const QUrl &file,const QString &rename,bool
                 return jobNotice_;
             }
             id=key;
-            if(prepared.format=="Modrinth" && !prepared.pending)
-                return tr("Файлы сборки Modrinth импортированы. Minecraft и загрузчик ещё не установлены.");
-            if(!prepared.format.isEmpty()) return tr("%1: вложенные файлы импортированы. Требуют скачивания: %2. Minecraft не установлен.").arg(prepared.format).arg(prepared.pending);
-            return tr("ZIP импортирован. Minecraft и загрузчик ещё не установлены.");
+            if(prepared.pending>0)
+                return tr("Сборка «%1» импортирована. Осталось файлов для скачивания: %2.").arg(title).arg(prepared.pending);
+            return tr("Сборка «%1» импортирована.").arg(title);
         };
         if(transfer->cancelled()) message=tr("Импорт ZIP отменён. Сборка не добавлена.");
         else if(message.isEmpty()) message=publish();
@@ -711,9 +721,9 @@ bool Library::importLocalArchiveImpl(const QUrl &file,const QString &rename,bool
     for(const auto &pack:packs_) names.insert(WorldZip::portableKey(pack.name));
     sharedImport_=transfer; emit sharedImportChanged();
     const int kind=curseOnly?2:file.toLocalFile().endsWith(".mrpack",Qt::CaseInsensitive)?1:0;
-    watcher->setFuture(QtConcurrent::run([root,path=file.toLocalFile(),rename=rename.simplified(),names=std::move(names),transfer,kind,fingerprint,source=importSource_,document=pinnedMetadata_,invite,pin,pinned,catalogue]{
+    watcher->setFuture(QtConcurrent::run([root,path=file.toLocalFile(),rename=rename.simplified(),names=std::move(names),transfer,kind,fingerprint,source=importSource_,document=pinnedMetadata_,invite,pin,pinned,catalogue,raw=LocalPackArchive::Selection{rawGame,rawLoader,rawBuild}]{
         if(pinned) return PinnedModpack::prepare(root,rename,names,pin,invite,*transfer,document,source,catalogue);
-        return PackExternalImport::read(root,path,rename,names,*transfer,kind,false,fingerprint,source);
+        return PackExternalImport::read(root,path,rename,names,*transfer,kind,false,fingerprint,source,raw);
     }));
     return true;
 }
@@ -856,7 +866,7 @@ static QString recoverPackIfNeeded(const QString &instance) {
     return PackRestore::recover(instance);
 }
 QString Library::ensurePackFolder(const QString &id) {
-    if(fixtureMode() || readOnly() || !PackFiles::isCanonicalId(id) ||
+    if((packRemovalBusy() && id==removalId_) || fixtureMode() || readOnly() || !PackFiles::isCanonicalId(id) ||
         std::none_of(packs_.cbegin(),packs_.cend(),[&](const Pack &p){return p.id==id;})) return {};
     const auto instance=PackFiles::ensureFolder(catalog_->directory(),id);
     if(!backupBusy()) {
@@ -1898,6 +1908,7 @@ bool Library::commitCatalog(QVector<Pack> next,bool autoPrepare) {
 }
 
 bool Library::load(const QString &path) {
+    if(packRemovalBusy()) return false;
     constexpr qint64 limit = 8 * 1024 * 1024;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return fail(tr("Не удалось открыть список сборок."));
@@ -1973,9 +1984,11 @@ QVariant Library::data(const QModelIndex &index, int role) const {
         case JobStage: return p.stage;
         case JobProgress: return p.progress;
         case JobBadge:
+            if(p.stage==Removing) return tr("Удаление");
             return p.stage == Queued ? tr("В очереди") : p.stage == Cancelling ? tr("Отмена") :
                 p.stage == Cleaning ? tr("Очистка") : QString::number(p.progress) + "%";
         case JobText:
+            if (p.stage == Removing) return tr("Подготовка к удалению сборки…");
             if (p.stage == Queued) return tr("В очереди на установку");
             if (p.stage == Cancelling) return tr("Отменяем…");
             if (p.stage == Cleaning) return tr("Удаляем временные файлы…");
@@ -2102,7 +2115,7 @@ void Library::rebuild() {
 QVariantList Library::installationOperations() const {
     QVariantList result;
     for(const auto &pack:packs_) {
-        if(pack.stage==Idle) continue;
+        if(pack.stage==Idle || pack.stage==Removing) continue;
         const auto phase=pack.stage==Queued?tr("В очереди"):
             pack.stage==Cancelling?tr("Отмена…"):pack.stage==Cleaning?tr("Очистка временных файлов…"):
             tr("Установка сборки");
@@ -2125,6 +2138,9 @@ QVariantList Library::installationOperations() const {
     add("component",packName(contentImportId_,tr("Компоненты сборки")),
         modUpdateTask_?tr("Обновление модов…"):tr("Установка компонентов…"),contentTransfer_);
     add("missing",packName(pendingId_,tr("Файлы сборки")),tr("Подготовка файлов…"),pending_);
+    if(removalProgress_) result.append(InstallMeter::row("remove:"+removalId_,removalTitle_,
+        removalProgress_->expected.load()>0 ? tr("Удаление файлов сборки…") : tr("Подготовка к удалению…"),
+        InstallMeter::fraction(*removalProgress_)));
     if(wpfImportRunning()) result.append(InstallMeter::row("wpf",tr("Перенос из WPF"),wpfImportStatus(),
         InstallMeter::fraction(*clone_)));
     return result;
@@ -2346,7 +2362,7 @@ QVariantMap Library::pendingPackFiles(const QString &id) const {
     if(fixtureMode() || readOnly() || !PackFiles::isCanonicalId(id) ||
        std::none_of(packs_.cbegin(),packs_.cend(),[&](const Pack &p){return p.id==id && p.archiveFormat=="Modrinth";}))
         return {{"available",false}};
-    return PackPending::display(PackFiles::ensureFolder(catalog_->directory(),id,false));
+    return PackPending::display(PackFiles::ensureFolder(catalog_->directory(),id,false),id);
 }
 bool Library::cancelPendingFile(const QString &id) {
     if(!pending_ || pendingId_!=id || !pending_->cancel()) return false;
@@ -2409,7 +2425,7 @@ bool Library::runPendingFileJob(const QString &id,const QString &key,const QUrl 
         emit pendingFileFinished(id,error.isEmpty(),message);
     });
     pending_=transfer; pendingId_=id; emit pendingFileChanged();
-    watcher->setFuture(QtConcurrent::run([instance,key,file,transfer,verify,repair,rollback]{return verify?PackPending::verifyInstalled(instance,*transfer):repair?PackPending::repair(instance,key,file,*transfer,rollback):key.isEmpty()?PackPending::addFolder(instance,file,*transfer):PackPending::add(instance,key,file,*transfer);}));
+    watcher->setFuture(QtConcurrent::run([instance,id,key,file,transfer,verify,repair,rollback]{return verify?PackPending::verifyInstalled(instance,*transfer,id):repair?PackPending::repair(instance,key,file,*transfer,rollback,id):key.isEmpty()?PackPending::addFolder(instance,file,*transfer,id):PackPending::add(instance,key,file,*transfer,id);}));
     return true;
 }
 
@@ -2875,93 +2891,150 @@ bool moveRemovalEntry(const QString &from,const QString &to) {
 }
 
 bool Library::removePackPermanently(const QString &id,const QStringList &expected) {
-    const auto refused=tr("Не удалось подтвердить безопасную папку, резервные копии или историю сборки. Запись и файлы не удалены.");
-    if(readOnly() || readiness_ || releaseCheck_ || dailyReleaseTask_ ||
-       contentImportBusy_ || packExportBusy() || sharedImportBusy() || comparisonBusy() || cloneBusy() || backupBusy() || pendingFileBusy())
-        return announce(tr("Сначала завершите текущую операцию со сборками. Запись и файлы не удалены."));
+    const auto refused=tr("Не удалось подтвердить безопасное удаление. Файлы сборки не удалены.");
+    if(readOnly() || packRemovalBusy() || readiness_ || releaseCheck_ || dailyReleaseTask_ ||
+       contentImportBusy_ || packExportBusy() || sharedImportBusy() || comparisonBusy() || cloneBusy() || backupBusy() || pendingFileBusy() ||
+       (modUpdateEditable_ && !modUpdateEditable_(id)))
+        return announce(tr("Сначала заверши текущую операцию или закрой игру этой сборки."));
     const auto paths=packRemovalPaths(id);
     if(paths.isEmpty() || paths!=expected) return announce(refused);
-    const auto at=std::find_if(packs_.cbegin(),packs_.cend(),[&](const auto &row){return row.id==id && row.stage==Idle;});
-    if(at==packs_.cend()) return announce(refused);
-    const QFileInfo restoreMarker(PackRestore::markerPath(paths.first()));
-    const QFileInfo restoreLock(PackRestore::lockPath(paths.first()));
-    if(restoreMarker.exists() || PackFiles::redirected(restoreMarker) || restoreLock.exists() || PackFiles::redirected(restoreLock))
-        return announce(tr("В сборке идёт восстановление или осталась его незавершённая запись. Файлы не удалены."));
-    {
-        QList<LocalRemovalEntry> preflight;
-        for(const auto &path:paths) if(!collectRemovable(path,preflight)) return announce(refused);
-    }
-    const auto parent=QFileInfo(paths.first()).absolutePath();
-    if(!PackFiles::plainDirectoryTree(parent) || packRemovalPaths(id)!=paths) return announce(refused);
-    QTemporaryDir stage(QDir(parent).filePath(".wither-delete-XXXXXX"));
-    if(!stage.isValid() || QFileInfo(stage.path()).absolutePath()!=parent ||
-       !PackFiles::plainDirectoryTree(stage.path())) return announce(refused);
-    stage.setAutoRemove(false); // The temporary directory must never perform recursive cleanup.
-    const auto receiptPath=stage.filePath("delete-receipt.json");
-    QJsonArray targets;
-    for(qsizetype i=0;i<paths.size();++i)
-        targets.append(QJsonObject{{"Original",paths.at(i)},{"Staged",QStringLiteral("item-%1").arg(i)}});
-    const auto receipt=QJsonDocument(QJsonObject{{"Format",1},{"PackId",id},{"Targets",targets}}).toJson();
-    {
-        QFile note(receiptPath);
-        if(!note.open(QIODevice::WriteOnly|QIODevice::NewOnly) || note.write(receipt)!=receipt.size() || !note.flush()) {
-            note.close();
-            if(!PackFiles::redirected(QFileInfo(receiptPath))) QFile::remove(receiptPath);
-            QDir().rmdir(stage.path());
-            return announce(refused);
-        }
-    }
-    const auto discardReceipt=[&] {
-        return PackFiles::plainDirectoryTree(stage.path()) && !PackFiles::redirected(QFileInfo(receiptPath)) &&
-            QFile::remove(receiptPath) && QDir().rmdir(stage.path());
+    const auto row=std::find_if(packs_.begin(),packs_.end(),[&](const auto &pack){return pack.id==id && pack.stage==Idle;});
+    if(row==packs_.end()) return announce(refused);
+    const auto original=*row;
+    const auto catalogPath=catalog_->path(),catalogRoot=catalog_->directory();
+    struct PreparedRemoval {
+        QString stage, receipt, error;
+        QStringList moved;
+        QList<LocalRemovalEntry> entries;
     };
-    QStringList moved;
-    const auto restore=[&] {
+    const auto withResidue=[](const QString &path) {
+        return tr("Удаление не завершилось. Оставшиеся файлы: %1").arg(QDir::toNativeSeparators(path));
+    };
+    const auto cleanup=[](const PreparedRemoval &p) {
+        return PackFiles::plainDirectoryTree(p.stage) && !PackFiles::redirected(QFileInfo(p.receipt)) &&
+               QFile::remove(p.receipt) && QDir().rmdir(p.stage);
+    };
+    const auto restore=[paths,cleanup](const PreparedRemoval &p) {
         bool ok=true;
-        for(qsizetype i=moved.size();i>0;--i) if(!moveRemovalEntry(moved.at(i-1),paths.at(i-1))) ok=false;
-        return ok && discardReceipt();
+        for(qsizetype i=p.moved.size();i>0;--i)
+            if(!moveRemovalEntry(p.moved.at(i-1),paths.at(i-1))) ok=false;
+        return ok && cleanup(p);
     };
-    const auto stagedError=[&]{return announce(tr("Удаление остановлено. Сохранённые файлы находятся здесь: %1").arg(QDir::toNativeSeparators(stage.path())));};
-    for(qsizetype i=0;i<paths.size();++i) {
-        const auto dest=stage.filePath(QStringLiteral("item-%1").arg(i));
-        if(!moveRemovalEntry(paths.at(i),dest)) return restore()?announce(refused):stagedError();
-        moved.append(dest);
-    }
-    QList<LocalRemovalEntry> entries;
-    for(const auto &path:moved) if(!collectRemovable(path,entries)) return restore()?announce(refused):stagedError();
-    auto previous=packs_,next=previous;
-    next.removeAt(std::distance(packs_.cbegin(),at));
-    if(!commitCatalog(std::move(next))) return restore()?false:stagedError();
-    bool erased=false;
-    const auto prefix=stage.path()+"/";
-    // Reverse the non-following walk so each directory is already empty. Validate
-    // every parent and type again; only this transaction's fresh staging is eligible.
-    for(auto it=entries.crbegin();it!=entries.crend();++it) {
-        const QFileInfo info(it->path);
-        const bool ok=it->path.startsWith(prefix) && PackFiles::plainDirectoryTree(info.absolutePath()) &&
-            !PackFiles::redirected(info) && (it->directory ? info.isDir() && QDir().rmdir(it->path)
-                                                          : info.isFile() && QFile::remove(it->path));
-        if(!ok) {
-            if(!erased && restore() && commitCatalog(std::move(previous))) {
-                emit countChanged(); emit jobsChanged();
-                return announce(tr("Не удалось удалить файлы. Сборка и запись сохранены."));
-            }
-            emit countChanged(); emit jobsChanged();
-            return stagedError();
+    const auto meter=removalProgress_=std::make_shared<ContentTransfer>();
+    removalId_=id;removalTitle_=original.name;
+    row->stage=Removing;
+    jobNotice_=tr("Подготовка к удалению сборки…");
+    auto *stageJob=new QFutureWatcher<PreparedRemoval>(this);
+    connect(stageJob,&QFutureWatcher<PreparedRemoval>::finished,this,
+        [this,stageJob,meter,catalogPath,catalogRoot,id,paths,original,refused,withResidue,cleanup,restore]{
+        const auto phase=stageJob->future().takeResult();
+        stageJob->deleteLater();
+        const auto finish=[this](const QString &message){
+            removalProgress_.reset();removalId_.clear();removalTitle_.clear();
+            jobNotice_=message;
+            notifyRows();
+        };
+        if(!phase.error.isEmpty()) {
+            for(auto &row:packs_) if(row.id==id && row.stage==Removing) row.stage=Idle;
+            finish(phase.error);
+            return;
         }
-        erased=true;
-    }
-    if(!discardReceipt()) { emit countChanged(); emit jobsChanged(); return stagedError(); }
-    PackFiles::abandonInstanceReservation(catalog_->directory(),id,paths.first());
-    dailyAttempt_.remove(id);
-    if(recoveryId_==id) { recoveryId_.clear(); recoveryPath_.clear(); }
-    jobNotice_=tr("Сборка и её файлы удалены.");
-    emit countChanged(); emit jobsChanged();
+        auto next=packs_;
+        const auto at=std::find_if(next.begin(),next.end(),[&](const auto &p){return p.id==id && p.stage==Removing;});
+        const bool current=catalog_ && catalog_->path()==catalogPath && at!=next.end();
+        if(current) next.erase(at);
+        const bool committed=current && commitCatalog(std::move(next),false);
+        struct EraseResult {bool complete=false,restored=false;};
+        auto *eraseJob=new QFutureWatcher<EraseResult>(this);
+        connect(eraseJob,&QFutureWatcher<EraseResult>::finished,this,
+            [this,eraseJob,catalogRoot,paths,id,original,committed,finish,withResidue,refused,stagingPath=phase.stage]{
+            const auto outcome=eraseJob->result();
+            eraseJob->deleteLater();
+            if(outcome.complete) {
+                PackFiles::abandonInstanceReservation(catalogRoot,id,paths.first());
+                dailyAttempt_.remove(id);
+                if(recoveryId_==id) { recoveryId_.clear(); recoveryPath_.clear(); }
+                finish(tr("Сборка и её файлы удалены."));
+                return;
+            }
+            if(!committed) {
+                for(auto &row:packs_) if(row.id==id && row.stage==Removing) row.stage=Idle;
+            } else if(outcome.restored) {
+                auto restored=packs_;
+                restored.append(original);
+                if(!commitCatalog(std::move(restored),false)) {
+                    finish(tr("Файлы возвращены, но не удалось записать сборку в каталог: %1")
+                        .arg(QDir::toNativeSeparators(paths.first())));
+                    return;
+                }
+            }
+            finish(outcome.restored?refused:withResidue(stagingPath));
+        });
+        eraseJob->setFuture(QtConcurrent::run([phase,meter,committed,cleanup,restore]() -> EraseResult {
+            if(!committed) return {false,restore(phase)};
+            meter->expected=phase.entries.size();
+            const auto prefix=phase.stage+"/";
+            for(auto it=phase.entries.crbegin();it!=phase.entries.crend();++it) {
+                const QFileInfo f(it->path);
+                const bool ok=it->path.startsWith(prefix) && PackFiles::plainDirectoryTree(f.absolutePath()) &&
+                    !PackFiles::redirected(f) && (it->directory ? f.isDir() && QDir().rmdir(it->path)
+                                                                : f.isFile() && QFile::remove(it->path));
+                if(!ok) return {false,meter->copied.load()==0 && restore(phase)};
+                meter->copied.fetch_add(1);
+            }
+            return {cleanup(phase),false};
+        }));
+    });
+    stageJob->setFuture(QtConcurrent::run([paths,id,refused,withResidue,restore]() -> PreparedRemoval {
+        PreparedRemoval p;
+        const auto stop=[&](const QString &message) {
+            p.error=message;
+            return p;
+        };
+        const QFileInfo marker(PackRestore::markerPath(paths.first()));
+        const QFileInfo lock(PackRestore::lockPath(paths.first()));
+        if(marker.exists() || PackFiles::redirected(marker) || lock.exists() || PackFiles::redirected(lock))
+            return stop(refused);
+        {
+            QList<LocalRemovalEntry> preflight;
+            for(const auto &path:paths) if(!collectRemovable(path,preflight)) return stop(refused);
+        }
+        const auto parent=QFileInfo(paths.first()).absolutePath();
+        if(!PackFiles::plainDirectoryTree(parent)) return stop(refused);
+        QTemporaryDir stage(QDir(parent).filePath(".wither-delete-XXXXXX"));
+        if(!stage.isValid() || QFileInfo(stage.path()).absolutePath()!=parent ||
+           !PackFiles::plainDirectoryTree(stage.path())) return stop(refused);
+        stage.setAutoRemove(false);
+        p.stage=stage.path();
+        p.receipt=stage.filePath("delete-receipt.json");
+        QJsonArray targets;
+        for(qsizetype i=0;i<paths.size();++i)
+            targets.append(QJsonObject{{"Original",paths.at(i)},{"Staged",QStringLiteral("item-%1").arg(i)}});
+        const auto bytes=QJsonDocument(QJsonObject{{"Format",1},{"PackId",id},{"Targets",targets}}).toJson();
+        {
+            QFile note(p.receipt);
+            if(!note.open(QIODevice::WriteOnly|QIODevice::NewOnly) || note.write(bytes)!=bytes.size() || !note.flush()) {
+                note.close();
+                if(!PackFiles::redirected(QFileInfo(p.receipt))) QFile::remove(p.receipt);
+                QDir().rmdir(p.stage);
+                return stop(refused);
+            }
+        }
+        for(qsizetype i=0;i<paths.size();++i) {
+            const auto dest=stage.filePath(QStringLiteral("item-%1").arg(i));
+            if(!moveRemovalEntry(paths.at(i),dest)) return stop(restore(p)?refused:withResidue(p.stage));
+            p.moved.append(dest);
+        }
+        for(const auto &path:p.moved)
+            if(!collectRemovable(path,p.entries)) return stop(restore(p)?refused:withResidue(p.stage));
+        return p;
+    }));
+    notifyRows();
     return true;
 }
 
 void Library::runDailyBackups() {
-    if(fixtureMode() || readOnly() || backupBusy() || pendingFileBusy() || cloneBusy() || comparisonBusy() ||
+    if(packRemovalBusy() || fixtureMode() || readOnly() || backupBusy() || pendingFileBusy() || cloneBusy() || comparisonBusy() ||
        sharedImportBusy() || packExportBusy() || contentImportBusy_) return;
     const auto now=QDateTime::currentDateTime();
     const auto root=catalog_->directory(), index=catalog_->path();

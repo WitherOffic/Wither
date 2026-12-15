@@ -3,6 +3,9 @@
 #include "packsharezip.h"
 #include "packshareimport.h"
 #include "vanillaclientcontrol.h"
+#include "packshareruntime.h"
+#include "ownedpackcatalog.h"
+#include <atomic>
 #include <QSemaphore>
 #include <QScopeGuard>
 #include <QThreadPool>
@@ -12,6 +15,7 @@
 #include <QClipboard>
 #include <QJSValue>
 #include <QEventLoop>
+#include <QElapsedTimer>
 #include <QQuickWindow>
 #include <QTimer>
 #include <QTemporaryDir>
@@ -301,6 +305,77 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
         put32(end,quint32(out.pos()-start)); put32(end,quint32(start)); put16(end,0);
         return out.write(end)==end.size() && out.flush();
     };
+    // Adding a mod must not mark already qualified runtime paths for reinstallation.
+    // These are synthetic runtime files; this exercises import and readiness,
+    // not Java launch or genuine upstream payload contents.
+    const auto suppliedMod=tmp.filePath("runtime-preserve-mod.jar");
+    if(!writeExternal(suppliedMod,{{"fabric.mod.json",
+        R"({"schemaVersion":1,"id":"runtime_guard","version":"1.0.0","name":"Runtime guard fixture"})"}})) return 230;
+    for(const auto &format:QStringList{"Wither","Prism","LocalZip"}) {
+        const auto place=tmp.filePath("runtime-mod-"+format);
+        const auto catalogPath=QDir(place).filePath("catalog.json");
+        const auto packId=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        OwnedPackCatalog rawCatalog(catalogPath);
+        QJsonArray initialRows;
+        if(!rawCatalog.load(initialRows) || !rawCatalog.save(QJsonArray{QJsonObject{
+            {"Id",packId},{"Name","Runtime "+format},{"Minecraft","1.21.1"},{"Loader","Fabric"},
+            {"LoaderVersion","0.16.14"},{"ArchiveFormat",format}}})) return 231;
+        Library contentLib;
+        if(!contentLib.setOwnedPath(catalogPath)) return 231;
+        const auto localInstance=contentLib.ensurePackFolder(packId);
+        const auto localRuntime=PackShareRuntime::path(localInstance,"1.21.1","Fabric","0.16.14",format);
+        if(localRuntime.isEmpty() || !QDir(localInstance).mkpath("game/mods") ||
+           !QDir(localRuntime).mkpath("versions/1.21.1") || !QDir(localRuntime).mkpath("assets/objects")) return 232;
+        const QMap<QString,QByteArray> expected{
+            {"versions/1.21.1/1.21.1.json",R"({"id":"1.21.1"})"},
+            {"versions/1.21.1/1.21.1.jar","client sentinel"},
+            {"wither-fabric.json",R"({"loader":"0.16.14"})"}
+        };
+        for(auto it=expected.cbegin();it!=expected.cend();++it) {
+            QFile f(QDir(localRuntime).filePath(it.key()));
+            if(!f.open(QIODevice::WriteOnly|QIODevice::NewOnly) || f.write(it.value())!=it.value().size()) return 232;
+        }
+        std::atomic_int upstreamCalls{0};
+        VanillaPrepare::Source offlineFixture;
+        offlineFixture.document=[&](const QUrl &,qint64,ContentTransfer &)->QByteArray {++upstreamCalls;return {};};
+        VanillaClientControl localClient(contentLib,place,nullptr,offlineFixture);
+        if(!localClient.preparedFiles(packId) || localClient.canPrepare(packId)) return 233;
+        bool imported=false;
+        QEventLoop completed;
+        const auto signal=QObject::connect(&contentLib,&Library::contentImportFinished,&completed,
+            [&](const QString &actual,int kind,bool ok,const QString &){
+                imported=actual==packId && kind==1 && ok;
+                completed.quit();
+            });
+        QTimer::singleShot(8000,&completed,&QEventLoop::quit);
+        if(!contentLib.importPackContent(packId,1,QUrl::fromLocalFile(suppliedMod))) return 234;
+        completed.exec();
+        QObject::disconnect(signal);
+        if(!imported || !QFileInfo::exists(QDir(localInstance).filePath("game/mods/runtime-preserve-mod.jar")) ||
+           !localClient.preparedFiles(packId) || localClient.canPrepare(packId) || localClient.start(packId) ||
+           upstreamCalls.load()!=0) return 235;
+        for(auto it=expected.cbegin();it!=expected.cend();++it) {
+            QFile f(QDir(localRuntime).filePath(it.key()));
+            if(!f.open(QIODevice::ReadOnly) || f.readAll()!=it.value()) return 236;
+        }
+        const auto marker=QDir(localRuntime).filePath("wither-fabric.json");
+        if(!localClient.canRepairRuntime(packId) || !QFile::rename(marker,marker+".fixture") ||
+           localClient.preparedFiles(packId) || !localClient.canPrepare(packId)) return 237;
+        bool repairFailed=false;
+        QEventLoop repairFinished;
+        QObject::connect(&localClient,&VanillaClientControl::finished,&repairFinished,[&](bool ok,int,int){
+            repairFailed=!ok;
+            repairFinished.quit();
+        });
+        QTimer::singleShot(8000,&repairFinished,&QEventLoop::quit);
+        if(!localClient.start(packId)) return 238;
+        repairFinished.exec();
+        QFile retained(QDir(localRuntime).filePath("versions/1.21.1/1.21.1.jar"));
+        if(!repairFailed || upstreamCalls.load()!=1 || !retained.open(QIODevice::ReadOnly) ||
+           retained.readAll()!="client sentinel" || !QFileInfo::exists(marker+".fixture") ||
+           !QFileInfo::exists(QDir(localInstance).filePath("game/mods/runtime-preserve-mod.jar"))) return 239;
+    }
+    std::puts("Wither/Prism/Local ZIP mod import preserves local runtime; failed repair leaves files untouched.");
     const auto mrpack=tmp.filePath("Пример Modrinth.mrpack"), curse=tmp.filePath("Curse sample.zip");
     const QByteArray pendingBytes("expected42");
     const auto mrJson=QByteArray(R"json({"formatVersion":1,"game":"minecraft","name":"Modrinth archive","versionId":"local-1","dependencies":{"minecraft":"1.21.1","fabric-loader":"0.16.9"},"files":[{"path":"mods/pending.jar","hashes":{"sha512":")json")
@@ -649,6 +724,28 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     if(lib.cursePackFiles(cfId).value("available").toBool() ||
        lib.copyCursePackFiles(cfId,0,0) || readExternal(badList.fileName())!=damaged ||
        lib.previewPack(cfId).value("pendingFiles").toInt()!=2) return 58;
+    // Only the manufactured pack is eligible; keep the adjacent pack and its save intact.
+    QTemporaryDir deletionLab;
+    Library deletion;
+    if(!deletionLab.isValid() || !deletion.setOwnedPath(deletionLab.filePath("catalog.json"))) return 240;
+    const auto deleteId=deletion.addPreviewPack("Deletion fixture","1.21.1","Vanilla",{},{},false);
+    const auto otherId=deletion.addPreviewPack("Deletion neighbor","1.21.1","Vanilla",{},{},false);
+    if(deleteId.isEmpty() || otherId.isEmpty()) return 241;
+    const auto deleteRoot=deletion.ensurePackFolder(deleteId),neighbor=deletion.ensurePackFolder(otherId);
+    for(const auto &root:{deleteRoot,neighbor}) {
+        if(root.isEmpty() || !QDir(root).mkpath("game/saves/sample")) return 241;
+        QFile save(QDir(root).filePath("game/saves/sample/level.dat"));
+        if(!save.open(QIODevice::WriteOnly|QIODevice::NewOnly) || save.write("fixture")!=7) return 241;
+    }
+    const auto remove=deletion.packRemovalPaths(deleteId);
+    if(remove.isEmpty() || !deletion.removePackPermanently(deleteId,remove) || !deletion.packRemovalBusy() ||
+       deletion.installationOperations().isEmpty() || deletion.removePackPermanently(otherId,deletion.packRemovalPaths(otherId))) return 242;
+    QElapsedTimer deletionTime;deletionTime.start();
+    while(deletion.packRemovalBusy() && deletionTime.elapsed()<8000) wait(15);
+    if(deletion.packRemovalBusy() || !deletion.previewPack(deleteId).isEmpty() ||
+       QFileInfo::exists(deleteRoot) || readExternal(QDir(neighbor).filePath("game/saves/sample/level.dat"))!="fixture" ||
+       !deletion.installationOperations().isEmpty()) return 243;
+
     std::fprintf(stderr,"CurseForge checklist: required IDs, safe project URL construction, filter, scope, corrupt data protection, native clipboard untouched.\n");
     std::fprintf(stderr,"Archive preview: verified metadata before publication, read-only on cancel, changed same-length archive refused.\n");
     std::fprintf(stderr,"External archives: Modrinth and CurseForge via UI, client overrides, safe local files, pending dependencies, reload, and ambiguous input rejected.\n");

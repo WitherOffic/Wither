@@ -41,7 +41,19 @@ int main(int argc,char **argv) {
     QFile file(root.filePath(profile->libraries.first().path));
     if(!file.open(QIODevice::WriteOnly|QIODevice::Truncate) || file.write("bad")!=3) return 4;
     file.close();
-    if(FabricProfile::verify(root.path(),*profile,task,error)) return 5;
+    bool damagedLibrary=false;
+    if(FabricProfile::verify(root.path(),*profile,task,error,&damagedLibrary) || !damagedLibrary) return 5;
+    QTemporaryDir repair;
+    int repairDownloads=0;
+    const FabricProfile::Document repairSource=[&](const QUrl &url,qint64,ContentTransfer &){
+        ++repairDownloads;
+        return url==profile->libraries.first().url ? jar : QByteArray{};
+    };
+    if(!repair.isValid() || !FabricProfile::install(repair.path(),*profile,repairSource,task,error,root.path()) ||
+       repairDownloads!=1 || !FabricProfile::verify(repair.path(),*profile,task,error)) return 26;
+    // The failed source file remains in the previous runtime, untouched by staging.
+    if(!file.open(QIODevice::ReadOnly) || file.readAll()!="bad") return 27;
+    file.close();
     broken=true;
     if(FabricProfile::install(brokenRoot.path(),*profile,source,task,error) || QFile::exists(brokenRoot.filePath("wither-fabric.json"))) return 6;
     data["inheritsFrom"]="1.21";
@@ -123,6 +135,51 @@ int main(int argc,char **argv) {
     quiltProfile["libraries"]=quiltLibs;
     quiltProfile["mainClass"]="net.fabricmc.loader.impl.launch.knot.KnotClient";
     if(resolveQuilt()) return 17;
-    std::puts("Fabric/Quilt client and server profiles are isolated; exact mappings, official checksums and wrong profiles verified.");
+    // Modern Fabric Meta profiles contain the checked loader and its
+    // libraries, but no Intermediary JAR. Use official coordinates with
+    // fixture-only bytes; no sockets or downloaded code are used here.
+    const QString modernLoader="0.20.1";
+    const auto modernProfile=[&](const QString &version){
+        auto modern=base;
+        modern["id"]="fabric-loader-"+modernLoader+"-"+version;
+        modern["inheritsFrom"]=version;
+        modern["libraries"]=QJsonArray{
+            rowOf("org.ow2.asm:asm:9.9",fabricRepo),rowOf("org.ow2.asm:asm-analysis:9.9",fabricRepo),
+            rowOf("org.ow2.asm:asm-commons:9.9",fabricRepo),rowOf("org.ow2.asm:asm-tree:9.9",fabricRepo),
+            rowOf("org.ow2.asm:asm-util:9.9",fabricRepo),rowOf("net.fabricmc:sponge-mixin:0.17.0+mixin.0.8.7",fabricRepo),
+            rowOf("net.fabricmc:fabric-loader:"+modernLoader,fabricRepo)};
+        return modern;
+    };
+    for(const QString version : {QStringLiteral("26.1"),QStringLiteral("26.2"),QStringLiteral("26.2.1")}){
+        data=modernProfile(version);
+        const auto p=FabricProfile::resolve(version,modernLoader,source,task,error);
+        if(!p || p->libraries.size()!=7 || p->id!="fabric-loader-"+modernLoader+"-"+version) return 20;
+        QTemporaryDir temp;
+        if(!temp.isValid() || !FabricProfile::install(temp.path(),*p,source,task,error) ||
+           !FabricProfile::verify(temp.path(),*p,task,error)) return 21;
+    }
+    for(const QString version : {QStringLiteral("1.21.11"),QStringLiteral("26.0"),QStringLiteral("26.2-pre-1")}){
+        data=modernProfile(version);
+        if(FabricProfile::resolve(version,modernLoader,source,task,error)) return 22;
+    }
+    data=modernProfile("26.2");
+    auto noLoader=data["libraries"].toArray();
+    noLoader.removeLast();
+    data["libraries"]=noLoader;
+    if(FabricProfile::resolve("26.2",modernLoader,source,task,error)) return 23;
+    data=modernProfile("26.2");
+    auto foreign=data["libraries"].toArray();
+    auto badLibrary=foreign.at(0).toObject();
+    badLibrary["url"]="https://example.invalid/";
+    foreign[0]=badLibrary;
+    data["libraries"]=foreign;
+    if(FabricProfile::resolve("26.2",modernLoader,source,task,error)) return 24;
+    data=modernProfile("26.2");
+    const auto verifiedModern=FabricProfile::resolve("26.2",modernLoader,source,task,error);
+    QTemporaryDir tampered;
+    broken=true;
+    if(!verifiedModern || !tampered.isValid() || FabricProfile::install(tampered.path(),*verifiedModern,source,task,error) ||
+       QFile::exists(tampered.filePath("wither-fabric.json"))) return 25;
+    std::puts("Fabric/Quilt checked profiles: legacy mappings, modern stable Fabric, exact loader, official origin and byte verification.");
     return 0;
 }

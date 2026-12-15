@@ -8,10 +8,14 @@
 namespace WitherHttp {
 using UrlPolicy = std::function<bool(const QUrl &)>;
 ContentDownload::Source download(UrlPolicy allowed);
+// Retry only a transient result from a direct, pinned public Modrinth CDN file.
+ContentDownload::Source downloadPackFiles(UrlPolicy allowed);
 ContentDownload::Source downloadAtMost(UrlPolicy allowed);
 // For official Minecraft server artifacts only. Caller verifies the pinned digest
 // before publication. Output must be a private, newly opened empty staging file.
 bool downloadOfficialServerArtifact(UrlPolicy allowed,const QUrl &url,qint64 expected,QFile &out,ContentTransfer &task);
+// Fresh transport for a pinned, public Minecraft client asset after an ordinary request fails.
+bool recoverOfficialClientAsset(const QUrl &url,qint64 expected,QFile &out,ContentTransfer &task);
 // Construct, use and destroy within one worker thread; reuses network connections.
 ContentDownload::Source downloadSession(UrlPolicy allowed);
 bool loopback(const QUrl &url);

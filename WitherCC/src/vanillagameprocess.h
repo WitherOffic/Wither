@@ -23,6 +23,7 @@ public:
     QString journal() const {return currentJournal_;}
 #ifdef Q_OS_WIN
     bool adopt(std::unique_ptr<PlaytimeProof::ProcessWitness> process);
+    bool stopForConfirmedUninstall();
 #endif
     QString error() const {return error_;}
     static QStringList javaHomes();

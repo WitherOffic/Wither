@@ -19,6 +19,7 @@ ScrollView {
     property var vanillaClientControl: null
     property string runningClientPack: ""
     property string selectedClientPack: ""
+    property var launcherUpdateSource: settingsBridge.launcherUpdates
     required property var launcherSettingsState
     required property var settingsBridge
     property string launcherVersion: ""
@@ -217,7 +218,7 @@ ScrollView {
         id: settings
 
         LauncherSettings {
-            theme: view.theme; prefs: view.launcherSettingsState; bridge: view.settingsBridge; diagnostics: view.diagnosticsState
+            theme: view.theme; prefs: view.launcherSettingsState; bridge: view.settingsBridge; diagnostics: view.diagnosticsState; updateCheck: view.launcherUpdateSource
             themeNames: view.themeNames; versionLabel: view.launcherVersion; motion: view.motion; tab: view.tab
             onSectionChanged: section => { view.tab=section; view.scroll.contentY=0 }
             onCommand: (title,kind) => view.action(title,kind)

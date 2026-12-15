@@ -29,6 +29,18 @@ QtObject {
         && draft.seasonalChoiceKey === currentSeasonKey ? seasonalIndex : draft.theme
     readonly property string selectedSeasonName: seasonalAvailable ? seasonNames[currentSeasonId][0] : ""
     readonly property string selectedSeasonNameEn: seasonalAvailable ? seasonNames[currentSeasonId][1] : ""
+    function seasonChoiceLabel(english: bool): string {
+        const title = english ? selectedSeasonNameEn : selectedSeasonName
+        const cutoff = Number(seasonInfo.endsUtcMs || 0)
+        if (!seasonalAvailable || !Number.isFinite(cutoff) || cutoff <= 0) return title
+        // Exclusive UTC cutoff; display the last included day in the event's UTC+07:00 calendar.
+        const day = new Date(cutoff - 1 + 7 * 3600000)
+        if (isNaN(day.getTime())) return title
+        const months = english
+            ? ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+            : ["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"]
+        return title + (english ? " · available until " : " · доступна до ") + day.getUTCDate() + " " + months[day.getUTCMonth()]
+    }
     property bool appearancePending: false
     onSeasonInfoChanged: Qt.callLater(applyCurrentSeason)
     Component.onCompleted: Qt.callLater(applyCurrentSeason)

@@ -9,6 +9,7 @@
 #include <QSet>
 #include <QDir>
 #include <QDateTime>
+#include <QScopeGuard>
 
 namespace MrpackFiles {
 inline bool allowedUrl(const QUrl &url) {
@@ -23,6 +24,13 @@ inline QString fetch(const QJsonObject &row,const QList<QUrl> &urls,const QStrin
     const auto relative=row["Path"].toString();
     const auto bytes=row["Bytes"].toInteger();
     const auto start=meter.copied.load();
+    bool accepted=false;
+    const auto reset=qScopeGuard([&]{
+        meter.downloading=false;
+        meter.verifying=false;
+        // A discarded temporary response must not be reported as installed bytes.
+        if(!accepted) meter.copied=start;
+    });
     const auto io=QStringLiteral("Не удалось сохранить файл сборки %1.").arg(relative);
     QString failure=QStringLiteral("Не удалось скачать %1.").arg(relative);
     const auto digest=QByteArray::fromHex(row["Sha512"].toString().toLatin1());
@@ -50,7 +58,9 @@ inline QString fetch(const QJsonObject &row,const QList<QUrl> &urls,const QStrin
         if(ok) {
             if(!file.flush()) return io;
             meter.copied=start+bytes;
-            return publish(file);
+            const auto result=publish(file);
+            accepted=result.isEmpty();
+            return result;
         }
     }
     for(const auto &url:urls) {
@@ -58,7 +68,7 @@ inline QString fetch(const QJsonObject &row,const QList<QUrl> &urls,const QStrin
         QTemporaryFile file(QDir(stage).filePath("download-XXXXXX"));
         if(!file.open()) return io;
         meter.copied=start;
-        ContentDownload::Sink sink(file,meter,bytes);
+        ContentDownload::Sink sink(file,meter,bytes,true);
         meter.downloading=true;
         bool received=false;
         try { received=source(url,bytes,sink,meter); }
@@ -88,7 +98,9 @@ inline QString fetch(const QJsonObject &row,const QList<QUrl> &urls,const QStrin
         }
         if(ModJarCache::official(url)) ModJarCache::remember(cached,file,bytes,digest,meter);
         if(meter.cancelled()) return ContentTransfer::cancelMessage();
-        return publish(file);
+        const auto result=publish(file);
+        accepted=result.isEmpty();
+        return result;
     }
     return meter.cancelled()?ContentTransfer::cancelMessage():failure;
 }

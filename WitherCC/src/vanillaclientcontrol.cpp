@@ -7,13 +7,18 @@
 #include "library.h"
 #include "packfiles.h"
 #include "packshareruntime.h"
+#include "packshareimport.h"
+#include "packmodpresence.h"
 #include "minecraftauthcontroller.h"
 #include "worldzip.h"
 #include "offlinelaunch.h"
 #include <QtConcurrentRun>
 #include <utility>
 #include <QCryptographicHash>
+#include <QTemporaryDir>
+#include <QLockFile>
 #include <QUuid>
+#include <QLocale>
 #ifdef Q_OS_WIN
 #include "durableclientwin.h"
 #endif
@@ -44,13 +49,33 @@ QString runtimeFolder(const QString &instance,const QVariantMap &p) {
 VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject *parent,VanillaPrepare::Source source)
     :QObject(parent),library_(library),source_(std::move(source)),root_(std::move(root)) {
     tick_.setInterval(160);
-    connect(&tick_,&QTimer::timeout,this,&VanillaClientControl::changed);
+    connect(&library_,&Library::pendingFileFinished,this,[this](const QString &id,bool ok,const QString &){
+        if(!ok || !suggestedArchiveFiles_.remove(id)) return;
+        launchErrors_.remove(id);
+        ++revision_; emit changed();
+    });
+    networkClock_.start();
+    connect(&tick_,&QTimer::timeout,this,[this]{
+        if(task_)
+            networkRate_.sample(task_->downloading.load() && !task_->cancelled() && !task_->verifying.load() &&
+                                task_->phase.load()==ContentTransfer::Copying,task_->networkBytes.load(),networkClock_.elapsed());
+        else networkRate_.reset();
+        emit changed();
+    });
     connect(&watcher_,&QFutureWatcher<VanillaPrepare::Result>::finished,this,[this]{
         const auto result=watcher_.result();
-        const auto loader=library_.previewPack(activeId_).value("loader").toString();
+        const auto id=activeId_;
+        const auto loader=library_.previewPack(id).value("loader").toString();
+        const bool cancelled=task_ && task_->cancelled();
+        if(!id.isEmpty() && !cancelled && !result.error.isEmpty()) {
+            if(!preparationErrors_.contains(id) && preparationErrors_.size()>=64)
+                preparationErrors_.erase(preparationErrors_.begin());
+            preparationErrors_.insert(id,result.error);
+        }
         tick_.stop();task_.reset();activeId_.clear();preparing_=false;
         notice_=result.error;
         lastCacheHits_=result.cacheFiles;
+        if(!cancelled && result.error.isEmpty()) { launchErrors_.remove(id); suggestedRuntimeRepair_.remove(id); }
         if(notice_.isEmpty()) notice_=tr("Файлы %1 готовы: %2. Для запуска нужна Java %3.").arg(loader).arg(result.files).arg(result.java);
         ++revision_;
         emit changed();
@@ -68,6 +93,7 @@ VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject
     });
     connect(&game_,&VanillaGameProcess::finished,this,[this](int exit,const QString &error){
         const auto ended=QDateTime::currentDateTimeUtc();
+        const auto completedPack=runningId_;
         if(!runningOffline_ && quickStarted_.isValid() && !runningGame_.isEmpty()) {
             auto target=ClientContinue::readLog(runningGame_,quickLog_,quickStarted_,ended);
             if(target.kind.isEmpty() && exit==0) target=ClientContinue::inferWorld(runningGame_,quickStarted_,ended);
@@ -81,6 +107,9 @@ VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject
         quickStarted_={}; runningGame_.clear(); runningInstance_.clear(); runningPack_.clear(); quickLog_.clear();
         runningId_.clear(); runningPlaytimeKey_.clear();
         if(!std::exchange(runningOffline_,false)) emit gameEnded();
+        // A QProcess can start successfully but fail before Minecraft reaches its menu.
+        // Keep the reason on that pack, not only in the transient launcher notice.
+        if(!completedPack.isEmpty() && !error.isEmpty()) recordLaunchError(completedPack,error);
         notice_=error.isEmpty()?tr("Minecraft завершил работу."):error;
         if(!game_.journal().isEmpty()) notice_+=tr(" Журнал: %1").arg(game_.journal());
         ++revision_; emit changed();
@@ -103,6 +132,11 @@ VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject
         }
         const auto instance=PackFiles::ensureFolder(root_,id,false);
         const auto p=library_.previewPack(id);
+        if(!cancelled && !id.isEmpty() && !plan.error.isEmpty()) {
+            recordLaunchError(id,plan.error);
+            if(plan.damagedManagedFiles && importedRuntime(p)) suggestedRuntimeRepair_.insert(id);
+            if(plan.missingArchiveFiles && p.value("archiveFormat").toString()=="Modrinth") suggestedArchiveFiles_.insert(id);
+        }
         if(cancelled) notice_=tr("Запуск отменён.");
         else if(!plan.error.isEmpty()) notice_=plan.error;
         else if(!offline.isEmpty() && (offlineNickname()!=offline || !plan.localOnly))
@@ -141,7 +175,13 @@ VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject
                 runningPlaytimeKey_.clear();
                 const bool started=runningOffline_ ? game_.startOffline(std::move(plan),offline) : game_.start(std::move(plan),*profile,scope);
                 if(started) {if(!runningId_.isEmpty() && !game_.alive()) notice_=tr("Запускаю Minecraft…");}
-                else {runningOffline_=false;runningId_.clear();runningGame_.clear();quickLog_.clear();notice_=game_.error();}
+                else {
+                    runningOffline_=false;runningId_.clear();runningGame_.clear();runningInstance_.clear();
+                    runningPack_.clear();quickLog_.clear();quickStarted_={};
+                    notice_=game_.error();
+                    if(notice_.isEmpty()) notice_=tr("Не удалось запустить Minecraft.");
+                    recordLaunchError(id,notice_);
+                }
             }
         }
         ++revision_;emit changed();
@@ -190,6 +230,14 @@ void VanillaClientControl::recoverWindows() {
     ++revision_; emit changed();
 #endif
 }
+#ifdef Q_OS_WIN
+bool VanillaClientControl::stopForConfirmedUninstall() {
+    if(busy()) return false;
+    if(!game_.running() && durableWindows_ && DurableClient::occupancy(root_)!=DurableClient::Occupancy::Idle)
+        return false;
+    return game_.stopForConfirmedUninstall();
+}
+#endif
 std::optional<VanillaClientControl::PlaytimeTarget> VanillaClientControl::playtimeTarget() const {
     if(runningOffline_ || runningId_.isEmpty() || runningPlaytimeKey_.isEmpty() || !auth_) return {};
     const auto identity=auth_->launchIdentity();
@@ -313,6 +361,15 @@ bool VanillaClientControl::launchOffline(const QString &id,bool allowMetadata) {
     if(nick.isEmpty()) {notice_=tr("Сначала выбери локальный профиль.");emit changed();return false;}
     return beginLaunch(id,{},std::nullopt,{},nick,allowMetadata);
 }
+void VanillaClientControl::recordLaunchError(const QString &id,const QString &message) {
+    if(!launchErrors_.contains(id) && launchErrors_.size()>=64) {
+        const auto oldest=launchErrors_.begin();
+        suggestedRuntimeRepair_.remove(oldest.key());
+        suggestedArchiveFiles_.remove(oldest.key());
+        launchErrors_.erase(oldest);
+    }
+    launchErrors_.insert(id,message);
+}
 bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverProfile,std::optional<LocalStatus::Session> expected,
                                       ClientContinue::Target quick,const QString &offline,bool allowMetadata) {
     const auto profile=auth_?auth_->launchIdentity():std::nullopt;
@@ -344,6 +401,8 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
     const auto gameRoot=runtimeFolder(instance,data);
     const auto instanceGame=importedRuntime(data)?QDir(instance).filePath("game"):QString{};
     auto task=std::make_shared<ContentTransfer>();
+    networkRate_.reset();
+    launchErrors_.remove(id);suggestedRuntimeRepair_.remove(id);suggestedArchiveFiles_.remove(id);
     task_=task;activeId_=id;launchOfflineName_=offline;launchAccount_=local?QString{}:profile->id;launchVersion_=version;launchMemory_=configuredMemory;
     launchLoader_=data.value("loader").toString();launchBuild_=data.value("build").toString();
     launchFormat_=data.value("archiveFormat").toString();
@@ -353,7 +412,19 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
     const auto cache=offlineCache(id,data);
     launchOfflineCache_=local?cache:QString{};
     notice_=local && allowMetadata?tr("Подготавливаю данные для первого офлайн-запуска…"):tr("Проверяем версию Minecraft…");tick_.start();emit changed();
-    launchWatcher_.setFuture(QtConcurrent::run([gameRoot,instanceGame,version,memory,task,source=source_,fabric,forge,family,cache,local,allowMetadata]{
+    const bool checkArchive=launchFormat_=="Modrinth";
+    launchWatcher_.setFuture(QtConcurrent::run([gameRoot,instanceGame,instance,id,checkArchive,version,memory,task,source=source_,fabric,forge,family,cache,local,allowMetadata]{
+        if(checkArchive && !task->cancelled()) {
+            // Inspect the receipt history off the UI thread, before any metadata request.
+            const auto required=PackModPresence::missing(instance,id);
+            if(!required.isEmpty()) {
+                VanillaLaunch::Plan plan;
+                plan.missingArchiveFiles=true;
+                plan.error=tr("В сборке Modrinth отсутствует обязательный файл: %1. Верните файл или откройте «Проверить файлы» в библиотеке.").arg(required);
+                return plan;
+            }
+        }
+        if(task->cancelled()) return VanillaLaunch::Plan{};
         OfflineLaunch::Documents docs;
         const bool cacheOnly=local && !allowMetadata;
         const auto localSource=docs.forLaunch(cache,source,local,allowMetadata);
@@ -373,8 +444,15 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
         }
         std::optional<ForgeClientPrep::Profile> forgeProfile;
         if(!forge.isEmpty()) {
-            forgeProfile=ForgeClientPrep::resolve(gameRoot,version,forge,*task,error,family,!local || allowMetadata);
-            if(!forgeProfile) return metadataFailure(error);
+            bool damagedLibrary=false;
+            forgeProfile=ForgeClientPrep::resolve(gameRoot,version,forge,*task,error,family,!local || allowMetadata,&damagedLibrary);
+            if(!forgeProfile) {
+                if(!damagedLibrary) return metadataFailure(error);
+                VanillaLaunch::Plan damaged;
+                damaged.error=error;
+                damaged.damagedManagedFiles=true;
+                return damaged;
+            }
         }
         auto plan=VanillaLaunch::prepare(gameRoot,version,metadata,VanillaGameProcess::javaHomes(),memory,*task,
                                       loader ? &*loader : nullptr,instanceGame,forgeProfile ? &*forgeProfile : nullptr,local);
@@ -390,15 +468,29 @@ VanillaClientControl::~VanillaClientControl() {
     if(watcher_.isRunning()) watcher_.waitForFinished();
     if(launchWatcher_.isRunning()) launchWatcher_.waitForFinished();
 }
+QString VanillaClientControl::notice() const {
+    if(!task_) return notice_;
+    if(task_->cancelled()) return tr("Отменяем подготовку…");
+    if(task_->verifying.load()) return tr("Проверяем файлы…");
+    if(task_->phase.load()==ContentTransfer::Committing) return tr("Завершаем подготовку…");
+    if(task_->downloading.load()) {
+        const auto total=task_->expected.load();
+        if(total<=0) return tr("Скачиваем данные версии Minecraft…");
+        const auto done=qBound<qint64>(0,task_->copied.load(),total);
+        const auto rate=networkRate_.bytesPerSecond();
+        const QLocale locale;
+        // The plan includes cache hits; only the network sink contributes to rate.
+        const auto phase=tr("Готовим файлы: %1 из %2").arg(locale.formattedDataSize(done),locale.formattedDataSize(total));
+        return rate>0 ? phase+tr(" · Скачивание: %1/с").arg(locale.formattedDataSize(rate)) : phase;
+    }
+    if(task_->expected.load()>0) return preparing_ ? tr("Настраиваем сборку…") : tr("Готовим запуск…");
+    return notice_;
+}
 QVariantMap VanillaClientControl::installationOperation() const {
     if(!task_ || activeId_.isEmpty()) return {};
     QString title=library_.previewPack(activeId_).value("name").toString();
     if(title.isEmpty()) title=tr("Minecraft");
-    const auto phase=task_->cancelled()?tr("Отмена…"):task_->verifying.load()?tr("Проверка файлов…"):
-        task_->phase.load()==ContentTransfer::Committing?tr("Инициализация…"):
-        task_->downloading.load()?tr("Скачивание файлов…"):
-        preparing_?tr("Подготовка и установка…"):tr("Инициализация игры…");
-    return InstallMeter::row("game:"+activeId_,title,phase,InstallMeter::fraction(*task_));
+    return InstallMeter::row("game:"+activeId_,title,notice(),InstallMeter::fraction(*task_));
 }
 double VanillaClientControl::fraction() const {
     if(!task_) return 0;
@@ -406,6 +498,14 @@ double VanillaClientControl::fraction() const {
     return total>0 ? qBound(0.,double(task_->copied.load())/double(total),1.) : 0.;
 }
 bool VanillaClientControl::canPrepare(const QString &id) const {
+    return canPrepareRuntime(id,false) || (!preparedFiles(id) && canPrepareRuntime(id,true));
+}
+bool VanillaClientControl::canRepairRuntime(const QString &id) const {return canPrepareRuntime(id,true);}
+bool VanillaClientControl::suggestRuntimeRepair(const QString &id) const {
+    return suggestedRuntimeRepair_.contains(id) && canRepairRuntime(id);
+}
+bool VanillaClientControl::repairRuntime(const QString &id) {return startRuntime(id,true);}
+bool VanillaClientControl::canPrepareRuntime(const QString &id,bool repair) const {
     if(root_.isEmpty() || library_.fixtureMode() || library_.readOnly() || !PackFiles::isCanonicalId(id)) return false;
     const auto p=library_.previewPack(id);
     const auto loader=p.value("loader").toString();
@@ -419,10 +519,16 @@ bool VanillaClientControl::canPrepare(const QString &id) const {
     const auto localRuntime=runtimeFolder(instance,p);
     if(localRuntime.isEmpty()) return false;
     const QFileInfo target(localRuntime);
-    return !target.exists() && !PackFiles::redirected(target);
+    if(PackFiles::redirected(target)) return false;
+    if(!repair) return !target.exists();
+    // Never replace game/, which contains worlds, settings and mods.
+    return importedRuntime(p) && target.isDir() && PackFiles::plainDirectoryTree(localRuntime);
 }
 bool VanillaClientControl::start(const QString &id) {
-    if(busy() || !runningId_.isEmpty() || !canPrepare(id) || library_.sharedImportBusy() || library_.pendingFileBusy() ||
+    return startRuntime(id,!canPrepareRuntime(id,false) && !preparedFiles(id));
+}
+bool VanillaClientControl::startRuntime(const QString &id,bool repair) {
+    if(busy() || !runningId_.isEmpty() || !canPrepareRuntime(id,repair) || library_.sharedImportBusy() || library_.pendingFileBusy() ||
        library_.backupBusy() || library_.contentImportBusy()) {
         notice_=tr("Подготовка недоступна: есть другая операция или в сборке уже есть файлы.");
         emit changed();
@@ -440,8 +546,10 @@ bool VanillaClientControl::start(const QString &id) {
     const auto version=pack.value("game").toString();
     const auto fabric=profileLoader(pack.value("loader").toString())?pack.value("build").toString():QString{};
     auto task=std::make_shared<ContentTransfer>();
+    networkRate_.reset();
     task_=task;
     preparing_=true;
+    preparationErrors_.remove(id);
     activeId_=id;
     notice_=tr("Проверяем версию Minecraft…");
     tick_.start(); emit changed();
@@ -450,12 +558,42 @@ bool VanillaClientControl::start(const QString &id) {
     auto source=source_;
     source.cacheRoot=QDir(root_).filePath("mojang-cache-v1");
     const auto offlinePath=offlineCache(id,pack);
-    watcher_.setFuture(QtConcurrent::run([target,version,task,source=std::move(source),fabric,forge,family,offlinePath]{
+    watcher_.setFuture(QtConcurrent::run([target,version,task,source=std::move(source),fabric,forge,family,offlinePath,repair]() mutable {
+        const auto fail=[](const QString &message){return VanillaPrepare::Result{message};};
+        const QFileInfo original(target);
+        const QDir instance(original.absolutePath());
+        const auto lockPath=instance.filePath(".wither-runtime-install.lock");
+        if(!PackFiles::plainDirectoryTree(instance.path()) || PackFiles::redirected(QFileInfo(lockPath)))
+            return fail(tr("Папка сборки недоступна."));
+        QLockFile lock(lockPath);
+        if(!lock.tryLock(0)) return fail(tr("Файлы игры уже устанавливаются."));
+        std::unique_ptr<QTemporaryDir> stage;
+        auto destination=target;
+        if(repair) {
+            if(!PackFiles::plainDirectoryTree(target)) return fail(tr("Папка файлов игры изменилась."));
+            stage=std::make_unique<QTemporaryDir>(instance.filePath(".wither-runtime-repair-XXXXXX"));
+            if(!stage->isValid()) return fail(tr("Не удалось подготовить временную папку."));
+            destination=stage->filePath("runtime");
+            source.reuseRuntime=target;
+        }
         OfflineLaunch::Documents docs;
         const auto recorded=docs.record(source);
-        auto result=!forge.isEmpty() ? ForgeClientPrep::install(version,forge,target,recorded,VanillaGameProcess::javaHomes(),*task,family)
-            : VanillaPrepare::install(VanillaPrepare::Mode::Client,version,target,recorded,*task,fabric,{},profileFamily(family));
-        if(result.error.isEmpty() && !task->cancelled()) docs.save(offlinePath);
+        auto result=!forge.isEmpty() ? ForgeClientPrep::install(version,forge,destination,recorded,VanillaGameProcess::javaHomes(),*task,family)
+            : VanillaPrepare::install(VanillaPrepare::Mode::Client,version,destination,recorded,*task,fabric,{},profileFamily(family));
+        if(!result.error.isEmpty() || task->cancelled()) return result;
+        if(repair) {
+            // Publish only the validated staging directory. Retain the previous runtime separately.
+            const auto previous=instance.filePath(".wither-runtime-before-"+QUuid::createUuid().toString(QUuid::Id128));
+            if(!PackFiles::plainDirectoryTree(target) || !PackFiles::plainDirectoryTree(destination) ||
+               QFileInfo::exists(previous) || PackFiles::redirected(QFileInfo(previous)) || !PackShareImport::directoryMove(target,previous))
+                return fail(tr("Не удалось заменить файлы игры. Исходная папка не изменена."));
+            if(!PackShareImport::directoryMove(destination,target)) {
+                if(!PackShareImport::directoryMove(previous,target))
+                    return fail(tr("Не удалось завершить восстановление. Предыдущие файлы сохранены: %1").arg(QDir::toNativeSeparators(previous)));
+                return fail(tr("Не удалось применить восстановление. Предыдущие файлы возвращены."));
+            }
+        }
+        docs.save(offlinePath);
         return result;
     }));
     return true;

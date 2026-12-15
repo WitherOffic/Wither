@@ -14,7 +14,7 @@ struct Plan {
     QProcessEnvironment environment;
     std::shared_ptr<QTemporaryDir> natives,offlineNameBridge;
     int javaMajor=0,assets=0,nativeFiles=0;
-    bool localOnly=false,offlineMetadataInvalid=false;
+    bool localOnly=false,offlineMetadataInvalid=false,damagedManagedFiles=false,missingArchiveFiles=false;
     bool multiplayerQuickPlay=false,singleplayerQuickPlay=false,logQuickPlay=false;
     bool appendQuickPlay(const QString &kind,const QString &target,const QString &log);
     bool appendLocalServer(quint16 port);

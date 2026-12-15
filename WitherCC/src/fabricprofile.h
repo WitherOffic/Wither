@@ -25,6 +25,8 @@ bool safeVersion(const QString &version);
 bool officialUrl(const QUrl &url);
 std::optional<Profile> resolve(const QString &version,const QString &loader,const Document &document,
                                ContentTransfer &task,QString &error,Side side=Side::Client,Family family=Family::Fabric);
-bool install(const QString &stage,const Profile &profile,const Document &document,ContentTransfer &task,QString &error);
-bool verify(const QString &root,const Profile &profile,ContentTransfer &task,QString &error);
+bool install(const QString &stage,const Profile &profile,const Document &document,ContentTransfer &task,QString &error,
+             const QString &reuseRuntime={});
+bool verify(const QString &root,const Profile &profile,ContentTransfer &task,QString &error,
+            bool *damagedLibrary=nullptr);
 }

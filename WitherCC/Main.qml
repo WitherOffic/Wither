@@ -98,7 +98,8 @@ ApplicationWindow {
         id: launcherPrefs; bridge: root.settingsBridge; initial: root.settingsInitial; limit: root.settingsBridge.memoryLimit
         seasonInfo: ({available:!!root.seasonalThemeProvider?.available,
                       id:root.seasonalThemeProvider?.seasonId || "",
-                      key:root.seasonalThemeProvider?.seasonKey || ""})
+                      key:root.seasonalThemeProvider?.seasonKey || "",
+                      endsUtcMs:root.seasonalThemeProvider?.endsUtcMs || 0})
         onCommittedChanged: {
             if (!root.settingsReady) return
             root.currentTheme=committed.theme
@@ -542,6 +543,15 @@ ApplicationWindow {
                          root.libraryModel.runDailyBackups()
     }
     onClosing: close => {
+        if(settingsBridge.managedUninstallBusy) {
+            close.accepted=false
+            return
+        }
+        if(libraryModel.packRemovalBusy) {
+            close.accepted=false
+            trayWait.open()
+            return
+        }
         if(trayBridge?.hasDialog()) {
             close.accepted=false
             return
@@ -943,6 +953,7 @@ ApplicationWindow {
     }
     PackEntry {
         id: packEntry
+        progressMotion: root.interfaceMotion
         versionCatalog: root.gameCreationVersions
         safeRamLimit: root.settingsBridge.memoryLimit
         preferredRam: launcherPrefs.committed.memoryMode === 1 ? launcherPrefs.parse(launcherPrefs.committed.memory) : 0
@@ -950,6 +961,12 @@ ApplicationWindow {
         theme: root.theme
         libraryModel: root.libraryModel
         mrpackDownloadAvailable: root.mrpackDownloadAvailable
+        onBackgroundArchiveStarted: details => {
+            gameLibrary.beginBackgroundArchive(details)
+            if (root.currentPage === "library" && gameLibrary.edition === 0)
+                gameLibrary.positionViewAtBeginning()
+            root.refreshInstallationRows(false)
+        }
         onAdded: id => { root.currentPage = "library"; gameLibrary.edition = 0; gameLibrary.choosePack(id); gameLibrary.positionViewAtBeginning() }
     }
     property string friendsZipStatus: ""
@@ -1062,6 +1079,8 @@ ApplicationWindow {
         if (root.libraryModel.readOnly) return
         if (kind === "vanillaPrepare" && root.vanillaClientControl) {
             root.vanillaClientControl.start(id)
+        } else if (kind === "vanillaRepair" && root.vanillaClientControl) {
+            root.vanillaClientControl.repairRuntime(id)
         } else if (kind === "vanillaLaunch" && root.vanillaClientControl) {
             if (accountState.offline) root.vanillaClientControl.launchOffline(id,!root.vanillaClientControl.offlineReady(id))
             else if (accountState.online) root.vanillaClientControl.launch(id)
@@ -1086,6 +1105,9 @@ ApplicationWindow {
         emblem: "Play"
         property string pendingPack: ""
         property string failure: ""
+        readonly property string blockedReason: accountState.busy ? "Проверяю профиль…" :
+            root.vanillaClientControl?.preparing ? "Готовлю файлы игры. «Играть» станет доступно после подготовки." :
+            root.vanillaClientControl?.busy ? "Дождись завершения текущего запуска или проверки." : ""
         function saveAndPlay() {
             if (!offlineSave.enabled) return
             failure = ""
@@ -1129,13 +1151,19 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 color: offlineForm.failure.length || (offlineNick.text.trim().length && !accountState.validNick(offlineNick.text)) ? "#ee9696" : root.theme[15]
-                text: offlineForm.failure || "3–16 символов: русские или латинские буквы, цифры и подчёркивание."
+                text: offlineForm.failure || (accountState.validNick(offlineNick.text) ? offlineForm.blockedReason : "") ||
+                    "3–16 символов: русские или латинские буквы, цифры и подчёркивание."
             }
             WButton {
                 id: offlineSave
                 objectName: "offlineGameSave"
                 Layout.alignment: Qt.AlignRight
+                Layout.preferredWidth: 112
+                implicitHeight: 36
                 theme: root.theme
+                highlightedAction: enabled
+                wpfGlyph: "Play"
+                font.weight: Font.DemiBold
                 text: "Играть"
                 enabled: !accountState.busy && !root.vanillaClientControl?.busy && accountState.validNick(offlineNick.text)
                 onClicked: offlineForm.saveAndPlay()
@@ -1722,7 +1750,12 @@ ApplicationWindow {
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 3
                                 Label {
-                                    Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.WrapAnywhere
+                                    id: railNickname
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                                    wrapMode: Text.NoWrap; elide: Text.ElideRight
+                                    Accessible.name: railNickname.text
+                                    ToolTip.visible: railProfile.hovered && railNickname.truncated
+                                    ToolTip.text: railNickname.text
                                     text: accountState.online || accountState.offline ? accountState.nickname : "Мой профиль"
                                     textFormat: Text.PlainText; color: progressState.rank?.badge === "creator" ? "#FFCF85" : root.theme[14]
                                     font.pixelSize: 12; font.weight: Font.DemiBold
@@ -1773,6 +1806,11 @@ ApplicationWindow {
                 Library {
                     anchors.fill: parent
                     id: gameLibrary
+                    archiveDropHost: archiveDropWorkspace
+                    archiveDropEnabled: !root.serverArea && (root.currentPage !== "library" || edition === 0) &&
+                        !packEntry.visible && !packDialog.visible && !guide.active && !guideWelcome.visible && !openIndex.visible && !(root.currentPage === "settings" && launcherPrefs.dirty) &&
+                        !leaveSettings.visible && !profileDialog.visible && !discordReview.visible && !previewDialog.visible
+                    archiveDropGuard: () => !root.trayBridge?.hasDialog()
                     windowsEditionStatus: root.windowsEditionStatus
                     objectName: "libraryPage"
                     libraryModel: root.libraryModel
@@ -1822,7 +1860,7 @@ ApplicationWindow {
                     screenshotGallery: root.screenshotGallery
                     screenshotShareAvailable: accountState.online && !!root.witherTime
                     onScreenshotShare: (id,name) => shareRecipient.showFor(id,name,true)
-                    launcherSettingsState: launcherPrefs
+                    launcherSettingsState: launcherPrefs; launcherUpdateSource: root.launcherUpdateOfferSource
                     settingsBridge: root.settingsBridge; launcherVersion: root.visualVersion; motion: root.interfaceMotion; winterDecoration: root.winter
                     journalReport: root.journalReport
                     progressState: progressState
@@ -2086,6 +2124,7 @@ ApplicationWindow {
         sourceSurface: workspaceSurface
         themeIndex: root.paletteThemeIndex
     }
+    Item { id: archiveDropWorkspace; anchors.fill: parent; z: 7 }
     Snowfall { objectName: "witherSnowfall"; z: 6; anchors.fill: parent; visible: root.winter && !root.activeSeasonId; animated: root.interfaceMotion }
     readonly property int workspaceFooterHeight: root.serverArea ? 36 : accountState.online ? 46 : 36
     Repeater {

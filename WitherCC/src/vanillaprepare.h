@@ -11,6 +11,8 @@ struct Source {
     std::function<ContentDownload::Source()> worker;
     QString cacheRoot; // Optional profile-local cache; official client artifacts only.
     std::function<bool(const QUrl &,qint64,QFile &,ContentTransfer &)> serverArtifact;
+    std::function<bool(const QUrl &,qint64,QFile &,ContentTransfer &)> clientAssetFallback;
+    QString reuseRuntime; // An existing separate runtime; reuse only official size+SHA-1 checked files.
 };
 struct Result {
     QString error;

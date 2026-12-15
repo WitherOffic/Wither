@@ -264,15 +264,45 @@ ContentDownload::Source WitherHttp::downloadSession(UrlPolicy allowed) {
     return downloader(std::move(allowed),std::make_shared<QNetworkAccessManager>());
 }
 namespace {
+bool officialClientAsset(const QUrl &u) {
+    static const QRegularExpression object(QStringLiteral(R"(\A/([a-f0-9]{2})/([a-f0-9]{40})\z)"));
+    const auto hit=object.match(u.path(QUrl::FullyEncoded));
+    return u.isValid() && u.scheme()=="https" && u.host()=="resources.download.minecraft.net" && u.port(443)==443 &&
+           !u.authority().contains('@') && !u.hasQuery() && !u.hasFragment() && hit.hasMatch() &&
+           hit.captured(2).startsWith(hit.captured(1));
+}
+// A healthy large download should not expire on the small-file 90 s budget.
+constexpr int modrinthArtifactDeadline(qint64 bytes) {
+    constexpr qint64 kibPerSecond=256*1024;
+    constexpr qint64 maxSeconds=30*60;
+    const auto seconds=bytes/kibPerSecond;
+    return int(seconds<=90 ? 90000 : seconds>=maxSeconds ? maxSeconds*1000 : seconds*1000);
+}
+static_assert(modrinthArtifactDeadline(1024)==90000);
+static_assert(modrinthArtifactDeadline(64LL*1024*1024)==256000);
+static_assert(modrinthArtifactDeadline(8LL*1024*1024*1024)==1800000);
+
+bool officialModrinthPackFile(const QUrl &u) {
+    static const QRegularExpression path(QStringLiteral(R"(\A/data/[A-Za-z0-9]{8}/versions/[A-Za-z0-9]{8}/[A-Za-z0-9._%+()~-]{1,512}\z)"));
+    const auto encoded=u.path(QUrl::FullyEncoded);
+    const auto leaf=encoded.section('/',-1);
+    // Keep literal directory delimiters and query-free direct HTTPS only.
+    return u.isValid() && u.scheme()=="https" && u.host()=="cdn.modrinth.com" && u.port(443)==443 &&
+           !u.authority().contains('@') && !u.hasQuery() && !u.hasFragment() &&
+           path.match(encoded).hasMatch() && leaf!="." && leaf!=".." &&
+           !leaf.contains("%2f",Qt::CaseInsensitive) && !leaf.contains("%5c",Qt::CaseInsensitive) &&
+           !leaf.contains("%2e",Qt::CaseInsensitive) && !leaf.contains("%00",Qt::CaseInsensitive);
+}
 #ifdef Q_OS_WIN
-// Optional Windows OS client, not a PATH lookup, Web browser, configured curl,
-// script, or general downloader. Only a fixed public Mojang object is accepted.
+// Optional fixed Windows HTTPS client, not a PATH lookup, browser or general
+// downloader. Accept only the narrowly identified public CDN objects below.
 QString systemCurl(const QUrl &u) {
     static const QRegularExpression object(QStringLiteral(R"(\A/v1/objects/[a-f0-9]{40}/server\.jar\z)"));
     if(u.scheme()!="https" || u.port(443)!=443 || u.authority().contains('@') ||
        u.hasQuery() || u.hasFragment() ||
-       (u.host()!="piston-data.mojang.com" && u.host()!="launcher.mojang.com") ||
-       !object.match(u.path(QUrl::FullyEncoded)).hasMatch()) return {};
+       (!officialClientAsset(u) && !officialModrinthPackFile(u) &&
+        ((u.host()!="piston-data.mojang.com" && u.host()!="launcher.mojang.com") ||
+         !object.match(u.path(QUrl::FullyEncoded)).hasMatch()))) return {};
     wchar_t system[MAX_PATH+1]={};
     const auto length=GetSystemDirectoryW(system,DWORD(std::size(system)));
     if(!length || length>=std::size(system)) return {};
@@ -323,6 +353,42 @@ bool officialCurl(const QString &exe,const QUrl &u,qint64 expected,QIODevice &si
     return code==0 && tail.endsWith("\nWITHER_HTTP:200\n") && count==expected;
 }
 #endif
+}
+ContentDownload::Source WitherHttp::downloadPackFiles(UrlPolicy allowed) {
+    const auto standard=download(allowed);
+    return [standard,allowed=std::move(allowed)](const QUrl &url,qint64 size,QIODevice &out,ContentTransfer &task) {
+        auto *sink=dynamic_cast<ContentDownload::Sink*>(&out);
+        if(!sink || size<=0 || !allowed || !allowed(url) || !officialModrinthPackFile(url))
+            return standard(url,size,out,task);
+        const auto deadline=modrinthArtifactDeadline(size);
+        QNetworkAccessManager fresh;
+        // Exact size, strict HTTPS and bounded idle/overall time; deliberately
+        // no reuse of a connection already interrupted by the CDN.
+        const auto first=get(fresh,url,{},out,size,task,true,{},"application/octet-stream",
+                             false,false,false,deadline,false,true,true);
+        if(first.good && !sink->failed) return true;
+        if(!first.redirect.isEmpty() && first.written==0 && !task.cancelled()) {
+            switch(first.status) {
+            case 301: case 302: case 303: case 307: case 308:
+                return standard(first.redirect,size,out,task);
+            default: break;
+            }
+        }
+        if(!first.transientArtifact || !sink->rewindUnpublishedAttempt()) return false;
+#ifdef Q_OS_WIN
+        // Avoid a short external retry that cannot complete a large valid transfer.
+        const auto curl=size<=16LL*1024*1024 ? systemCurl(url) : QString{};
+        if(!curl.isEmpty()) {
+            bool repeat=false;
+            if(officialCurl(curl,url,size,out,task,45000,repeat) && !sink->failed) return true;
+            if(!repeat || !sink->rewindUnpublishedAttempt()) return false;
+        }
+#endif
+        QNetworkAccessManager retry;
+        const auto result=get(retry,url,{},out,size,task,true,{},"application/octet-stream",
+                              false,false,false,deadline,false,true,true);
+        return result.good && !sink->failed;
+    };
 }
 bool WitherHttp::downloadOfficialServerArtifact(UrlPolicy allowed,const QUrl &start,qint64 expected,
                                                QFile &out,ContentTransfer &task) {
@@ -375,6 +441,35 @@ bool WitherHttp::downloadOfficialServerArtifact(UrlPolicy allowed,const QUrl &st
         QTimer::singleShot(int(qBound(0LL,budget-clock.elapsed(),qint64(350*(attempt+1)))),&pause,&QEventLoop::quit);
         pause.exec();
     }
+    return false;
+}
+bool WitherHttp::recoverOfficialClientAsset(const QUrl &url,qint64 expected,QFile &out,ContentTransfer &task) {
+    if(!officialClientAsset(url) || expected<=0 || expected>64LL*1024*1024 || !out.isWritable() ||
+       out.isSequential() || out.size()!=0 || out.pos()!=0 || task.cancelled()) return false;
+    const auto rewind=[&] {
+        const auto written=out.pos();
+        if(written<0 || written>expected || !out.resize(0) || !out.seek(0)) return false;
+        task.copied.fetch_sub(written);
+        return true;
+    };
+#ifdef Q_OS_WIN
+    // Once a pooled Qt connection has failed, use the fixed Windows HTTPS client;
+    // no proxy, credential, redirect or TLS trust overrides are inherited.
+    const auto exe=systemCurl(url);
+    if(!exe.isEmpty()) {
+        ContentDownload::Sink sink(out,task,expected,true);
+        bool retryable=false;
+        if(officialCurl(exe,url,expected,sink,task,35000,retryable) && !sink.failed && out.flush()) return true;
+        if(sink.failed || !rewind() || task.cancelled()) return false;
+    }
+#endif
+    // A fresh connection with HTTP/1.1 is independent of the old session.
+    QNetworkAccessManager net;
+    ContentDownload::Sink sink(out,task,expected,true);
+    const auto result=get(net,url,{},sink,expected,task,true,{},"application/octet-stream",
+                          false,false,false,45000,false,true,true);
+    if(result.good && !sink.failed && out.flush()) return true;
+    rewind();
     return false;
 }
 WitherHttp::Result WitherHttp::minecraftJson(MinecraftRoute route,const QByteArray &body,

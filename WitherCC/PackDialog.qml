@@ -174,8 +174,8 @@ Dialog {
     onSectionChanged: query = ""
     modal: true
     closePolicy: Popup.CloseOnEscape
-    width: Math.min(mode === "settings" ? 850 : 660, parent.width - 30)
-    height: Math.min(mode === "settings" ? 760 : mode === "game-options" ?
+    width: Math.min(mode === "settings" ? 1080 : 660, parent.width - 30)
+    height: Math.min(mode === "settings" ? 920 : mode === "game-options" ?
         (!optionSection ? (width >= 595 ? 465 : 610) : optionSection === "resources" ? 490 :
          advancedSection ? 505 : shaderSection ? 325 : 600) : 575, parent.height - 30)
     x: (parent.width - width) / 2
@@ -214,7 +214,10 @@ Dialog {
             }
             WButton { theme: view.theme; text: "×"; flatRail: true; Accessible.name: "Закрыть"; onClicked: view.close() }
         }
-        Head { visible: view.mode === "settings"; x: 19; y: 72; text: "Настройки сборки"; font.pixelSize: 21 }
+        Head {
+            visible: view.mode === "settings"; x: 19; y: 72; width: Math.max(0,parent.width - 54)
+            text: view.section > 0 && view.packName ? "Настройки сборки · " + view.packName : "Настройки сборки"; font.pixelSize: 21
+        }
         WButton {
             visible: view.mode === "settings"; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12
             theme: view.theme; text: "×"; Accessible.name: "Закрыть"; flatRail: true; onClicked: view.close()
@@ -297,16 +300,13 @@ Dialog {
     }
     Component {
         id: detail
-        ScrollView {
-            id: scroll
-            contentWidth: availableWidth
-            clip: true
-            ColumnLayout {
-                width: scroll.availableWidth
-                spacing: 10
+        ColumnLayout {
+            id: settingsLayout
+            spacing: 10
                 Rectangle {
+                    visible: view.section === 0 && settingsLayout.height >= 426
                     Layout.fillWidth: true
-                    implicitHeight: 170
+                    implicitHeight: 148
                     color: view.theme[3]; border.color: view.theme[5]; radius: 11; clip: true
                     Image {
                         objectName: "packHeroArtwork"
@@ -353,12 +353,13 @@ Dialog {
                 GridLayout {
                     id: detailGrid
                     Layout.fillWidth: true
-                    columns: scroll.availableWidth >= 695 ? 2 : 1
+                    Layout.fillHeight: true; Layout.minimumHeight: 0
+                    columns: settingsLayout.width >= 695 ? 2 : 1
                     columnSpacing: 12
                     rowSpacing: 8
                     Rectangle {
                         Layout.alignment: Qt.AlignTop
-                        Layout.preferredWidth: detailGrid.columns === 2 ? 153 : scroll.availableWidth
+                        Layout.preferredWidth: detailGrid.columns === 2 ? 153 : settingsLayout.width
                         Layout.minimumWidth: Layout.preferredWidth
                         Layout.maximumWidth: Layout.preferredWidth
                         implicitHeight: tabs.implicitHeight+12
@@ -387,10 +388,29 @@ Dialog {
                         }
                         }
                     }
-                    ColumnLayout {
-                        Layout.alignment: Qt.AlignTop
-                        Layout.preferredWidth: detailGrid.columns === 2 ? scroll.availableWidth - 165 : scroll.availableWidth
-                        Layout.maximumWidth: Layout.preferredWidth
+                    ScrollView {
+                        id: scroll
+                        Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0
+                        clip: true
+                        contentItem: Flickable {
+                            id: detailFlick
+                            objectName: "packSettingsScroller"
+                            pressDelay: 0
+                            flickDeceleration: 3600
+                            boundsBehavior: Flickable.StopAtBounds
+                            flickableDirection: Flickable.VerticalFlick
+                            contentWidth: width
+                            contentHeight: settingsBody.implicitHeight
+                            Connections {
+                                target: view
+                                function onSectionChanged() {
+                                    detailFlick.cancelFlick()
+                                    detailFlick.contentY=detailFlick.originY
+                                }
+                            }
+                            ColumnLayout {
+                        id: settingsBody
+                        width: Math.max(0,detailFlick.width - 10)
                         spacing: 6
                         Head { text: view.nav[view.section]; font.pixelSize: 17 }
                         Plate {
@@ -489,13 +509,16 @@ Dialog {
                             visible: !view.libraryModel.readOnly && (view.section === 1 || (view.section > 1 && !view.running))
                             libraryModel: view.libraryModel; packId: view.packId; packName: view.packName
                             theme: view.theme; kind: view.section; locked: view.running
+                            compactList: view.section >= 1 && view.section <= 3
+                            panelHeight: detailFlick.height
                             query: view.query; game: view.minecraft; loader: view.loader; draft: view.contentDraft
                             onQueryEdited: text => view.query = text
                             onDraftEdited: next => view.applyContent(next)
                         }
+                            }
+                        }
                     }
                 }
-            }
         }
     }
     Component {

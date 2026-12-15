@@ -105,6 +105,33 @@ int main(int argc,char **argv) {
     if(versionIndex<0 || ok.game.value(versionIndex+1)!=QStringLiteral(WITHER_CC_VERSION)) return 25;
     if(ok.multiplayerQuickPlay || ok.appendLocalServer(25565)) return 15;
     if(!real) {
+        const QString classicVersion="1.12.2";
+        auto classic=m;
+        classic.remove("arguments");
+        classic.insert("id",classicVersion);
+        const auto classicBase=game+"/versions/"+classicVersion+"/"+classicVersion;
+        const QString officialClassic=
+            "--username ${auth_player_name} --version ${version_name} --gameDir ${game_directory} "
+            "--assetsDir ${assets_root} --assetIndex ${assets_index_name} --uuid ${auth_uuid} "
+            "--accessToken ${auth_access_token} --userType ${user_type} --versionType ${version_type}";
+        if(!put(classicBase+".jar",client)) return 75;
+        auto classicPlan=[&](const QString &arguments,bool offline=false) {
+            classic.insert("minecraftArguments",arguments);
+            const auto payload=QJsonDocument(classic).toJson();
+            QFile meta(classicBase+".json");
+            if(!meta.open(QIODevice::WriteOnly|QIODevice::Truncate) || meta.write(payload)!=payload.size()) {
+                VanillaLaunch::Plan failed;failed.error="fixture write failed";return failed;
+            }
+            meta.close();
+            return VanillaLaunch::prepare(game,classicVersion,payload,{home},2048,t,nullptr,{},nullptr,offline);
+        };
+        const auto vintage=classicPlan(officialClassic);
+        if(!vintage.error.isEmpty() || !vintage.jvm.contains("-cp") ||
+           !vintage.game.contains("${auth_access_token}") || vintage.multiplayerQuickPlay ||
+           classicPlan(officialClassic+" --unexpected 42").error.isEmpty() ||
+           classicPlan(officialClassic+" --accessToken ${auth_access_token}").error.isEmpty() ||
+           classicPlan(officialClassic,true).error.isEmpty()) return 76;
+
         const QJsonObject feature{{"action","allow"},{"features",QJsonObject{{"is_quick_play_multiplayer",true}}}};
         const QJsonObject pair{{"rules",QJsonArray{feature}},{"value",QJsonArray{"--quickPlayMultiplayer","${quickPlayMultiplayer}"}}};
         auto variant=[&](QJsonArray extra) {
@@ -267,7 +294,9 @@ int main(int argc,char **argv) {
     QFile changed(game+"/libraries/"+nativePath);
     if(!changed.open(QIODevice::WriteOnly|QIODevice::Truncate) || changed.write("bad")!=3) return 8;
     changed.close();
-    if(VanillaLaunch::prepare(game,version,raw,{home},2048,t).error.isEmpty()) return 9;
+    const auto damaged=VanillaLaunch::prepare(game,version,raw,{home},2048,t);
+    if(damaged.error.isEmpty() || !damaged.damagedManagedFiles ||
+       VanillaLaunch::prepare(game,version,raw,{},2048,t).damagedManagedFiles) return 9;
     {
         const auto pack=tmp.filePath("split repair");
         const auto runtime=PackShareRuntime::path(pack,version,"Vanilla",{});

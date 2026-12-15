@@ -8,9 +8,68 @@ GridView {
     required property var theme
     required property var libraryModel
     property var vanillaClientControl: null
+    property var backgroundArchive: ({})
+    property var backgroundProgress: ({})
+    property double backgroundSampleAt: 0
+    property double backgroundSampleBytes: 0
+    property real backgroundSpeed: 0
+    readonly property bool backgroundArchiveActive: libraryModel.sharedImportBusy && !!backgroundArchive.title
+    function beginBackgroundArchive(details: var) {
+        backgroundArchive = details
+        backgroundSampleAt = 0
+        backgroundSpeed = 0
+        refreshBackgroundArchive()
+    }
+    function refreshBackgroundArchive() {
+        const status = libraryModel.sharedImportStatus()
+        const now = Date.now()
+        const bytes = status.networkBytes || 0
+        const elapsed = now - backgroundSampleAt
+        backgroundProgress = status
+        if (!status.downloading || status.cancelling || status.finishing) {
+            backgroundSpeed = 0
+            backgroundSampleAt = 0
+        } else if (backgroundSampleAt && elapsed > 0 && elapsed <= 2000 &&
+                   bytes >= backgroundSampleBytes) {
+            backgroundSpeed = (bytes - backgroundSampleBytes) * 1000 / elapsed
+        } else backgroundSpeed = 0
+        if (status.downloading && !status.cancelling && !status.finishing) {
+            backgroundSampleAt = now
+            backgroundSampleBytes = bytes
+        }
+    }
+    function archiveProgressText(): string {
+        const status = backgroundProgress
+        if (status.cancelling) return "Отменяю импорт…"
+        if (status.finishing) return "Сохраняю сборку…"
+        const phase = status.downloading ? "Скачиваю файлы" : status.verifying ? "Проверяю файлы" :
+            status.total > 0 ? "Распаковываю файлы" : "Проверяю архив…"
+        const remaining = status.total > 0 ? ": " + status.label + " из " + status.totalLabel : ""
+        const speed = status.downloading && backgroundSpeed > 0 ? " · " +
+            Number(backgroundSpeed / (backgroundSpeed >= 1048576 ? 1048576 : 1024)).toLocaleString(Qt.locale(),"f",1) +
+            (backgroundSpeed >= 1048576 ? " МиБ/с" : " КиБ/с") : ""
+        return phase + remaining + speed
+    }
+    Timer {
+        interval: 300; repeat: true
+        running: page.visible && page.edition === 0 && page.backgroundArchiveActive
+        onTriggered: page.refreshBackgroundArchive()
+    }
+    Connections {
+        target: page.libraryModel
+        function onSharedImportChanged() {
+            if (!page.libraryModel.sharedImportBusy) page.backgroundArchive = ({})
+            else if (page.backgroundArchiveActive) page.refreshBackgroundArchive()
+        }
+    }
     property bool microsoftProfileReady: false
     property bool offlineProfileReady: false
     property string localLaunchFeedbackId: ""
+    readonly property string preparationErrorText: {
+        const revision = vanillaClientControl?.revision
+        return selected.id && !libraryModel.fixtureMode
+             ? (vanillaClientControl?.preparationError?.(selected.id) || "") : ""
+    }
     function launchText(id: string): string {
         if (offlineProfileReady) {
             const revision = vanillaClientControl?.revision
@@ -24,7 +83,29 @@ GridView {
         const update = vanillaClientControl.revision + libraryModel.count + (libraryModel.pendingFileBusy ? 1 : 0)
         return vanillaClientControl.preparedFiles(id)
     }
+    readonly property string launchErrorText: {
+        const revision=vanillaClientControl?.revision
+        return selected.id && !libraryModel.fixtureMode ? (vanillaClientControl?.launchError?.(selected.id) || "") : ""
+    }
+    readonly property bool offerRuntimeRepair: {
+        const revision=vanillaClientControl?.revision
+        return !!selected.id && !!vanillaClientControl?.suggestRuntimeRepair?.(selected.id)
+    }
+    function requiredArchiveFiles(id: string): string {
+        // Re-evaluate the preview map when a pending-file check/import finishes.
+        const update = libraryModel.pendingFileBusy + libraryModel.total
+        const revision=vanillaClientControl?.revision
+        const row = libraryModel.previewPack(id)
+        if (row.archiveFormat === "Modrinth" && vanillaClientControl?.suggestArchiveFiles?.(id))
+            return "pendingFiles"
+        if (!(row.pendingFiles > 0)) return ""
+        if (row.archiveFormat === "Modrinth") return "pendingFiles"
+        if (row.archiveFormat === "CurseForge") return "curseFiles"
+        return ""
+    }
     function localAction(id: string): string {
+        const missing = requiredArchiveFiles(id)
+        if (missing) return missing
         if (canInstallVanilla(id)) return "vanillaPrepare"
         return preparedVanilla(id) ? "vanillaLaunch" : "readiness"
     }
@@ -44,6 +125,10 @@ GridView {
         return vanillaClientControl.canPrepare(id)
     }
     property bool motion: true
+    property bool archiveDropEnabled: true
+    property Item archiveDropHost: null
+    property var archiveDropGuard: null
+    readonly property bool archiveDragActive: archiveDropZone.containsDrag && archiveDropZone.enabled
     property bool winter: false
     readonly property var recent: { const update = libraryModel.total + libraryModel.count + libraryModel.runningJobs + libraryModel.cleaningJobs; return libraryModel.recentPreview() }
     readonly property var resumeChoice: {
@@ -181,8 +266,15 @@ GridView {
     function openPackMenu(id: string, anchor: Item) {
         const picked = libraryModel.previewPack(id)
         if (!picked.id || picked.stage || !anchor || page.runningVanilla(id) || page.activeVanilla(id)) return
+        cancelFlick()
         choosePack(id)
         packMenu.popup(anchor,0,anchor.height)
+    }
+    component PackMenuAction: MenuItem {
+        property bool available: true
+        visible: available
+        // ListView allocates an invisible item's height unless it is zero.
+        height: available ? implicitHeight : 0
     }
     WMenu {
         id: packMenu
@@ -190,15 +282,21 @@ GridView {
         theme: page.theme
         width: 235
         MenuItem { objectName: "packMenuSettingsAction"; text: "Настройки сборки"; onTriggered: page.openSelectedSettings() }
-        MenuItem { objectName: "clientReadiness"; visible: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Проверить файлы игры"; onTriggered: page.packAction("readiness",page.selectedKey) }
-        MenuItem { objectName: "clientOpenPackFolder"; visible: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Открыть папку"; onTriggered: page.libraryModel.openPackFolder(page.selectedKey) }
+        PackMenuAction {
+            objectName: "clientRuntimeRepair"
+            available: !page.libraryModel.fixtureMode && !!page.vanillaClientControl?.canRepairRuntime(page.selectedKey)
+            text: "Восстановить файлы игры"
+            onTriggered: page.packAction("vanillaRepair",page.selectedKey)
+        }
+        PackMenuAction { objectName: "clientReadiness"; available: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Проверить файлы игры"; onTriggered: page.packAction("readiness",page.selectedKey) }
+        PackMenuAction { objectName: "clientOpenPackFolder"; available: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Открыть папку"; onTriggered: page.libraryModel.openPackFolder(page.selectedKey) }
         MenuItem { enabled: !page.libraryModel.readOnly; text: "Сменить обложку"; onTriggered: page.packAction("cover",page.selectedKey) }
         MenuItem { enabled: page.libraryModel.canUpdatePack(page.selectedKey); text: "Проверить обновления"; onTriggered: page.packAction("updates",page.selectedKey) }
-        MenuItem { objectName: "clientCurseFiles"; text: "Недостающие файлы"; visible: !page.libraryModel.readOnly && page.selected.archiveFormat === "CurseForge"; onTriggered: page.packAction("curseFiles",page.selectedKey) }
-        MenuItem { objectName: "clientPendingFiles"; text: "Недостающие файлы"; visible: !page.libraryModel.readOnly && page.selected.archiveFormat === "Modrinth"; onTriggered: page.packAction("pendingFiles",page.selectedKey) }
-        MenuItem { objectName: "localPackHistory"; text: "История действий"; visible: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; onTriggered: page.packAction("localHistory",page.selectedKey) }
-        MenuItem { text: "Что изменилось?"; visible: page.selected.provider === "Modrinth"; onTriggered: page.packAction("history",page.selectedKey) }
-        MenuItem { objectName: "clientSharePack"; visible: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Поделиться сборкой"; onTriggered: page.packAction("share",page.selectedKey) }
+        PackMenuAction { objectName: "clientCurseFiles"; text: "Недостающие файлы"; available: !page.libraryModel.readOnly && page.selected.archiveFormat === "CurseForge"; onTriggered: page.packAction("curseFiles",page.selectedKey) }
+        PackMenuAction { objectName: "clientPendingFiles"; text: "Недостающие файлы"; available: !page.libraryModel.readOnly && page.selected.archiveFormat === "Modrinth"; onTriggered: page.packAction("pendingFiles",page.selectedKey) }
+        PackMenuAction { objectName: "localPackHistory"; text: "История действий"; available: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; onTriggered: page.packAction("localHistory",page.selectedKey) }
+        PackMenuAction { text: "Что изменилось?"; available: page.selected.provider === "Modrinth"; onTriggered: page.packAction("history",page.selectedKey) }
+        PackMenuAction { objectName: "clientSharePack"; available: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Поделиться сборкой"; onTriggered: page.packAction("share",page.selectedKey) }
         MenuItem { enabled: !page.libraryModel.readOnly; text: page.libraryModel.fixtureMode ? "Восстановить" : "Резервные копии"; onTriggered: page.packAction("restore",page.selectedKey) }
         MenuSeparator {}
         MenuItem { enabled: !page.libraryModel.readOnly; text: "Клонировать сборку"; onTriggered: page.packAction("clone",page.selectedKey) }
@@ -235,23 +333,68 @@ GridView {
     clip: true
     reuseItems: true
     keyNavigationEnabled: false
+    // Keep the anchor still while its menu is open, including after a wheel gesture.
+    pressDelay: 0
+    flickDeceleration: 3600
+    interactive: !packMenu.visible
     boundsBehavior: Flickable.StopAtBounds
     model: edition === 0 ? page.libraryModel : null
     cellWidth: (cardSpace + 10) / columns
     cellHeight: 237
     ScrollBar.vertical: ScrollBar { width: 12; padding: 5; visible: size < 1; contentItem: Rectangle { implicitWidth: 2; radius: 1; color: page.theme[15]; opacity: parent.active ? .95 : .8 } }
-    function canDropPack(file) { return libraryModel.fixtureMode ? !!libraryModel.previewArchiveName(file,false) : !libraryModel.sharedImportBusy && (libraryModel.isPackManifest(file) || libraryModel.isLocalPackArchive(file)) }
+    function canDropPack(file) { return (!archiveDropGuard || archiveDropGuard()) && (libraryModel.fixtureMode ? !!libraryModel.previewArchiveName(file,false) : !libraryModel.sharedImportBusy && !libraryModel.archiveInspectBusy && (libraryModel.isPackManifest(file) || libraryModel.isLocalPackArchive(file))) }
     DropArea {
+        id: archiveDropZone
+        parent: page.archiveDropHost || page
         anchors.fill: parent
-        enabled: page.edition === 0 && !page.libraryModel.readOnly
-        onEntered: drag => { drag.accepted = drag.hasUrls && drag.urls.length === 1 && page.canDropPack(drag.urls[0]) }
+        enabled: page.archiveDropEnabled && (page.archiveDropHost || (page.visible && page.edition === 0)) && !page.libraryModel.readOnly
+        onEntered: drag => { drag.accepted = drag.hasUrls && (drag.supportedActions & Qt.CopyAction) && drag.urls.length === 1 && page.canDropPack(drag.urls[0]) }
         onDropped: drop => {
-            if (drop.hasUrls && drop.urls.length === 1 && page.canDropPack(drop.urls[0])) {
-                drop.acceptProposedAction()
+            if (drop.hasUrls && (drop.supportedActions & Qt.CopyAction) && drop.urls.length === 1 && page.canDropPack(drop.urls[0])) {
+                drop.accept(Qt.CopyAction)
                 page.archiveDropped(drop.urls[0])
             }
         }
-        Rectangle { anchors.fill: parent; visible: parent.containsDrag; color: "transparent"; border.color: page.theme[16]; border.width: 2; z: 2 }
+    }
+    Rectangle {
+        objectName: "archiveDropOverlay"
+        parent: page.archiveDropHost || page
+        anchors.fill: parent
+        z: 50
+        enabled: false
+        visible: opacity > 0
+        opacity: page.archiveDragActive ? 1 : 0
+        color: Qt.alpha(page.theme[1], .75)
+        border.width: 2
+        border.color: page.theme[16]
+        radius: 13
+        Behavior on opacity { enabled: page.motion; NumberAnimation { duration: 175; easing.type: Easing.OutCubic } }
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(496, parent.width - 30)
+            height: dropCopy.implicitHeight + 36
+            radius: 16
+            color: page.theme[3]
+            border.color: page.theme[16]
+            scale: page.archiveDragActive ? 1 : .96
+            Behavior on scale { enabled: page.motion; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            ColumnLayout {
+                id: dropCopy
+                anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 16; anchors.rightMargin: 16; spacing: 9
+                LibraryGlyph { name: "TrayDownload"; ink: page.theme[16]; Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: 27; Layout.preferredHeight: 27 }
+                Label {
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                    text: "Отпусти файл, чтобы установить сборку"
+                    color: page.theme[14]; font.pixelSize: 17; font.bold: true
+                }
+                Label {
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                    text: "Сначала проверим архив и покажем параметры импорта."
+                    color: page.theme[15]; font.pixelSize: 12
+                }
+            }
+        }
     }
     component Action: WButton {
         id: action
@@ -296,13 +439,37 @@ GridView {
         }
         Component {
             id: ordinaryGroup
-            RowLayout {
-            spacing: 7
-            Item { Layout.fillWidth: true }
-            LibraryGlyph { Layout.preferredWidth: 15; Layout.preferredHeight: 15; visible: !!action.glyph; name: action.glyph; ink: action.highlightedAction ? page.theme[17] : page.theme[14] }
-            Label { visible: !!action.text; text: action.text; color: action.highlightedAction ? page.theme[17] : page.theme[14]; font: action.font; elide: Text.ElideRight; Layout.maximumWidth: Math.max(0, action.width-action.leftPadding-action.rightPadding-(action.glyph?23:0)+10) }
-            Item { Layout.fillWidth: true }
-        }
+            Item {
+                id: ordinary
+                readonly property real iconWidth: action.glyph ? Math.min(15, width) : 0
+                readonly property real gap: action.glyph && action.text && width > iconWidth + 7 ? 7 : 0
+                readonly property real textWidth: Math.min(Math.ceil(actionMetrics.advanceWidth(action.text)),
+                                                          Math.max(0, width - iconWidth - gap))
+                implicitWidth: Math.ceil(actionMetrics.advanceWidth(action.text)) +
+                               (action.glyph ? 15 + (action.text ? 7 : 0) : 0)
+                implicitHeight: Math.max(15, ordinaryCaption.implicitHeight)
+                Item {
+                    width: ordinary.iconWidth + ordinary.gap + ordinary.textWidth
+                    height: ordinary.height
+                    anchors.centerIn: parent
+                    LibraryGlyph {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: ordinary.iconWidth; height: Math.min(15, parent.height)
+                        visible: width > 0
+                        name: action.glyph; ink: action.highlightedAction ? page.theme[17] : page.theme[14]
+                    }
+                    Label {
+                        id: ordinaryCaption
+                        x: ordinary.iconWidth + ordinary.gap
+                        width: ordinary.textWidth
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: width > 0
+                        text: action.text; textFormat: Text.PlainText
+                        color: action.highlightedAction ? page.theme[17] : page.theme[14]
+                        font: action.font; elide: Text.ElideRight
+                    }
+                }
+            }
         }
     }
     component Pill: Label {
@@ -594,8 +761,9 @@ GridView {
                                     ["installing","horizonSigningIn","horizonLaunching"].includes(page.editionState) ? page.editionStateText :
                                     page.edition === 1 && ["launching","running"].includes(page.editionState) ? page.editionStateText : "Проверить установку") : !page.libraryModel.fixtureMode ? (page.runningVanilla(page.selected.id || "") ? "Игра запущена" :
                                     page.activeVanilla(page.selected.id || "") ? "Подготовка…" :
-                                    page.canInstallVanilla(page.selected.id || "") ? "Инициализировать сборку" :
-                                    page.preparedVanilla(page.selected.id || "") ? page.launchText(page.selected.id || "") : "Проверить файлы игры") : page.selected.prepared ? "Запустить" : "Инициализировать сборку"
+                                    page.requiredArchiveFiles(page.selected.id || "") ? "Недостающие файлы" :
+                                    page.canInstallVanilla(page.selected.id || "") ? (page.preparationErrorText ? "Повторить подготовку" : "Скачать сборку") :
+                                    page.preparedVanilla(page.selected.id || "") ? page.launchText(page.selected.id || "") : "Проверить файлы игры") : page.selected.prepared ? "Запустить" : "Скачать сборку"
                                 glyph: page.edition === 0 && page.preparedVanilla(page.selected.id || "") ? (page.microsoftProfileReady || page.offlineProfileReady ? "Play" : "Windows")
                                     : page.edition === 0 && page.selected.prepared ? "Play" : page.edition === 1 && ["installed","launching","running"].includes(page.editionState) ? "Play" : page.canInstallHorizon ? "TrayDownload" : page.edition !== 0 ? "Refresh" : "TrayDownload"
                                 highlightedAction: true; implicitHeight: 36; implicitWidth: Math.max(naturalWidth, page.edition !== 0 ? 175 : page.selected.prepared ? 110 : 208); onClicked: {
@@ -667,9 +835,51 @@ GridView {
                             }
                         }
                         Label {
+                            id: launchFailureBanner
+                            objectName: "libraryLaunchFailure"
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            visible: page.edition === 0 && !!page.launchErrorText &&
+                                     !page.selected.stage && !page.activeVanilla(page.selected.id)
+                            text: page.launchErrorText
+                            textFormat: Text.PlainText
+                            color: page.theme[18]
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
+                            Accessible.name: text
+                            HoverHandler { id: launchFailureHover }
+                            ToolTip.visible: launchFailureHover.hovered && launchFailureBanner.truncated
+                            ToolTip.text: launchFailureBanner.text
+                        }
+                        Action {
+                            objectName: "libraryRuntimeRepairOffer"
+                            visible: page.edition === 0 && page.offerRuntimeRepair && !page.activeVanilla(page.selected.id)
+                            text: "Восстановить файлы игры"; glyph: "Refresh"
+                            onClicked: page.packAction("vanillaRepair",page.selected.id)
+                        }
+                        Label {
+                            id: preparationErrorBanner
+                            objectName: "libraryPreparationError"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            visible: page.edition === 0 && page.preparationErrorText !== "" &&
+                                     !page.selected.stage && !page.activeVanilla(page.selected.id || "") &&
+                                     !page.preparedVanilla(page.selected.id || "")
+                            text: visible ? "Не удалось подготовить сборку: " + page.preparationErrorText : ""
+                            textFormat: Text.PlainText
+                            color: page.theme[18]
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
+                            Accessible.name: text
+                            HoverHandler { id: preparationErrorHover }
+                            ToolTip.visible: preparationErrorHover.hovered && preparationErrorBanner.truncated
+                            ToolTip.text: preparationErrorBanner.text
+                        }
+                        Label {
                             objectName: "libraryLocalLaunchStatus"
                             Layout.fillWidth: true
-                            visible: page.edition === 0 && page.offlineProfileReady && page.localLaunchFeedbackId !== "" &&
+                            visible: page.edition === 0 && page.offlineProfileReady && !page.launchErrorText && page.localLaunchFeedbackId !== "" &&
                                      page.localLaunchFeedbackId === page.selected.id && text !== ""
                             text: page.vanillaClientControl?.notice || ""
                             color: page.theme[15]
@@ -791,9 +1001,30 @@ GridView {
                     }
                 }
             }
+            LibraryCard {
+                objectName: "libraryBackgroundArchive"
+                visible: page.edition === 0 && page.backgroundArchiveActive
+                Layout.preferredWidth: Math.max(0,page.cellWidth - 10)
+                Layout.preferredHeight: page.cellHeight - 10
+                theme: page.theme; motion: page.motion; winter: page.winter
+                title: page.backgroundArchive.title || ""
+                minecraft: page.backgroundArchive.game || ""
+                loader: page.backgroundArchive.loader || ""
+                loaderVersion: page.backgroundArchive.build || ""
+                provider: page.backgroundArchive.provider || ""
+                cover: ""; prepared: false; playedSeconds: 0; selected: false
+                jobStage: page.backgroundProgress.cancelling ? 3 : 2
+                coverProgress: true
+                jobProgress: Math.floor((page.backgroundProgress.fraction || 0) * 100)
+                jobBadge: page.backgroundProgress.total > 0 ? jobProgress + "%" : "Импорт"
+                jobText: page.archiveProgressText()
+                allowJobCancel: !page.backgroundProgress.finishing && !page.backgroundProgress.cancelling
+                cancelJobLabel: "Отменить импорт " + title
+                onCancelJob: page.libraryModel.cancelSharedImport()
+            }
             Rectangle {
                 objectName: "libraryEmpty"
-                visible: page.edition === 0 && (!page.libraryModel.count || page.libraryModel.error.length > 0)
+                visible: page.edition === 0 && ((!page.libraryModel.count && !page.backgroundArchiveActive) || page.libraryModel.error.length > 0)
                 color: page.theme[3]; border.color: page.theme[5]; radius: 12
                 Layout.fillWidth: true; implicitHeight: empty.implicitHeight + 36
                 Label {
@@ -884,10 +1115,12 @@ GridView {
             loader: cell.loader; loaderVersion: cell.loaderVersion
             provider: cell.provider; cover: cell.packCover; prepared: cell.packPrepared; playedSeconds: cell.packPlayed
             jobStage: page.activeVanilla(cell.packId) ? 2 : cell.packJobStage
+            coverProgress: page.activeVanilla(cell.packId) ? !!page.vanillaClientControl?.preparing : cell.packJobStage === 2
             jobProgress: page.activeVanilla(cell.packId) ? Math.round(page.vanillaClientControl.fraction*100) : cell.packJobProgress
             jobText: page.activeVanilla(cell.packId) ? page.vanillaClientControl.notice : cell.packJobText
             jobBadge: page.activeVanilla(cell.packId) ? jobProgress + "%" : cell.packJobBadge
             checkLocal: !page.libraryModel.fixtureMode
+            missingArchiveFiles: checkLocal && !!page.requiredArchiveFiles(cell.packId)
             installLocal: page.canInstallVanilla(cell.packId)
             playLocal: page.preparedVanilla(cell.packId)
             gameRunning: page.runningVanilla(cell.packId)

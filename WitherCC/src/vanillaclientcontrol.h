@@ -6,7 +6,10 @@
 #include <QPointer>
 #include <QFutureWatcher>
 #include <QTimer>
+#include <QElapsedTimer>
+#include "installmeter.h"
 #include <QSet>
+#include <QHash>
 #include <memory>
 
 class Library;
@@ -27,7 +30,7 @@ public:
     ~VanillaClientControl() override;
     bool preparing() const { return preparing_; }
     bool busy() const {return bool(task_);}
-    QString notice() const {return notice_;}
+    QString notice() const;
     QString activeId() const {return activeId_;}
     QString runningId() const {return runningId_;}
     void setOfflineProfile(std::function<QString()> profile) { offlineProfile_=std::move(profile); }
@@ -38,6 +41,9 @@ public:
     void enableDurableWindows();
     bool mayEditPack(const QString &id) const;
     bool liveGame() const { return game_.alive(); }
+#ifdef Q_OS_WIN
+    bool stopForConfirmedUninstall();
+#endif
     struct PlaytimeTarget { qint64 pid; QString owner,key; };
     std::optional<PlaytimeTarget> playtimeTarget() const;
     void setLocalServer(VanillaServerControl *server);
@@ -45,6 +51,7 @@ public:
     Q_INVOKABLE QVariantMap localLaunchOptions(const QString &profile) const;
     Q_INVOKABLE bool launchLocalSelected(const QString &id,const QString &profile,const QString &run,int port);
     Q_INVOKABLE bool preparedFiles(const QString &id) const;
+    Q_INVOKABLE QString preparationError(const QString &id) const { return preparationErrors_.value(id); }
     Q_INVOKABLE bool launch(const QString &id);
     Q_INVOKABLE QVariantMap resumeOptions(const QString &id) const;
     Q_INVOKABLE bool resume(const QString &id,const QString &token);
@@ -53,6 +60,11 @@ public:
     int revision() const {return revision_;}
     int lastCacheHits() const {return lastCacheHits_;}
     Q_INVOKABLE bool canPrepare(const QString &id) const;
+    Q_INVOKABLE bool canRepairRuntime(const QString &id) const;
+    Q_INVOKABLE bool suggestRuntimeRepair(const QString &id) const;
+    Q_INVOKABLE QString launchError(const QString &id) const {return launchErrors_.value(id);}
+    Q_INVOKABLE bool suggestArchiveFiles(const QString &id) const {return suggestedArchiveFiles_.contains(id);}
+    Q_INVOKABLE bool repairRuntime(const QString &id);
     Q_INVOKABLE bool start(const QString &id);
     Q_INVOKABLE bool cancel();
 signals:
@@ -62,6 +74,8 @@ signals:
     void gameEnded();
 private:
     void recoverWindows();
+    bool canPrepareRuntime(const QString &id,bool repair) const;
+    bool startRuntime(const QString &id,bool repair);
     bool durableWindows_=false;
     ClientContinue::Target savedVisit(const QString &id,const QString &account) const;
     bool beginLaunch(const QString &id,const QString &profile,std::optional<LocalStatus::Session> expected={},
@@ -89,7 +103,12 @@ private:
     VanillaGameProcess game_;
     QFutureWatcher<VanillaLaunch::Plan> launchWatcher_;
     QTimer tick_;
+    QElapsedTimer networkClock_;
+    InstallMeter::NetworkRate networkRate_;
     QFutureWatcher<VanillaPrepare::Result> watcher_;
+    QHash<QString,QString> preparationErrors_,launchErrors_;
+    QSet<QString> suggestedRuntimeRepair_,suggestedArchiveFiles_;
+    void recordLaunchError(const QString &id,const QString &message);
     std::shared_ptr<ContentTransfer> task_;
     bool preparing_=false;
     int revision_=0,lastCacheHits_=0;

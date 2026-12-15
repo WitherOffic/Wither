@@ -26,6 +26,7 @@ public:
     ProcessWitness &operator=(const ProcessWitness &)=delete;
     const Fingerprint &fingerprint() const { return fingerprint_; }
     bool alive() const;
+    bool stopForConfirmedUninstall() const;
     // Process must be exited and the time is read from the same retained kernel handle.
     std::optional<quint64> exitTime100ns() const;
     std::optional<int> exitCode() const;

@@ -69,4 +69,14 @@ QByteArray obtain(const QString &path,const Pin &recipe,ContentTransfer &task,bo
     bytes=fetch();
     return cache(path,bytes,recipe,task)?bytes:QByteArray{};
 }
+// Copy verified previous bytes into a fresh staging cache, or fetch the exact
+// same pinned installer if the prior copy is absent or damaged.
+template<typename Fetch>
+QByteArray prepare(const QString &path,const QString &previous,const Pin &recipe,ContentTransfer &task,Fetch &&fetch) {
+    return obtain(path,recipe,task,true,[&]() -> QByteArray {
+        const auto old=previous.isEmpty()?QByteArray{}:readVerified(previous,recipe,task);
+        if(!old.isEmpty() || task.cancelled()) return old;
+        return fetch();
+    });
+}
 }

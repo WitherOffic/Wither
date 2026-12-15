@@ -1,8 +1,103 @@
 #include "installedmodfixture.h"
+#include "../src/packmodpresence.h"
+#include "../src/packcontentfiles.h"
 
 namespace {
 
+bool required(const Fixture &f) {
+    QJsonArray rows;
+    auto require=[&](const QString &file,const QString &version) {
+        const auto original=data(version);
+        rows.append(QJsonObject{{"Path","mods/"+file},{"Sha512",hash(original)},{"Bytes",original.size()}});
+    };
+    require("renamed.jar",a);
+    require("base.jar",b);
+    require("side.jar",c);
+    return put(f.instance+"/import-pending.json",QJsonDocument(QJsonObject{
+        {"Format",1},{"Provider","Modrinth"},{"Required",rows}
+    }).toJson(QJsonDocument::Compact));
+}
+
+int presenceChecks() {
+    Fixture f;
+    const auto missing=[&]{return PackModPresence::missing(f.instance,pack);};
+    const auto verify=[&](int remaining,int missingCount,int conflicts) {
+        ContentTransfer meter;
+        const auto result=PackPending::verifyInstalled(f.instance,meter,pack);
+        return result.error.isEmpty() && result.remaining==remaining && result.missing==missingCount &&
+            result.conflicts==conflicts && result.added==3-remaining;
+    };
+    CHECK(required(f) && missing().isEmpty());
+    {
+        const auto folder=f.root.filePath("disabled-submission");
+        CHECK(QDir().mkdir(folder) && put(folder+"/side.jar",data(c)));
+        ContentTransfer manual;
+        const auto chosen=PackPending::add(f.instance,"mods/side.jar",QUrl::fromLocalFile(folder+"/side.jar"),manual,pack);
+        CHECK(!chosen.error.isEmpty() && !QFileInfo::exists(f.mods+"/side.jar"));
+        ContentTransfer batch;
+        const auto found=PackPending::addFolder(f.instance,QUrl::fromLocalFile(folder),batch,pack);
+        CHECK(found.error.isEmpty() && found.conflicts==1 && !QFileInfo::exists(f.mods+"/side.jar"));
+    }
+    CHECK(verify(0,0,0)); // original expected bytes and intentionally disabled original
+    CHECK(QFile::rename(f.mods+"/renamed.jar",f.mods+"/unrelated.jar") && missing()=="mods/renamed.jar" && verify(1,1,0));
+    CHECK(QFile::rename(f.mods+"/unrelated.jar",f.mods+"/renamed.jar"));
+    CHECK(PackContentFiles::moveContent(f.instance,1,"renamed.jar",false).isEmpty() && missing().isEmpty() && verify(0,0,0));
+    CHECK(PackContentFiles::moveContent(f.instance,1,"renamed.jar",true).isEmpty() && missing().isEmpty());
+    CHECK(f.plan({A,B,C}) && f.run().ok() && missing().isEmpty() && verify(0,0,0));
+    CHECK(PackPending::display(f.instance,pack)["rows"].toList().isEmpty());
+    CHECK(QFile::rename(f.mods+"/base.jar",f.root.filePath("ok.bak")));
+    auto tampered=data(bb);
+    tampered[5]^=1; // same path and size; only digest check proves this is not the approved version
+    CHECK(put(f.mods+"/base.jar",tampered) && verify(1,0,1));
+    CHECK(QFile::remove(f.mods+"/base.jar") && QFile::rename(f.root.filePath("ok.bak"),f.mods+"/base.jar") && verify(0,0,0)); // real reviewed rename/update
+    CHECK(QFile::rename(f.mods+"/root-new.jar",f.mods+"/unrelated.jar") && missing()=="mods/root-new.jar" && verify(1,1,0));
+    // An old copy put back under the manifest filename must not hide a
+    // missing, explicitly upgraded mod from the launch preflight.
+    CHECK(put(f.mods+"/renamed.jar",data(a)) && put(f.mods+"/side.jar.disabled",data(c)) &&
+          missing()=="mods/root-new.jar");
+    CHECK(QFile::remove(f.mods+"/renamed.jar") && QFile::remove(f.mods+"/side.jar.disabled"));
+    CHECK(QFile::rename(f.mods+"/unrelated.jar",f.mods+"/root-new.jar"));
+    CHECK(PackContentFiles::moveContent(f.instance,1,"root-new.jar",false).isEmpty() && missing().isEmpty() && verify(0,0,0));
+    CHECK(PackContentFiles::moveContent(f.instance,1,"root-new.jar",true).isEmpty() && missing().isEmpty());
+    {
+        const auto folder=f.root.filePath("local-submission");
+        CHECK(QDir().mkdir(folder));
+        const auto manifest=QDir(f.instance).filePath("import-pending.json");
+        auto doc=QJsonDocument::fromJson(readFile(manifest)).object();
+        auto rows=doc["Required"].toArray();
+        const auto independent=data("Extra001");
+        const auto another=data("Extra002");
+        rows.append(QJsonObject{{"Path","mods/extra.jar"},{"Sha512",hash(independent)},{"Bytes",independent.size()}});
+        rows.append(QJsonObject{{"Path","mods/another.jar"},{"Sha512",hash(another)},{"Bytes",another.size()}});
+        doc["Required"]=rows;
+        CHECK(QFile::remove(manifest) && put(manifest,QJsonDocument(doc).toJson()));
+        CHECK(put(folder+"/old.jar",data(a)) && put(folder+"/base.jar",data(b)) &&
+              put(folder+"/extra.jar",independent) && put(f.root.filePath("another.jar"),another));
+        CHECK(QFile::rename(f.mods+"/root-new.jar",f.root.filePath("moved.jar")));
+        ContentTransfer manualOld;
+        const auto old=PackPending::add(f.instance,"mods/renamed.jar",QUrl::fromLocalFile(folder+"/old.jar"),manualOld,pack);
+        CHECK(!old.error.isEmpty() && !QFileInfo::exists(f.mods+"/renamed.jar"));
+        ContentTransfer noDowngrade;
+        const auto repair=PackPending::repair(f.instance,"mods/base.jar",QUrl::fromLocalFile(folder+"/base.jar"),noDowngrade,false,pack);
+        CHECK(!repair.error.isEmpty() && readFile(f.mods+"/base.jar")==data(bb));
+        ContentTransfer folderImport;
+        const auto imported=PackPending::addFolder(f.instance,QUrl::fromLocalFile(folder),folderImport,pack);
+        CHECK(imported.error.isEmpty() && imported.added==1 && imported.conflicts==1 && imported.remaining==2 &&
+              readFile(f.mods+"/extra.jar")==independent && !QFileInfo::exists(f.mods+"/renamed.jar"));
+        ContentTransfer manualNew;
+        const auto extra=PackPending::add(f.instance,"mods/another.jar",QUrl::fromLocalFile(f.root.filePath("another.jar")),manualNew,pack);
+        CHECK(extra.error.isEmpty() && extra.added==1 && extra.remaining==1 && readFile(f.mods+"/another.jar")==another);
+        CHECK(QFile::rename(f.root.filePath("moved.jar"),f.mods+"/root-new.jar"));
+        ContentTransfer recheck;
+        const auto final=PackPending::verifyInstalled(f.instance,recheck,pack);
+        CHECK(final.error.isEmpty() && final.remaining==0 && final.added==5);
+    }
+    std::puts("OK missing material vs reviewed rename, disable, Library archive/restore and old snapshot import cannot downgrade approved updates");
+    return 0;
+}
+
 int checks() {
+    CHECK(presenceChecks()==0);
     {
         Fixture f;
         CHECK(!f.plan({A}) && f.issue("required",A));
@@ -493,6 +588,13 @@ int generations(bool subset, bool interrupt = false) {
             CHECK(result.ok() && result.removed.size() == 2);
         }
         CHECK(!QFileInfo::exists(paths[0]) && !QFileInfo::exists(paths[1]));
+        CHECK(required(f));
+        CHECK(PackModPresence::missing(f.instance,pack).isEmpty()); // real cleanup must keep prior update lineage
+        ContentTransfer verifyAfterCleanup;
+        CHECK(PackPending::verifyInstalled(f.instance,verifyAfterCleanup,pack).remaining==0);
+        CHECK(QFile::rename(f.mods+"/Root00014.jar",f.mods+"/unrelated.jar"));
+        CHECK(PackModPresence::missing(f.instance,pack)=="mods/Root00014.jar");
+        CHECK(QFile::rename(f.mods+"/unrelated.jar",f.mods+"/Root00014.jar"));
         f.saved = paths[2];
         CHECK(f.preview() && f.restoreNow().ok());
         CHECK(readFile(f.mods+"/Root00013.jar") == data("RootNew3") &&

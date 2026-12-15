@@ -91,7 +91,7 @@ VanillaPrepare::Source VanillaPrepare::official() {
     },WitherHttp::download(artifactUrl),[]{return WitherHttp::downloadSession(artifactUrl);},{},
        [](const QUrl &u,qint64 bytes,QFile &out,ContentTransfer &task) {
            return WitherHttp::downloadOfficialServerArtifact(artifactUrl,u,bytes,out,task);
-       }};
+       },WitherHttp::recoverOfficialClientAsset};
 }
 
 QByteArray VanillaPrepare::versionMetadata(const QString &version,const Source &source,ContentTransfer &task,QString &error) {
@@ -188,6 +188,14 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
                 !add("assets/log_configs/"+log["id"].toString(),log)))
             return fail(QStringLiteral("Не удалось определить конфигурацию журнала."));
     }
+    // Reject unsupported official loader profiles before preparing the base payload.
+    std::optional<FabricProfile::Profile> fabricProfile;
+    if(!fabricLoader.isEmpty()) {
+        QString error;
+        fabricProfile=FabricProfile::resolve(version,fabricLoader,source.document,task,error,
+            server?FabricProfile::Side::Server:FabricProfile::Side::Client,family);
+        if(!fabricProfile) return task.cancelled()?stopped():fail(error);
+    }
     QTemporaryDir stage(QDir(target.absolutePath()).filePath(".vanilla-XXXXXX"));
     if(!stage.isValid()) return fail(QStringLiteral("Не удалось создать временную папку."));
     task.expected=bytes;
@@ -203,6 +211,19 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
             return QStringLiteral("Не удалось создать папку файла %1.").arg(f.path);
         QFile out(path);
         if(!out.open(QIODevice::WriteOnly|QIODevice::NewOnly)) return QStringLiteral("Не удалось создать файл.");
+        if(!server && !source.reuseRuntime.isEmpty()) {
+            const auto prior=QDir(source.reuseRuntime).filePath(f.path);
+            if(PackFiles::plainDirectoryTree(QFileInfo(prior).absolutePath())) {
+                if(verifiedCopy(prior,out,f,task) && out.flush()) {
+                    out.close();
+                    task.copied.fetch_add(f.bytes);
+                    ++cacheHits;
+                    return {};
+                }
+                if(task.cancelled() || !out.resize(0) || !out.seek(0))
+                    return QStringLiteral("Не удалось переиспользовать файл %1.").arg(f.path);
+            }
+        }
         QString shard,entry;
         if(caching && f.bytes<=CacheShardLimit) {
             shard=QDir(source.cacheRoot).filePath(f.hash.left(2));
@@ -221,7 +242,7 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         if(server && f.path=="server.jar" && source.serverArtifact)
             received=source.serverArtifact(f.url,f.bytes,out,task);
         else for(int attempt=0;attempt<(source.worker?3:1) && !task.cancelled();++attempt) {
-            ContentDownload::Sink sink(out,task,f.bytes);
+            ContentDownload::Sink sink(out,task,f.bytes,!server);
             received=download(f.url,f.bytes,sink,task);
             if(sink.failed) return QStringLiteral("Не удалось сохранить %1.").arg(f.path);
             if(received) break;
@@ -230,6 +251,9 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
                 return QStringLiteral("Не удалось перезапустить загрузку %1.").arg(f.path);
             task.copied.fetch_sub(part);
         }
+        if(!received && !server && f.path.startsWith("assets/objects/") &&
+           source.clientAssetFallback && !task.cancelled())
+            received=source.clientAssetFallback(f.url,f.bytes,out,task);
         if(!received || !out.flush()) return QStringLiteral("Не удалось скачать %1.").arg(f.path);
         out.close();
         qint64 budget=256*MiB;
@@ -315,12 +339,11 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         return file.open(QIODevice::WriteOnly|QIODevice::NewOnly) && file.write(data)==data.size() && file.flush();
     };
     int fabricFiles=0;
-    if(!fabricLoader.isEmpty()) {
+    if(fabricProfile) {
         QString error;
-        const auto profile=FabricProfile::resolve(version,fabricLoader,source.document,task,error,server?FabricProfile::Side::Server:FabricProfile::Side::Client,family);
-        if(!profile || !FabricProfile::install(base,*profile,source.document,task,error))
+        if(!FabricProfile::install(base,*fabricProfile,source.document,task,error,source.reuseRuntime))
             return task.cancelled()?stopped():fail(error);
-        fabricFiles=int(profile->libraries.size());
+        fabricFiles=int(fabricProfile->libraries.size());
     }
     if(!save(server?QStringLiteral("version.json"):versionPath+".json",raw) ||
        (server && !save("server.properties","server-ip=127.0.0.1\nserver-port=25565\nonline-mode=true\nenable-rcon=false\nenable-query=false\n")))

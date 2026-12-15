@@ -243,7 +243,15 @@ bool openRegular(QFile &file, const QString &path, bool movable) {
     if (!info.isFile() || PackFiles::redirected(info) || !PackFiles::plainDirectoryTree(info.absolutePath()))
         return false;
 #ifdef Q_OS_WIN
-    HANDLE h = CreateFileW(QDir::toNativeSeparators(path).toStdWString().c_str(),
+    // Extend only normalized, local drive paths. Keep the existing scope,
+    // reparse-point checks and handle access/sharing rules unchanged.
+    const auto absolute = info.absoluteFilePath();
+    auto native = QDir::toNativeSeparators(absolute);
+    static const QRegularExpression localDrive(QStringLiteral("\\A[A-Za-z]:/"));
+    if (native.size() >= MAX_PATH && localDrive.match(absolute).hasMatch() &&
+        absolute.indexOf(':',2) < 0 && QDir::cleanPath(absolute) == absolute)
+        native.prepend(QStringLiteral("\\\\?\\"));
+    HANDLE h = CreateFileW(native.toStdWString().c_str(),
         GENERIC_READ | (movable ? DELETE : 0),FILE_SHARE_READ,nullptr,OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;

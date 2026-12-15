@@ -66,6 +66,15 @@ qint64 VanillaGameProcess::livePid() const {
     return process_ && process_->state()==QProcess::Running ? process_->processId() : 0;
 }
 #ifdef Q_OS_WIN
+bool VanillaGameProcess::stopForConfirmedUninstall() {
+    if(durableLaunch_.isRunning()) return false;
+    if(witness_) return witness_->stopForConfirmedUninstall();
+    if(process_ && process_->state()!=QProcess::NotRunning) {
+        process_->kill();
+        return true;
+    }
+    return !running();
+}
 bool VanillaGameProcess::adopt(std::unique_ptr<PlaytimeProof::ProcessWitness> process) {
     if(running() || !process || !process->alive()) return false;
     currentJournal_.clear();
@@ -193,8 +202,12 @@ bool VanillaGameProcess::startOffline(VanillaLaunch::Plan plan,const QString &ni
         // codepage. Use ASCII on the boundary and reconstruct inside the VM.
         const auto cp=args.indexOf("-cp");
         const auto name=plan.game.indexOf("--username");
-        if(plan.mainClass!="net.minecraft.client.main.Main")
-            return refuse(tr("Русский ник пока поддерживается только в локальной Vanilla на Windows. Для этой сборки выберите ник латиницей."));
+        static const QSet<QString> supportedOfflineEntries{
+            "net.minecraft.client.main.Main","net.fabricmc.loader.impl.launch.knot.KnotClient",
+            "net.fabricmc.loader.launch.knot.KnotClient","org.quiltmc.loader.impl.launch.knot.KnotClient"
+        };
+        if(!supportedOfflineEntries.contains(plan.mainClass))
+            return refuse(tr("Этот загрузчик пока не поддерживает русский ник в локальной игре. Выберите ник латиницей."));
         if(cp<0 || cp+1>=args.size() || args.count("-cp")!=1 ||
            name<0 || name+1>=plan.game.size() || plan.game.count("--username")!=1 || plan.game.at(name+1)!=nickname)
             return refuse(tr("Не удалось безопасно передать русский ник в Java. Проверьте конфигурацию сборки."));
@@ -220,7 +233,10 @@ bool VanillaGameProcess::startOffline(VanillaLaunch::Plan plan,const QString &ni
         QString encoded;
         encoded.reserve(nickname.size()*4);
         for(QChar c:nickname) encoded+=QStringLiteral("%1").arg(c.unicode(),4,16,QChar('0'));
-        args<<QStringLiteral("dev.wither.offline.WitherOfflineNameBridge")<<encoded;
+        // Java 17 on Windows may still choose a legacy default charset for
+        // Minecraft's file appender, replacing a valid Cyrillic name with '?'.
+        args<<QStringLiteral("-Dfile.encoding=UTF-8")
+            <<QStringLiteral("dev.wither.offline.WitherOfflineNameBridge")<<encoded<<plan.mainClass;
     } else
 #endif
         args.append(plan.mainClass);

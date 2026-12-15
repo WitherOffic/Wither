@@ -14,8 +14,14 @@ public final class WitherOfflineNameBridge {
     }
 
     public static void main(String[] args) throws Throwable {
-        if (args.length < 3) throw new IllegalArgumentException("Missing offline parameters");
-        String[] game = java.util.Arrays.copyOfRange(args, 1, args.length);
+        if (args.length < 4) throw new IllegalArgumentException("Missing offline parameters");
+        String entry = args[1];
+        if (!entry.equals("net.minecraft.client.main.Main") &&
+            !entry.equals("net.fabricmc.loader.impl.launch.knot.KnotClient") &&
+            !entry.equals("net.fabricmc.loader.launch.knot.KnotClient") &&
+            !entry.equals("org.quiltmc.loader.impl.launch.knot.KnotClient"))
+            throw new IllegalArgumentException("Unsupported offline entry point");
+        String[] game = java.util.Arrays.copyOfRange(args, 2, args.length);
         int name = -1;
         for (int i = 0; i + 1 < game.length; i++) {
             if (!game[i].equals("--username")) continue;
@@ -27,7 +33,7 @@ public final class WitherOfflineNameBridge {
         if (name < 0) throw new IllegalArgumentException("Missing offline name parameter");
         game[name] = decode(args[0]);
         try {
-            Class.forName("net.minecraft.client.main.Main").getMethod("main", String[].class)
+            Class.forName(entry, true, WitherOfflineNameBridge.class.getClassLoader()).getMethod("main", String[].class)
                 .invoke(null, (Object) game);
         } catch (java.lang.reflect.InvocationTargetException failure) {
             throw failure.getCause();
