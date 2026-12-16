@@ -64,6 +64,9 @@ public:
         },{},{},{}};
     }
 };
+inline QString unsupportedMessage() {
+    return QStringLiteral("Для этой версии Minecraft недоступен запуск без входа: игра не поддерживает принудительный одиночный режим. Войдите в Microsoft-аккаунт с Minecraft: Java Edition или выберите другую версию.");
+}
 inline bool flags(const QString &jar,ContentTransfer &task) {
     QFile f(jar);
     WorldZip::Layout layout;

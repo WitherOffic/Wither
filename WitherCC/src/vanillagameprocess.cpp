@@ -1,3 +1,6 @@
+#include <QTemporaryFile>
+#include <memory>
+#include "javajvmargfile.h"
 #include "vanillagameprocess.h"
 #include "packfiles.h"
 #include "localjava.h"
@@ -21,6 +24,10 @@ VanillaGameProcess::VanillaGameProcess(QObject *parent):QObject(parent) {
         witness_.reset();
         monitor_.stop(); active_=false;
         error_=status==0?QString{}:tr("Minecraft завершился с кодом %1.").arg(status);
+        if(!error_.isEmpty()) {
+            const auto hint=ClientCrashAdvice::adviceFromJournal(currentJournal_);
+            if(!hint.isEmpty()) error_+=" "+hint;
+        }
         emit finished(status,error_);
     });
     connect(&durableLaunch_,&QFutureWatcher<QString>::finished,this,[this]{
@@ -251,6 +258,30 @@ bool VanillaGameProcess::startManaged(VanillaLaunch::Plan plan,const QStringList
     if(native.isEmpty() || !LocalJava::binary(QFileInfo(plan.javaExecutable)).contains(native))
         return refuse(tr("Нужна Java для архитектуры %1. Запуск через Rosetta не выполняется.").arg(native));
 #endif
+    QStringList invocationArgs=args;
+    std::unique_ptr<QTemporaryFile> jvmFile;
+#ifdef Q_OS_WIN
+    if(plan.javaMajor>=21 && plan.mainClass=="cpw.mods.bootstraplauncher.BootstrapLauncher" &&
+       JavaJvmArgFile::tooLongForWindows(plan.javaExecutable,args)) {
+        // Never persist the game arguments: they can contain the active session.
+        if(plan.jvm.isEmpty() || args.size()<=plan.jvm.size() || args.mid(0,plan.jvm.size())!=plan.jvm ||
+           args.at(plan.jvm.size())!=plan.mainClass)
+            return refuse(tr("Не удалось безопасно разделить параметры Java и Minecraft."));
+        const auto body=JavaJvmArgFile::options(plan.jvm,secret);
+        const auto parent=QDir::tempPath();
+        if(body.isEmpty() || !QDir::isAbsolutePath(parent) || parent.startsWith("//") ||
+           !PackFiles::plainDirectoryTree(parent))
+            return refuse(tr("Не удалось подготовить временный файл параметров Java."));
+        jvmFile=std::make_unique<QTemporaryFile>(QDir(parent).filePath("wither-jvm-XXXXXX.args"));
+        if(!jvmFile->open() || jvmFile->write(body)!=body.size() || !jvmFile->flush())
+            return refuse(tr("Не удалось записать временный файл параметров Java."));
+        jvmFile->close();
+        invocationArgs=args.mid(plan.jvm.size());
+        invocationArgs.prepend("@"+QDir::toNativeSeparators(jvmFile->fileName()));
+        if(JavaJvmArgFile::tooLongForWindows(plan.javaExecutable,invocationArgs))
+            return refuse(tr("Даже сокращённая команда запуска Minecraft слишком длинная."));
+    }
+#endif
     const auto logRoot=QDir(QFileInfo(plan.workingDirectory).absolutePath()).filePath("wither-journals");
     if(!QDir().mkpath(logRoot) || !PackFiles::plainDirectoryTree(logRoot))
         return refuse(tr("Не удалось подготовить папку журнала."));
@@ -263,6 +294,7 @@ bool VanillaGameProcess::startManaged(VanillaLaunch::Plan plan,const QStringList
     // The failed-start path must not reuse the pipe state of a prior game.
     auto *child=new QProcess(this);
     process_=child;
+    if(jvmFile) jvmFile.release()->setParent(child);
     connect(child,&QProcess::readyReadStandardOutput,this,[this]{drain(0);});
     connect(child,&QProcess::readyReadStandardError,this,[this]{drain(1);});
     connect(child,&QProcess::started,this,[this]{journal_.event("Minecraft process started.");emit started();});
@@ -280,7 +312,7 @@ bool VanillaGameProcess::startManaged(VanillaLaunch::Plan plan,const QStringList
     });
     child->setProcessEnvironment(plan_.environment);
     child->setWorkingDirectory(plan_.workingDirectory);
-    const auto launch=LocalJava::nativeInvocation(plan_.javaExecutable,args);
+    const auto launch=LocalJava::nativeInvocation(plan_.javaExecutable,invocationArgs);
     child->start(launch.executable,launch.arguments);
     return true;
 }
@@ -293,7 +325,8 @@ void VanillaGameProcess::drain(int ch,bool final) {
 void VanillaGameProcess::complete(int code,QString error,bool readOutput) {
     if(!active_) return;
     if(readOutput) {drain(0,true);drain(1,true);}
-    journal_.event("Minecraft exit: "+QByteArray::number(code));
+    const auto hint=ClientCrashAdvice::advice(journal_.exit(code,readOutput && !error.isEmpty()));
+    if(!hint.isEmpty()) error+=" "+hint;
     journal_.close();plan_={};active_=false;error_=std::move(error);
     if(process_) {
         disconnect(process_,nullptr,this,nullptr);

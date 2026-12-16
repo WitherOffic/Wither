@@ -5,7 +5,7 @@ QtObject {
     objectName: "launcherSettingsState"
     required property var bridge
     property var initial: ({})
-    readonly property var defaults: ({theme:0,polarNight:false,seasonalTheme:"",seasonalChoiceKey:"",seasonalAppliedKeys:"",manualThemeWaiting:false,language:0,motion:0,memoryMode:0,memory:"4",winter:true,timer:true,notices:true,sound:true,dnd:false,dndGame:true,tray:true,prepare:true,updates:2,discord:2,links:true,cadence:3})
+    readonly property var defaults: ({theme:0,polarNight:false,seasonalTheme:"",seasonalChoiceKey:"",seasonalAppliedKeys:"",manualThemeWaiting:false,language:0,motion:0,memoryMode:0,memory:"4",winter:true,timer:true,notices:true,sound:true,dnd:false,dndGame:true,tray:true,prepare:true,skipMinecraftAccessibilityIntro:false,updates:2,discord:2,links:true,cadence:3})
     readonly property var presets: [512,2048,4096,8192,16384,32768]
     property var committed: normalized(initial)
     property var draft: Object.assign({}, committed)
@@ -91,6 +91,7 @@ QtObject {
         prefs.seasonalChoiceKey=/^[a-z0-9-]{1,40}$/.test(prefs.seasonalChoiceKey) ? prefs.seasonalChoiceKey : ""
         prefs.polarNight=prefs.seasonalTheme==="winter"
         prefs.manualThemeWaiting=prefs.manualThemeWaiting === true
+        prefs.skipMinecraftAccessibilityIntro=prefs.skipMinecraftAccessibilityIntro === true
         const n=inspectMemory(String(prefs.memory))
         if (n > limit) prefs.memory=String(limit/1024)
         return prefs

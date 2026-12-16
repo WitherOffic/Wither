@@ -2,6 +2,7 @@
 #include <QTimer>
 #include "../src/packrestore.h"
 #include "../src/library.h"
+#include "../src/packfiles.h"
 #include "importchecks.h"
 #include "catalogchecks.h"
 #include <QCoreApplication>
@@ -14,11 +15,71 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+static int namedWpfEvidence() {
+    QTemporaryDir lab;
+    if(!lab.isValid()) return 1;
+    const auto root=lab.filePath("local"), home=lab.filePath("legacy");
+    const auto index=QDir(root).filePath("library.json");
+    const QString imported="52195f80-60dc-416c-a2e4-92ae7aa3458a";
+    const QString native="34f5f026-a0f6-4003-bb41-20a226cae296";
+    const QString ordinary="24e65745-24f3-466c-abc2-aadad1e6957c";
+    const auto row=[](const QString &id,const QString &name) {
+        return QJsonObject{{"Id",id},{"Name",name},{"Minecraft","1.20.1"},
+            {"Loader","Forge"},{"LoaderVersion","1.20.1-47.4.13"}};
+    };
+    const auto write=[](const QString &file,const QByteArray &data) {
+        QFile out(file);
+        return QDir().mkpath(QFileInfo(file).absolutePath()) &&
+            out.open(QIODevice::WriteOnly|QIODevice::NewOnly) && out.write(data)==data.size() && out.flush();
+    };
+    const auto read=[](const QString &file) {
+        QFile input(file); return input.open(QIODevice::ReadOnly)?input.readAll():QByteArray{};
+    };
+    const auto named=[&](const QString &id,const QString &name) {
+        const auto path=PackFiles::newInstancePath(root,id,name);
+        return !path.isEmpty() && QFileInfo(path).fileName()!=id && QDir().mkdir(path)
+            && PackFiles::bindInstanceOwner(path,id) && PackFiles::instancePath(root,id)==path?path:QString{};
+    };
+    const auto a=named(imported,"Existing pack"), b=named(native,"Native runtime"), c=named(ordinary,"Own pack");
+    if(a.isEmpty() || b.isEmpty() || c.isEmpty()) return 2;
+    const QString save="game/saves/Kept World/level.dat";
+    const auto versions=QDir(b).filePath("game/versions/test/test.json");
+    if(!write(QDir(a).filePath(save),"existing worlds") || !write(QDir(b).filePath(save),"native worlds")
+       || !write(QDir(c).filePath(save),"own worlds") || !write(versions,"native runtime data")) return 3;
+    const auto sourceGame=QDir(home).filePath("data/game/instances/Old Pack");
+    auto old=row(imported,"Existing pack"), oldNative=row(native,"Native runtime");
+    old["Folder"]="Old Pack"; oldNative["Folder"]="Native Pack";
+    if(!write(QDir(sourceGame).filePath(save),"legacy source world")
+       || !write(QDir(home).filePath("data/game/instances/Native Pack/"+save),"legacy native world")
+       || !write(QDir(home).filePath("data/game/instances.json"),QJsonDocument(QJsonArray{old,oldNative}).toJson()))
+        return 4;
+    OwnedPackCatalog record(index);
+    QJsonArray initial;
+    if(!record.load(initial) || !record.save(QJsonArray{row(imported,"Existing pack"),row(native,"Native runtime"),row(ordinary,"Existing pack (own)")}))
+        return 5;
+    Library library;
+    if(!library.setOwnedPath(index) || library.previewPack(imported).value("archiveFormat").toString()!="") return 6;
+    library.startWpfUpgradeImport(home);
+    if(library.cloneBusy() || library.total()!=3 ||
+       library.previewPack(imported).value("archiveFormat").toString()!="WpfContent") return 7;
+    if(!library.previewPack(native).value("archiveFormat").toString().isEmpty() ||
+       !library.previewPack(ordinary).value("archiveFormat").toString().isEmpty()) return 8;
+    if(read(QDir(a).filePath(save))!="existing worlds" || read(QDir(b).filePath(save))!="native worlds" ||
+       read(QDir(c).filePath(save))!="own worlds" || read(QDir(sourceGame).filePath(save))!="legacy source world" ||
+       read(versions)!="native runtime data" || QFileInfo::exists(QDir(root).filePath("instances/"+imported))) return 9;
+    const auto catalog=read(index);
+    library.startWpfUpgradeImport(home);
+    return !catalog.isEmpty() && read(index)==catalog && !library.cloneBusy()?0:10;
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if(app.arguments().contains("--mrpack-parallel")) return ImportChecks::parallel();
+    if(app.arguments().contains("--catalog-dependency-plan")) return ImportChecks::dependencyPlan();
     if(app.arguments().contains("--mrpack")) return ImportChecks::run();
     if(app.arguments().contains("--mods")) return CatalogChecks::run();
     const auto args=app.arguments();
+    if(args.contains("--wpf-named-evidence")) return namedWpfEvidence();
     if(args.size()==3 && args[1]=="--wpf-migration-fixture") {
         const QDir root(args[2]);
         QDir parent=root;
@@ -200,8 +261,22 @@ int main(int argc, char **argv) {
         if(!write(unknown,"unsealed") || !afterImport.packRemovalPaths(deleting).isEmpty() ||
            afterImport.removePackPermanently(deleting,expected) || !QFileInfo::exists(unknown) ||
            afterImport.previewPack(deleting).isEmpty() || !QFile::remove(unknown)) return 74;
+        // True means the operation was queued, not that any files were removed.
+        const auto runRemoval=[&](const QString &id,const QStringList &paths) {
+            if(!afterImport.removePackPermanently(id,paths) || !afterImport.packRemovalBusy()) return false;
+            QEventLoop loop;
+            QTimer deadline;
+            deadline.setSingleShot(true);
+            QObject::connect(&deadline,&QTimer::timeout,&loop,&QEventLoop::quit);
+            QObject::connect(&afterImport,&Library::jobsChanged,&loop,[&]{
+                if(!afterImport.packRemovalBusy()) loop.quit();
+            });
+            deadline.start(10000);
+            if(afterImport.packRemovalBusy()) loop.exec();
+            return !afterImport.packRemovalBusy();
+        };
         const auto lock=PackRestore::lockPath(target);
-        if(!write(lock,"interrupted") || afterImport.removePackPermanently(deleting,expected) ||
+        if(!write(lock,"interrupted") || !runRemoval(deleting,expected) ||
            !QFileInfo::exists(target+"/game/saves/test/level.dat") || !QFile::remove(lock)) return 75;
 #ifdef Q_OS_WIN
         const auto attributes=[](const QString &path,bool makeReadOnly) {
@@ -217,13 +292,13 @@ int main(int argc, char **argv) {
         const bool enforcesReadOnly=!QFile::remove(probe);
         if(enforcesReadOnly) {
             if(!attributes(probe,false) || !QFile::remove(probe) || !attributes(history,true) ||
-               afterImport.removePackPermanently(deleting,expected) || !QFileInfo::exists(history) ||
+               !runRemoval(deleting,expected) || !QFileInfo::exists(history) ||
                !QFileInfo::exists(target+"/game/saves/test/level.dat") || !QFileInfo::exists(backups) ||
                afterImport.previewPack(deleting).isEmpty() || !attributes(history,false)) return 79;
             std::puts("OK first irreversible boundary: write-protected history leaves owned paths and original catalogue intact");
         }
 #endif
-        if(!afterImport.removePackPermanently(deleting,expected)) {
+        if(!runRemoval(deleting,expected)) {
             std::fprintf(stderr,"Permanent owned removal failed: %s\n",qUtf8Printable(afterImport.jobNotice()));
             return 76;
         }
@@ -242,7 +317,7 @@ int main(int argc, char **argv) {
             const auto parent=QFileInfo(partialRoot).absolutePath();
             const auto staging=[&]{return QDir(parent).entryList({".wither-delete-*"},QDir::Dirs|QDir::Hidden);};
             const auto old=staging();
-            if(afterImport.removePackPermanently(partial,partialScope) || !afterImport.previewPack(partial).isEmpty() ||
+            if(!runRemoval(partial,partialScope) || !afterImport.previewPack(partial).isEmpty() ||
                QFileInfo::exists(partialRoot) || QFileInfo::exists(partialScope.last())) return 81;
             auto current=staging();
             for(const auto &prior:old) current.removeAll(prior);

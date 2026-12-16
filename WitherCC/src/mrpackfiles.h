@@ -12,6 +12,22 @@
 #include <QScopeGuard>
 
 namespace MrpackFiles {
+inline QString canonicalClientPath(const QString &path) {
+    if(path.size()>800) return {};
+    constexpr char slash='\\';
+    const auto at=path.indexOf(slash);
+    if(at<0) return path;
+    // Some original Windows exporters wrote one or two backslashes before
+    // the direct mod filename. Do not normalize other directories or paths.
+    if(at!=4 || path.first(4).compare("mods",Qt::CaseInsensitive)!=0) return {};
+    qsizetype start=at+1;
+    if(start<path.size() && path.at(start)==slash) ++start;
+    const auto name=path.sliced(start);
+    if(name.contains(slash) || name.contains('/') ||
+       !name.endsWith(".jar",Qt::CaseInsensitive) || !PackFiles::portableName(name)) return {};
+    return "mods/"+name;
+}
+
 inline bool allowedUrl(const QUrl &url) {
     static const QSet<QString> hosts={"cdn.modrinth.com","github.com","raw.githubusercontent.com",
         "release-assets.githubusercontent.com","objects.githubusercontent.com","gitlab.com"};
@@ -19,6 +35,25 @@ inline bool allowedUrl(const QUrl &url) {
         && !url.authority().contains('@') && !url.hasFragment() && url.path().size()>1;
 }
 
+inline bool officialArtifact(const QUrl &url) {
+    if(!allowedUrl(url) || !ModJarCache::official(url) || url.host()!="cdn.modrinth.com") return false;
+    // Current releases use an opaque version ID; older CDN releases used
+    // the publisher's version label. Both use a direct artifact path.
+    const auto encoded=url.path(QUrl::FullyEncoded);
+    static const QRegularExpression forbidden(QStringLiteral(R"(%(?:2f|5c|00|2e|25(?:2f|5c|00|2e)))"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    if(forbidden.match(encoded).hasMatch()) return false;
+    // Historic Modrinth records include one extra literal slash before data.
+    // Accept that exact CDN route; all other path and origin checks still apply.
+    auto path=url.path(QUrl::FullyDecoded);
+    if(encoded.startsWith("//data/")) path.remove(0,1);
+    const auto parts=path.split('/');
+    if(parts.size()!=6 || !parts[0].isEmpty() || parts[1]!="data" || parts[3]!="versions") return false;
+    static const QRegularExpression project(QStringLiteral(R"(\A[A-Za-z0-9]{8}\z)"));
+    static const QRegularExpression release(QStringLiteral(R"(\A[A-Za-z0-9](?:[A-Za-z0-9._+~ -]{0,126}[A-Za-z0-9._+~-])?\z)"));
+    return project.match(parts[2]).hasMatch() && release.match(parts[4]).hasMatch() &&
+           parts[5].size()<=512 && PackFiles::portableName(parts[5]);
+}
 inline QString fetch(const QJsonObject &row,const QList<QUrl> &urls,const QString &stage,
                      const QString &target,const ContentDownload::Source &source,ContentTransfer &meter,const QString &profile={}) {
     const auto relative=row["Path"].toString();

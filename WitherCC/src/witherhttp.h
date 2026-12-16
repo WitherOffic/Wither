@@ -8,6 +8,9 @@
 namespace WitherHttp {
 using UrlPolicy = std::function<bool(const QUrl &)>;
 ContentDownload::Source download(UrlPolicy allowed);
+// For official Java runtime archives. Same redirect checks, a longer overall deadline,
+// and a short idle timeout. Caller still checks exact size and published SHA-256.
+ContentDownload::Source downloadRuntime(UrlPolicy allowed);
 // Retry only a transient result from a direct, pinned public Modrinth CDN file.
 ContentDownload::Source downloadPackFiles(UrlPolicy allowed);
 ContentDownload::Source downloadAtMost(UrlPolicy allowed);

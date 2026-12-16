@@ -13,6 +13,9 @@ struct Source {
     std::function<bool(const QUrl &,qint64,QFile &,ContentTransfer &)> serverArtifact;
     std::function<bool(const QUrl &,qint64,QFile &,ContentTransfer &)> clientAssetFallback;
     QString reuseRuntime; // An existing separate runtime; reuse only official size+SHA-1 checked files.
+    QString javaCacheRoot; // Explicit per-profile managed Java cache; empty disables provisioning.
+    QStringList javaHomes;
+    bool preflightOfflineClient=false; // Only for an explicit local Play intent.
 };
 struct Result {
     QString error;

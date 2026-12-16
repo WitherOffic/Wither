@@ -14,6 +14,12 @@ WDialog {
     property int importSource: 0
     property string link: ""
     property url serverArchive: ""
+    property bool contentUnknown: false
+    property bool contentConfig: false
+    property bool contentTrustedKubeJs: false
+    readonly property bool contentZip: serverImport && importSource === 2
+    readonly property bool selectingVersions: mode === "create" || contentZip
+    property string serverPackCreatorNotice: ""
     property var serverControl: null
     property var versionCatalog: null
     readonly property string family: (officialVanilla ? officialLoaders : loaders)[loaderIndex] || ""
@@ -39,7 +45,7 @@ WDialog {
     Connections {
         target: view.versionCatalog || null
         function onChanged() {
-            if(view.mode !== "create" || !view.matchingCatalogue) return
+            if(!view.selectingVersions || !view.matchingCatalogue) return
             if(!view.minecraft && view.versionCatalog.game) view.minecraft = view.versionCatalog.game
             if(view.buildVersion && !view.buildChoices.includes(view.buildVersion)) view.buildVersion = ""
         }
@@ -64,7 +70,9 @@ WDialog {
     signal prepared(string title)
     signal archiveRequested(url archive)
     signal officialRequested(string title, string version, string family, string build)
-    function showMode(next) {
+    function showMode(next: string) { showModeWithArchive(next, "") }
+    function showServerArchive(archive: url) { showModeWithArchive("import", archive) }
+    function showModeWithArchive(next, archive) {
         if (serverControl) serverControl.clearModrinthLink()
         mode = next
         serverName = ""
@@ -74,7 +82,12 @@ WDialog {
         importSource = 0
         link = ""
         serverArchive = ""
-        if(next === "create" && versionCatalog) {
+        serverPackCreatorNotice = ""
+        contentUnknown = false
+        contentConfig = false
+        contentTrustedKubeJs = false
+        if(next === "import" && archive) { importSource = 2; serverArchive = archive; loaderIndex = -1; minecraft = "" }
+        if(selectingVersions && loaderIndex >= 0 && versionCatalog) {
             minecraft = ""
             versionCatalog.load(family,"1.21.1")
         }
@@ -82,6 +95,12 @@ WDialog {
     }
     function submit(): bool {
         if (serverImport) {
+            if (contentZip) {
+                if (loaderIndex < 0 || !versionCatalog || !exactSelection || !serverControl || serverControl.busy || serverArchive.toString() === "") return false
+                if (!serverControl.prepareContentZip(serverArchive, serverName.trim(), minecraft, family, buildVersion, contentUnknown, contentConfig, contentTrustedKubeJs)) return false
+                close()
+                return true
+            }
             if (linkMode) {
                 if (!serverControl || serverControl.busy || link.trim() === "") return false
                 if (!checkedLink) return serverControl.checkModrinthLink(link)
@@ -126,8 +145,19 @@ WDialog {
     Native.FileDialog {
         id: archivePick
         title: "Импорт сборки"
-        nameFilters: ["Сборки Modrinth (*.mrpack)"]
+        nameFilters: view.contentZip ? [qsTr("Server content ZIP (*.zip)")] : ["Modrinth (*.mrpack)", "Packwiz (pack.toml)"]
         onAccepted: view.serverArchive = selectedFile
+    }
+    Native.FolderDialog {
+        id: creatorPick
+        title: qsTr("Choose ServerPackCreator folder")
+        onAccepted: {
+            const result = view.serverControl ? view.serverControl.inspectServerPackCreator(selectedFolder) : ({})
+            view.serverPackCreatorNotice = result.error || (result.found
+                ? qsTr("ServerPackCreator: Minecraft %1 · %2 %3. No scripts were run.")
+                    .arg(result.game).arg(result.loader).arg(result.build)
+                : qsTr("No ServerPackCreator metadata was found."))
+        }
     }
     contentItem: ColumnLayout {
         spacing: 9
@@ -145,11 +175,11 @@ WDialog {
         }
         Caption { text: view.mode === "create" ? "Создайте отдельный профиль. Запуск сервера можно выбрать после подготовки." : view.serverImport ? "Выберите архив Modrinth или вставьте ссылку на выпуск." : "Выберите архив, папку сервера или ссылку на сборку." }
         ColumnLayout {
-            visible: view.mode === "create"; Layout.fillWidth: true
+            visible: view.selectingVersions; Layout.fillWidth: true
             Caption { text: "Название" }
             Field { text: view.serverName; maximumLength: 60; placeholderText: "По умолчанию — загрузчик и версия"; Accessible.name: "Название"; onTextEdited: view.serverName = text }
             Caption { text: "Загрузчик" }
-            Choice { objectName: "serverCreateLoader"; model: view.officialVanilla ? view.officialLoaders : view.loaders; currentIndex: view.loaderIndex; Accessible.name: "Загрузчик"; onActivated: index => view.chooseLoader(index) }
+            Choice { objectName: "serverCreateLoader"; model: view.contentZip ? view.officialLoaders.slice(0,5) : view.officialVanilla ? view.officialLoaders : view.loaders; currentIndex: view.loaderIndex; Accessible.name: "Загрузчик"; onActivated: index => view.chooseLoader(index) }
             Caption { text: "Версия Minecraft" }
             Choice {
                 objectName: "serverCreateMinecraft"; visible: !!view.versionCatalog
@@ -167,7 +197,7 @@ WDialog {
                 enabled: model.length > 0
                 Accessible.name: "Сборка загрузчика"; onActivated: index => view.buildVersion = view.buildChoices[index] || ""
             }
-            Field { visible: !view.versionCatalog && view.loaderIndex !== 0; text: view.buildVersion; Accessible.name: "Сборка загрузчика"; onTextEdited: view.buildVersion = text }
+            Field { visible: !view.officialVanilla && !view.versionCatalog && view.loaderIndex !== 0; text: view.buildVersion; Accessible.name: "Сборка загрузчика"; onTextEdited: view.buildVersion = text }
             RowLayout {
                 visible: !!view.versionCatalog?.notice
                 Layout.fillWidth: true
@@ -188,13 +218,37 @@ WDialog {
         ColumnLayout {
             visible: view.serverImport; Layout.fillWidth: true
             Choice {
-                model: ["Архив .mrpack", "Ссылка на сборку"]
+                model: [qsTr("Local .mrpack / Packwiz"), qsTr("Modrinth link"), qsTr("Server content ZIP")]
                 currentIndex: view.importSource; Accessible.name: "Источник импорта"
                 enabled: !view.serverControl || !view.serverControl.busy
-                onActivated: index => { view.importSource = index; if (view.serverControl) view.serverControl.clearModrinthLink() }
+                onActivated: index => { view.importSource = index; view.serverArchive = ""; if (view.serverControl) view.serverControl.clearModrinthLink(); if (view.contentZip) { view.loaderIndex = -1; view.minecraft = ""; view.buildVersion = "" } }
             }
             WButton { visible: !view.linkMode; theme: view.theme; text: "Выбрать архив"; onClicked: archivePick.open() }
             Caption { visible: !view.linkMode && view.serverArchive.toString() !== ""; text: view.serverArchive.toString() }
+            CheckBox {
+                visible: view.contentZip
+                text: qsTr("Include mods whose side is unknown"); checked: view.contentUnknown
+                onToggled: view.contentUnknown = checked
+            }
+            CheckBox {
+                visible: view.contentZip
+                text: qsTr("Include configuration files"); checked: view.contentConfig
+                onToggled: view.contentConfig = checked
+            }
+            CheckBox {
+                visible: view.contentZip
+                text: qsTr("Trust and include KubeJS server scripts"); checked: view.contentTrustedKubeJs
+                onToggled: view.contentTrustedKubeJs = checked
+            }
+            Caption { visible: view.contentZip
+                text: qsTr("Uses the selected official runtime. Only enable KubeJS if you trust these scripts: the game can execute them when you later start the server. Host scripts and worlds are never imported.") }
+            WButton {
+                visible: !view.linkMode; theme: view.theme
+                text: qsTr("Detect ServerPackCreator folder"); onClicked: creatorPick.open()
+                enabled: !!view.serverControl && !view.serverControl.busy
+            }
+            Caption { visible: !view.linkMode && view.serverPackCreatorNotice !== ""; textFormat: Text.PlainText
+                text: view.serverPackCreatorNotice }
             Field {
                 visible: view.linkMode; text: view.link; maximumLength: 300
                 placeholderText: "https://modrinth.com/modpack/…/version/…"; Accessible.name: "Ссылка на выпуск Modrinth"
@@ -211,7 +265,7 @@ WDialog {
                 visible: view.linkMode && view.serverControl && view.serverControl.notice !== ""
                 text: view.serverControl ? view.serverControl.notice : ""
             }
-            Caption { text: "Импортируйте .mrpack только из доверенного источника. Будут подготовлены серверные файлы, без запуска." }
+            Caption { text: qsTr("Choose a Modrinth archive or the pack.toml file inside a local Packwiz pack. Import does not run the server.") }
         }
         Caption { visible: view.problem !== ""; text: view.problem; color: view.theme[18] }
         Caption { visible: !view.serverImport; text: view.officialVanilla && view.mode === "create" ? "Будут скачаны официальные файлы сервера. Для запуска требуется подтверждение EULA." : "Предпросмотр. Ничего не скачивается и не записывается." }
@@ -220,7 +274,7 @@ WDialog {
             Item { Layout.fillWidth: true }
             WButton { theme: view.theme; text: "Отмена"; onClicked: view.close() }
             WButton {
-                theme: view.theme; highlightedAction: true; enabled: view.exactSelection && view.problem === "" && (!view.serverImport || ((!view.serverControl || !view.serverControl.busy)
+                theme: view.theme; highlightedAction: true; enabled: (!view.selectingVersions || (view.exactSelection && (!view.contentZip || (!!view.versionCatalog && view.loaderIndex >= 0)))) && view.problem === "" && (!view.serverImport || ((!view.serverControl || !view.serverControl.busy)
                     && (view.linkMode ? view.link.trim() !== "" : view.serverArchive.toString() !== "")))
                 text: view.serverImport ? (view.linkMode ? (view.checkedLink ? "Скачать и импортировать" : "Проверить ссылку") : "Импортировать") : view.mode === "create" ? (view.officialVanilla ? "Подготовить сервер" : "Проверить подготовку") : "Проверить импорт"
                 onClicked: view.submit()

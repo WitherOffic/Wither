@@ -86,7 +86,9 @@ std::optional<Profile> resolve(const QString &version,const QString &loader,cons
     const auto args=data["arguments"].toObject();
     const auto jvm=args["jvm"].toArray();
     const auto game=args["game"];
-    const bool optionalJvm=quilt && server && args["jvm"].isUndefined();
+    // Quilt Meta omits jvm on both sides when no JVM options are needed.
+    // An explicit null or a non-array still indicates an invalid profile.
+    const bool optionalJvm=quilt && args["jvm"].isUndefined();
     if(!game.isArray() || !game.toArray().isEmpty() || (!optionalJvm && !args["jvm"].isArray()) || jvm.size()>8)
         return fail(QStringLiteral("Профиль %1 содержит неподдерживаемые параметры запуска.").arg(title));
     const QSet<QString> supported{"-XX:+UnlockDiagnosticVMOptions","-XX:-UseBASE64Intrinsics",

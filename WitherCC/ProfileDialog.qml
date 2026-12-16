@@ -27,7 +27,7 @@ Dialog {
     readonly property bool publicFounderSeal: publicFounderFrame || publicFounderName
     function publicArt(kind: string, slot: int): string {
         const key=publicData?.cosmetics?.[kind]
-        return key ? (Cosmetics.items.find(item => item.id===key && item.slot===slot)?.art || "") : ""
+        return key ? (Cosmetics.artwork(key,slot)) : ""
     }
 
     property string previewId: ""
@@ -47,7 +47,7 @@ Dialog {
     function equippedArt(slot: int): string {
         if (!liveWorkshop) return store.worn(slot)?.art || ""
         const key = outfit[slot]
-        return key ? (Cosmetics.items.find(item => item.id===key && item.slot===slot)?.art || "") : ""
+        return key ? (Cosmetics.artwork(key,slot)) : ""
     }
     readonly property string equippedBackground: equippedArt(2)
     readonly property string equippedFrame: equippedArt(1)

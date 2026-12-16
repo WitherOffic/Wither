@@ -57,6 +57,22 @@ int main(int argc,char **argv) {
     if(ForgeClientCache::pin("1.20.1","47.4.13","NeoForge").size ||
        ForgeClientCache::pin("1.21.1","21.1.209","Forge").size ||
        ForgeClientCache::pin("1.20.1","47.4.15","Forge").size) return 34;
+    const auto neo268=ForgeClientCache::pin("1.21.1","21.1.268","NeoForge");
+    if(neo268.size!=6992416 || neo268.sha256!="6e9da1f350ab34b303ebdec2d446389bd176632d84b61f7ba52eb5a80086c8ff" ||
+       ForgeClientCache::pin("1.21.1","21.1.268","Forge").size ||
+       ForgeClientCache::pin("1.21.1","21.1.267","NeoForge").size ||
+       ForgeClientCache::pin("1.21.2","21.1.268","NeoForge").size) return 41;
+    const auto client119=ForgeClientCache::pin("1.19.2","43.2.21","Forge");
+    if(client119.size!=7088658 || client119.sha256!="2f9852a9d0d3a9e1aecd2f32f04f4576038611e09bd05a55986699483197e833" ||
+       ForgeClientCache::pin("1.19.2","43.4.0","Forge").size ||
+       ForgeClientCache::pin("1.19.2","43.2.21","NeoForge").size ||
+       ForgeClientCache::pin("1.19.4","43.2.21","Forge").size) return 40;
+    const auto client118=ForgeClientCache::pin("1.18.2","40.2.21","Forge");
+    if(client118.size!=5019922 || client118.sha256!="099f3aa2740b4976dd8e5359f566671149dac87796dbc8fb60ad5f94da19ee9a" ||
+       ForgeClientCache::pin("1.18.2","40.3.9","Forge").size!=5063498 ||
+       ForgeClientCache::pin("1.18.2","40.2.22","Forge").size ||
+       ForgeClientCache::pin("1.18.2","40.2.21","NeoForge").size ||
+       ForgeClientCache::pin("1.20.1","40.2.21","Forge").size) return 39;
     // Optional QA corpus: exact downloaded official archives, not committed to source.
     if(a.size()==2) {
         const QDir corpus(a[1]);

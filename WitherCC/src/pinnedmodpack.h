@@ -36,7 +36,7 @@ inline PackShareImport::Prepared prepare(const QString &root,const QString &labe
         chosen=candidate;size=bytes;
     }
     if(chosen.isEmpty()) return fail(QStringLiteral("Архив с нужной SHA-512 в выпуске Modrinth не найден."));
-    QTemporaryDir buffer(QDir(root).filePath(".wither-invite-XXXXXX"));
+    ImportStage::Directory buffer(QDir(root).filePath(".wither-invite-XXXXXX"));
     if(!buffer.isValid()) return fail(QStringLiteral("Не удалось создать временную папку."));
     const auto path=buffer.filePath("release.mrpack");
     QFile output(path);

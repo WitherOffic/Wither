@@ -947,12 +947,151 @@ ApplicationWindow {
         playerFace: root.ownVerifiedSkin?.face || ""
         theme: root.theme
     }
-    PackDialog { id: packDialog; theme: root.theme; libraryModel: root.libraryModel; safeRamLimit: root.settingsBridge.memoryLimit; onRequestUpdates: id => packUpdates.showFor(id) }
+    PackDialog { id: packDialog; theme: root.theme; libraryModel: root.libraryModel; versionCatalog: root.gameCreationVersions; clientControl: root.vanillaClientControl; safeRamLimit: root.settingsBridge.memoryLimit; onRequestUpdates: id => packUpdates.showFor(id) }
     PackUpdates { id: packUpdates; theme: root.theme; libraryModel: root.libraryModel; editor: packDialog
         onNewReleaseAdded: id => { root.currentPage="library"; gameLibrary.choosePack(id) }
     }
+
+    property var dependencyConsentQueue: []
+    function showNextDependencyConsent() {
+        if (dependencyConsentDialog.visible || dependencyConsentDialog.requestId || !dependencyConsentQueue.length)
+            return
+        const pending = dependencyConsentQueue[0]
+        dependencyConsentQueue = dependencyConsentQueue.slice(1)
+        dependencyConsentDialog.requestId = pending.id
+        dependencyConsentDialog.pack = pending.pack
+        dependencyConsentDialog.mods = pending.mods
+        dependencyConsentDialog.open()
+    }
+    Connections {
+        target: root.libraryModel
+        function onDependencyConsentRequested(id, pack, mods) {
+            root.dependencyConsentQueue = root.dependencyConsentQueue.concat([{id: id, pack: pack, mods: mods}])
+            Qt.callLater(root.showNextDependencyConsent)
+        }
+        function onDependencyConsentClosed(id) {
+            root.dependencyConsentQueue = root.dependencyConsentQueue.filter(item => item.id !== id)
+            if (dependencyConsentDialog.requestId === id) {
+                dependencyConsentDialog.requestId = ""
+                dependencyConsentDialog.close()
+            }
+        }
+    }
+    WDialog {
+        id: dependencyConsentDialog
+        objectName: "PackDependencyConsent"
+        theme: root.theme
+        title: launcherPrefs.committed.language === 1 ? "Required mods" : "Обязательные моды"
+        emblem: "TrayDownload"
+        wrapHeading: true
+        property string requestId: ""
+        property string pack: ""
+        property var mods: []
+        function decide(install) {
+            const id = requestId
+            requestId = ""
+            if (id) root.libraryModel.answerDependencyConsent(id, install)
+            close()
+        }
+        onRejected: decide(false)
+        onClosed: {
+            if (requestId) {
+                const id = requestId
+                requestId = ""
+                root.libraryModel.answerDependencyConsent(id, false)
+            }
+            Qt.callLater(root.showNextDependencyConsent)
+        }
+        contentItem: ColumnLayout {
+            spacing: 10
+            Label {
+                Layout.fillWidth: true
+                color: root.theme[14]
+                font.bold: true
+                objectName: "DependencyPackTitle"
+                Layout.minimumWidth: 0
+                text: dependencyConsentDialog.pack
+                textFormat: Text.PlainText
+                elide: Text.ElideNone
+                wrapMode: Text.WrapAnywhere
+            }
+            Label {
+                Layout.fillWidth: true
+                color: root.theme[15]
+                objectName: "DependencyMissingSummary"
+                Layout.minimumWidth: 0
+                elide: Text.ElideNone
+                text: launcherPrefs.committed.language === 1
+                    ? "Missing required mods: " + dependencyConsentDialog.mods.length + ". This pack may not start without them."
+                    : "Не хватает обязательных модов: " + dependencyConsentDialog.mods.length + ". Без них сборка, скорее всего, не запустится."
+                wrapMode: Text.Wrap
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(155, dependencyModsList.implicitHeight + 4)
+                clip: true
+                Label {
+                    id: dependencyModsList
+                    objectName: "DependencyModIds"
+                    elide: Text.ElideNone
+                    width: parent ? parent.width : 360
+                    text: Array.from(dependencyConsentDialog.mods).join("\n")
+                    color: root.theme[14]
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                }
+            }
+            GridLayout {
+                columns: width < 310 ? 1 : 2
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignRight
+                WButton {
+                    objectName: "SkipPackDependencies"
+                    wrapCaption: true
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    theme: root.theme
+                    text: launcherPrefs.committed.language === 1 ? "Skip" : "Пропустить"
+                    onClicked: dependencyConsentDialog.decide(false)
+                }
+                WButton {
+                    objectName: "ConfirmPackDependencies"
+                    wrapCaption: true
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    theme: root.theme
+                    highlightedAction: true
+                    text: launcherPrefs.committed.language === 1 ? "Download and prepare" : "Скачать и подготовить"
+                    onClicked: dependencyConsentDialog.decide(true)
+                }
+            }
+        }
+    }
+    property var droppedArchiveQueue: []
+    function pickNextDroppedArchive() {
+        if (root.serverArea || packEntry.visible || !droppedArchiveQueue.length || !libraryModel.archiveImportSlot) return
+        const files = droppedArchiveQueue.slice()
+        const file = files.shift()
+        droppedArchiveQueue = files
+        packEntry.showEntry()
+        packEntry.showArchive(false)
+        if (!root.libraryModel.fixtureMode && libraryModel.isLocalPackFolder(file)) {
+            packEntry.pickFolder(file)
+            return
+        }
+        packEntry.automaticDrop = !root.libraryModel.fixtureMode
+        packEntry.pickArchive(file)
+    }
+    Connections {
+        target: root.libraryModel
+        function onSharedImportChanged() { Qt.callLater(root.pickNextDroppedArchive) }
+    }
+    Connections {
+        target: root
+        function onCurrentPageChanged() { Qt.callLater(root.pickNextDroppedArchive) }
+    }
     PackEntry {
         id: packEntry
+        onClosed: Qt.callLater(root.pickNextDroppedArchive)
+        onServerArchiveRequested: archive => root.navigate("server-catalogue", () => entryPage.openServerArchiveWizard(archive))
         progressMotion: root.interfaceMotion
         versionCatalog: root.gameCreationVersions
         safeRamLimit: root.settingsBridge.memoryLimit
@@ -1082,8 +1221,8 @@ ApplicationWindow {
         } else if (kind === "vanillaRepair" && root.vanillaClientControl) {
             root.vanillaClientControl.repairRuntime(id)
         } else if (kind === "vanillaLaunch" && root.vanillaClientControl) {
-            if (accountState.offline) root.vanillaClientControl.launchOffline(id,!root.vanillaClientControl.offlineReady(id))
-            else if (accountState.online) root.vanillaClientControl.launch(id)
+            if (accountState.offline || accountState.online)
+                root.vanillaClientControl.play(id,accountState.offline && !root.vanillaClientControl.offlineReady(id))
             else root.navigate("profile",()=>accountState.beginAccount(""))
         } else if (kind === "offlineProfile" && root.vanillaClientControl) {
             offlineForm.pendingPack = id
@@ -1116,7 +1255,7 @@ ApplicationWindow {
                 return
             }
             const id = pendingPack
-            if (!id || !root.vanillaClientControl.launchOffline(id,!root.vanillaClientControl.offlineReady(id))) {
+            if (!id || !root.vanillaClientControl.play(id,!root.vanillaClientControl.offlineReady(id))) {
                 failure = root.vanillaClientControl?.notice || "Не удалось запустить эту сборку."
                 return
             }
@@ -1823,7 +1962,19 @@ ApplicationWindow {
                     theme: root.theme
                     onOpenRequested: openIndex.open()
                     onPackAction: (kind,id) => root.openPackAction(kind,id)
-                    onArchiveDropped: file => { if(!root.libraryModel.readOnly) { packEntry.showEntry(); packEntry.showArchive(false); packEntry.pickArchive(file) } }
+                    onModsDropped: (id, files) => packDialog.acceptLibraryModDrop(root.libraryModel.previewPack(id),files)
+                    onArchiveDropped: files => {
+                        if (root.libraryModel.readOnly) return
+                        const next = root.droppedArchiveQueue.slice()
+                        const have = new Set(next.map(file => file.toString()))
+                        if (packEntry.visible && packEntry.manifestFile) have.add(packEntry.manifestFile.toString())
+                        for (const file of files) {
+                            const key = file.toString()
+                            if (!have.has(key)) { next.push(file); have.add(key) }
+                        }
+                        root.droppedArchiveQueue = next
+                        root.pickNextDroppedArchive()
+                    }
                     onPackSettings: function(name, minecraft, loader, memory, id) {
                         packDialog.packId = id
                         packDialog.packName = name

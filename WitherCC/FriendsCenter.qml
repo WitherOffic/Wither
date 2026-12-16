@@ -25,7 +25,7 @@ ColumnLayout {
     function artFor(friend: var, kind: string, slot: int): string {
         if (!friend || friend.status==="hidden") return ""
         const key=friend.cosmetics?.[kind]
-        return Cosmetics.items.find(item => item.id===key && item.slot===slot)?.art || ""
+        return Cosmetics.artwork(key,slot)
     }
     function founderFace(friend: var): bool {
         return !!friend && friend.status!=="hidden" && friend.cosmetics?.frame==="founder-frame"

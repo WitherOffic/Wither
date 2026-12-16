@@ -8,6 +8,7 @@ Dialog {
     id: form
     required property var theme
     property string emblem: "Settings"
+    property bool wrapHeading: false
     property color surfaceColor: Wpf.tone(theme,"#292235")
     property bool motion: parent && parent.Window.window ? !!parent.Window.window.interfaceMotion : false
     width: Math.min(510, parent ? Math.max(0, parent.width - 26) : 510)
@@ -32,7 +33,7 @@ Dialog {
         border.color: Wpf.softRim(form.surfaceColor, form.theme[6], .71)
     }
     header: Item {
-        implicitHeight: 103
+        implicitHeight: form.wrapHeading ? Math.max(103, heading.y + heading.height + 5) : 103
         Rectangle {
             x: 19; y: 16; width: 41; height: 41; radius: 10
             color: form.theme[13]; border.color: Wpf.softRim(form.theme[13], form.theme[6], .72)
@@ -48,10 +49,13 @@ Dialog {
             onClicked: form.reject()
         }
         Label {
-            x: 19; y: 69; width: parent.width - 38; height: 33
+            id: heading
+            objectName: "witherDialogHeading"
+            x: 19; y: 69; width: Math.max(1,parent.width - 38); height: form.wrapHeading ? Math.max(33,implicitHeight) : 33
             text: form.title; textFormat: Text.PlainText
             color: form.theme[14]; font.pixelSize: 22; font.weight: Font.Bold
-            elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
+            wrapMode: form.wrapHeading ? Text.Wrap : Text.NoWrap
+            elide: form.wrapHeading ? Text.ElideNone : Text.ElideRight; verticalAlignment: Text.AlignVCenter
             Accessible.role: Accessible.Heading
         }
     }

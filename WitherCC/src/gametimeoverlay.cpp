@@ -1,7 +1,9 @@
 #include "gametimeoverlay.h"
 #include <QPainter>
 #include <QPainterPath>
+#include <QElapsedTimer>
 #include <QHash>
+#include <limits>
 #include <QtMath>
 #include <cstring>
 #include <utility>
@@ -14,9 +16,20 @@
 
 #ifdef Q_OS_WIN
 namespace {
-thread_local QHash<HWINEVENTHOOK,GameTimeOverlay *> foregroundHooks;
-void CALLBACK onForeground(HWINEVENTHOOK handle,DWORD,HWND,LONG,LONG,DWORD,DWORD) {
-    if(auto *overlay=foregroundHooks.value(handle,nullptr)) overlay->refresh();
+struct OverlayHook { GameTimeOverlay *overlay; HWND target; };
+thread_local QHash<HWINEVENTHOOK,OverlayHook> overlayHooks;
+void CALLBACK onWindowEvent(HWINEVENTHOOK handle,DWORD event,HWND window,LONG object,LONG child,DWORD,DWORD) {
+    const auto watch=overlayHooks.value(handle,{nullptr,nullptr});
+    if(!watch.overlay) return;
+    if(event==EVENT_SYSTEM_FOREGROUND ||
+       (window==watch.target && object==OBJID_WINDOW && child==CHILDID_SELF))
+        watch.overlay->refresh();
+}
+void unwatch(HWINEVENTHOOK &hook) {
+    if(!hook) return;
+    overlayHooks.remove(hook);
+    UnhookWinEvent(hook);
+    hook=nullptr;
 }
 }
 #endif
@@ -26,20 +39,51 @@ struct GameTimeOverlay::Surface {
     int dpi=0;
 #ifdef Q_OS_WIN
     HWND hwnd=nullptr;
-    HWINEVENTHOOK hook=nullptr;
+    HWINEVENTHOOK hook=nullptr, geometryHook=nullptr;
+    HWND watched=nullptr;
+    QElapsedTimer clock;
+    qint64 clockPid=0, baseline=0;
+    void watchGeometry(GameTimeOverlay *owner,HWND target,DWORD pid,DWORD thread) {
+        if(watched==target) return;
+        unwatch(geometryHook);
+        watched=target;
+        if(!target) return;
+        geometryHook=SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE,EVENT_OBJECT_LOCATIONCHANGE,
+            nullptr,onWindowEvent,pid,thread,WINEVENT_OUTOFCONTEXT);
+        if(geometryHook) overlayHooks.insert(geometryHook,{owner,target});
+    }
     void stopWatching() {
-        if(!hook) return;
-        foregroundHooks.remove(hook);
-        UnhookWinEvent(hook);
-        hook=nullptr;
+        unwatch(hook);
+        unwatch(geometryHook);
+        watched=nullptr;
+        clock.invalidate();
+        clockPid=0;
+    }
+    qint64 displaySeconds(Sample sample,qint64 &elapsedMs) {
+        if(!clock.isValid() || clockPid!=sample.pid) {
+            clockPid=sample.pid;
+            baseline=sample.seconds;
+            clock.start();
+        }
+        // The local projection is display-only. A later receipt can catch up but is never
+        // added on top of elapsed time (which would count the same interval twice).
+        elapsedMs=clock.elapsed();
+        const auto elapsed=elapsedMs/1000;
+        const auto projected=baseline+qMin(elapsed,std::numeric_limits<qint64>::max()-baseline);
+        if(sample.seconds<=projected) return projected;
+        baseline=sample.seconds;
+        clock.restart();
+        elapsedMs=0;
+        return baseline;
     }
     ~Surface() { stopWatching(); if(hwnd) DestroyWindow(hwnd); }
 #endif
 };
 GameTimeOverlay::GameTimeOverlay(Lookup lookup,Foreground foreground)
     :lookup_(std::move(lookup)),foreground_(std::move(foreground)),surface_(std::make_unique<Surface>()) {
-    // Probe only during a live, authorized game with confirmed time. State changes refresh synchronously.
-    timer_.setInterval(125);
+    // One text tick per second during a tracked session; WinEvents drive position independently.
+    timer_.setSingleShot(true);
+    timer_.setTimerType(Qt::PreciseTimer);
     connect(&timer_,&QTimer::timeout,this,&GameTimeOverlay::refresh);
 }
 GameTimeOverlay::~GameTimeOverlay()=default;
@@ -154,30 +198,48 @@ void GameTimeOverlay::refresh() {
     if(!sample || sample->pid<=0 || sample->seconds<0) {
         surface_->stopWatching(); timer_.stop(); hide(); return;
     }
-    if(!timer_.isActive()) {
+    if(!foreground_ && !surface_->hook) {
         // OUTOFCONTEXT is delivered on the UI thread; nothing is loaded into the foreground app.
-        if(!foreground_) surface_->hook=SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,
-            nullptr,onForeground,0,0,WINEVENT_OUTOFCONTEXT);
-        if(surface_->hook) foregroundHooks.insert(surface_->hook,this);
-        timer_.start(surface_->hook?1000:125);
+        surface_->hook=SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,
+            nullptr,onWindowEvent,0,0,WINEVENT_OUTOFCONTEXT);
+        if(surface_->hook) overlayHooks.insert(surface_->hook,{this,nullptr});
     }
     const auto target=foreground_?reinterpret_cast<HWND>(foreground_()):GetForegroundWindow();
     DWORD pid=0;
     RECT rect{};
     POINT pt{};
-    if(!target || !IsWindowVisible(target) || IsIconic(target) ||
-       !GetWindowThreadProcessId(target,&pid) || pid!=sample->pid ||
-       !GetClientRect(target,&rect) || !ClientToScreen(target,&pt)) { hide(); return; }
+    qint64 elapsedMs=0;
+    const auto text=format(surface_->displaySeconds(*sample,elapsedMs));
+    // Align the single-shot timer to this sample clock. Repeating timers can tick just
+    // before each second boundary and leave the first second appearing stuck.
+    const int nextTick=1000-int(elapsedMs%1000);
+    if(!timer_.isActive() || timer_.remainingTime()>nextTick+5) timer_.start(nextTick);
+    const auto thread=target?GetWindowThreadProcessId(target,&pid):0;
+    if(!thread || pid!=sample->pid || !IsWindowVisible(target) || IsIconic(target) ||
+       !GetClientRect(target,&rect) || !ClientToScreen(target,&pt)) {
+        surface_->watchGeometry(this,nullptr,0,0);
+        hide(); return;
+    }
+    surface_->watchGeometry(this,target,pid,thread);
     const int dpi=int(GetDpiForWindow(target));
-    const auto text=format(sample->seconds);
     const auto area=placement({pt.x,pt.y,rect.right-rect.left,rect.bottom-rect.top},dpi,text);
     if(area.isEmpty()) { hide(); return; }
-    if(surface_->area==area && surface_->text==text && surface_->dpi==dpi) return;
+    if(surface_->text==text && surface_->dpi==dpi && surface_->area.size()==area.size()) {
+        if(surface_->area==area) return;
+        // Don't allocate a bitmap on every native mouse-move event.
+        if(SetWindowPos(surface_->hwnd,nullptr,area.x(),area.y(),0,0,
+                        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)) {
+            surface_->area=area;
+            return;
+        }
+    }
     if(!surface_->hwnd) surface_->hwnd=makeSurface();
     if(!surface_->hwnd || !paintSurface(surface_->hwnd,area,render(area.size(),dpi,text)) ||
        !SetWindowPos(surface_->hwnd,HWND_TOPMOST,area.x(),area.y(),area.width(),area.height(),SWP_SHOWWINDOW|SWP_NOACTIVATE)) {
         hide(); return;
     }
+    if(surface_->text!=text) SetWindowTextW(surface_->hwnd,
+        reinterpret_cast<LPCWSTR>((QStringLiteral("Wither modpack playtime ")+text).utf16()));
     surface_->area=area; surface_->text=text; surface_->dpi=dpi;
 #endif
 }

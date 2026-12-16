@@ -1,3 +1,6 @@
+#include <QScopeGuard>
+#include <QDir>
+#include <QTemporaryDir>
 #include <QSet>
 #include "withershop.h"
 #include "witherhttp.h"
@@ -33,12 +36,13 @@ struct WireResult {
 };
 WireResult get(QNetworkAccessManager &net, const QUrl &url, const QByteArray &bearer, QIODevice &out,
                qint64 limit, ContentTransfer &task, bool file, const QByteArray &json = {},
-               const QByteArray &mime = "application/json", bool xbox = false, bool sessionEvent = false, bool emptySuccess = false, int deadline = 0, bool emptyPost = false, bool exactFile = true, bool officialServer = false, bool trackApiRead = false) {
+               const QByteArray &mime = "application/json", bool xbox = false, bool sessionEvent = false, bool emptySuccess = false, int deadline = 0, bool emptyPost = false, bool exactFile = true, bool officialServer = false, bool trackApiRead = false, bool boundedRuntime = false) {
     WireResult result;
     if(task.cancelled()) return result;
     QNetworkRequest req(url);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
-    req.setTransferTimeout(officialServer ? 0 : deadline>0 ? deadline : sessionEvent?7000:15000);
+    const bool ownIdle=officialServer || boundedRuntime;
+    req.setTransferTimeout(ownIdle ? 0 : deadline>0 ? deadline : sessionEvent?7000:15000);
     // Keep HTTPS and normal certificate validation. Bound the server JAR flow
     // independently of Qt's multiplexed HTTP/2 stream and session state.
     if(officialServer) req.setAttribute(QNetworkRequest::Http2AllowedAttribute,false);
@@ -60,7 +64,7 @@ WireResult get(QNetworkAccessManager &net, const QUrl &url, const QByteArray &be
     watchdog.setSingleShot(true);
     const auto abort = [&]{ refused=true; if(!reply->isFinished()) reply->abort(); };
     const auto expire=[&]{ timedOut=true; if(!reply->isFinished()) reply->abort(); };
-    if(officialServer || trackApiRead) QObject::connect(&watchdog,&QTimer::timeout,&loop,expire);
+    if(ownIdle || trackApiRead) QObject::connect(&watchdog,&QTimer::timeout,&loop,expire);
     else QObject::connect(&watchdog,&QTimer::timeout,&loop,abort);
     idle.setSingleShot(true);
     QObject::connect(&idle,&QTimer::timeout,&loop,expire);
@@ -94,14 +98,14 @@ WireResult get(QNetworkAccessManager &net, const QUrl &url, const QByteArray &be
                 abort(); return;
             }
             result.written+=part.size();
-            if(officialServer) idle.start(20000);
+            if(ownIdle) idle.start(20000);
         }
     };
     QObject::connect(reply,&QNetworkReply::metaDataChanged,&loop,consume);
     QObject::connect(reply,&QIODevice::readyRead,&loop,consume);
     watchdog.start(deadline>0 ? deadline : sessionEvent?7000:file?90000:20000);
     cancel.start(50);
-    if(officialServer) idle.start(20000);
+    if(ownIdle) idle.start(20000);
     if(!reply->isFinished()) loop.exec();
     consume();
     const auto length=reply->header(QNetworkRequest::ContentLengthHeader);
@@ -235,15 +239,36 @@ bool WitherHttp::loopback(const QUrl &url) {
     return url.scheme()=="http" && (url.host()=="127.0.0.1" || url.host()=="::1") && !url.authority().contains('@');
 }
 namespace {
-ContentDownload::Source downloader(WitherHttp::UrlPolicy allowed,std::shared_ptr<QNetworkAccessManager> session,bool exact=true) {
-    return [allowed=std::move(allowed),session=std::move(session),exact](const QUrl &start,qint64 expected,QIODevice &sink,ContentTransfer &task) {
+#ifdef Q_OS_WIN
+QString systemCurl(const QUrl &u,bool runtime=false);
+bool officialCurl(const QString &exe,const QUrl &u,qint64 expected,QIODevice &sink,ContentTransfer &task,int deadline,bool &retryable,bool runtime=false);
+#endif
+ContentDownload::Source downloader(WitherHttp::UrlPolicy allowed,std::shared_ptr<QNetworkAccessManager> session,bool exact=true,bool runtime=false) {
+    return [allowed=std::move(allowed),session=std::move(session),exact,runtime](const QUrl &start,qint64 expected,QIODevice &sink,ContentTransfer &task) {
         if(!allowed || expected<0) return false;
         auto local=session ? nullptr : std::make_unique<QNetworkAccessManager>();
         auto &net=session ? *session : *local;
         QUrl url=start;
         for(int hops=0;hops<=4;++hops) {
             if(!allowed(url) || task.cancelled()) return false;
-            const auto result=get(net,url,{},sink,expected,task,true,{},"application/octet-stream",false,false,false,0,false,exact);
+            const auto deadline=runtime ? int(qBound(qint64(90000),60000+1000*(expected/32768),qint64(1800000))) : 0;
+#ifdef Q_OS_WIN
+            // GitHub release assets use an independently validated redirect. On
+            // Windows the system HTTPS transport avoids stalled Qt CDN streams.
+            if(runtime) {
+                const auto curl=systemCurl(url,true);
+                auto *limited=dynamic_cast<ContentDownload::Sink*>(&sink);
+                if(!curl.isEmpty() && limited) {
+                    bool retryable=false;
+                    if(officialCurl(curl,url,expected,sink,task,deadline,retryable,true) && !limited->failed) return true;
+                    if(!retryable || !limited->rewindUnpublishedAttempt()) return false;
+                }
+            }
+#endif
+            // Large archived JDKs retain an HTTP/1.1 + idle bounded Qt
+            // fallback when the native transport cannot complete the CDN response.
+            const bool largeRuntime=runtime && expected>128LL*1024*1024;
+            const auto result=get(net,url,{},sink,expected,task,true,{},"application/octet-stream",false,false,false,deadline,false,exact,largeRuntime,false,runtime);
             if(result.good) return true;
             if(result.redirect.isEmpty() || result.written!=0 ||
                (result.status!=301 && result.status!=302 && result.status!=303 && result.status!=307 && result.status!=308)) return false;
@@ -256,6 +281,9 @@ ContentDownload::Source downloader(WitherHttp::UrlPolicy allowed,std::shared_ptr
 }
 ContentDownload::Source WitherHttp::download(UrlPolicy allowed) {
     return downloader(std::move(allowed),{});
+}
+ContentDownload::Source WitherHttp::downloadRuntime(UrlPolicy allowed) {
+    return downloader(std::move(allowed),{},true,true);
 }
 ContentDownload::Source WitherHttp::downloadAtMost(UrlPolicy allowed) {
     return downloader(std::move(allowed),{},false);
@@ -296,33 +324,87 @@ bool officialModrinthPackFile(const QUrl &u) {
 #ifdef Q_OS_WIN
 // Optional fixed Windows HTTPS client, not a PATH lookup, browser or general
 // downloader. Accept only the narrowly identified public CDN objects below.
-QString systemCurl(const QUrl &u) {
+QString systemCurl(const QUrl &u,bool runtime) {
     static const QRegularExpression object(QStringLiteral(R"(\A/v1/objects/[a-f0-9]{40}/server\.jar\z)"));
-    if(u.scheme()!="https" || u.port(443)!=443 || u.authority().contains('@') ||
-       u.hasQuery() || u.hasFragment() ||
+    const bool runtimeAsset=runtime &&
+        (u.host()=="release-assets.githubusercontent.com" || u.host()=="objects.githubusercontent.com") &&
+        u.path(QUrl::FullyEncoded).startsWith("/github-production-release-asset/");
+    if(u.scheme()!="https" || u.port(443)!=443 || u.authority().contains('@') || u.hasFragment() ||
+       (runtime ? !runtimeAsset : u.hasQuery() ||
        (!officialClientAsset(u) && !officialModrinthPackFile(u) &&
         ((u.host()!="piston-data.mojang.com" && u.host()!="launcher.mojang.com") ||
-         !object.match(u.path(QUrl::FullyEncoded)).hasMatch()))) return {};
+         !object.match(u.path(QUrl::FullyEncoded)).hasMatch())))) return {};
     wchar_t system[MAX_PATH+1]={};
     const auto length=GetSystemDirectoryW(system,DWORD(std::size(system)));
     if(!length || length>=std::size(system)) return {};
     const auto exe=QString::fromWCharArray(system,int(length))+"/curl.exe";
     return QFileInfo(exe).isFile()?exe:QString{};
 }
-bool officialCurl(const QString &exe,const QUrl &u,qint64 expected,QIODevice &sink,ContentTransfer &task,int deadline,bool &retryable) {
+bool officialCurl(const QString &exe,const QUrl &u,qint64 expected,QIODevice &sink,ContentTransfer &task,int deadline,bool &retryable,bool runtime) {
     if(deadline<1000 || task.cancelled()) return false;
+    if(runtime && expected>128LL*1024*1024) {
+        auto *staging=dynamic_cast<ContentDownload::Sink*>(&sink);
+        if(!staging) return false;
+        QTemporaryDir files(QDir(staging->spoolDirectory()).filePath(".native-https-XXXXXX"));
+        const auto reclaim=qScopeGuard([&]{staging->releaseStagingCredit();});
+        if(!files.isValid()) { retryable=true; return false; }
+        const auto blob=files.filePath("runtime.download");
+        const auto status=files.filePath("runtime.status");
+        QProcess child;
+        child.setProcessEnvironment(QProcessEnvironment{});
+        child.setStandardInputFile(QProcess::nullDevice());
+        child.setStandardOutputFile(blob);
+        child.setStandardErrorFile(status);
+        child.start(exe,{"-q","--silent","--show-error","--fail","--no-location","--no-netrc",
+            "--proto","=https","--http1.1","--connect-timeout","8","--max-time",QString::number(deadline/1000),
+            "--max-filesize",QString::number(expected),"--header","Accept-Encoding: identity",
+            "--user-agent","Wither/" WITHER_CC_VERSION,"--speed-time","20","--speed-limit","1024",
+            "--output","-","--write-out","%{stderr}\nWITHER_HTTP:%{http_code}\n","--url",u.toString(QUrl::FullyEncoded)});
+        QElapsedTimer clock; clock.start();
+        qint64 last=0, seen=0;
+        while(child.state()!=QProcess::NotRunning && clock.elapsed()<deadline && clock.elapsed()-last<20000 && !task.cancelled()) {
+            child.waitForFinished(80);
+            const auto bytes=QFileInfo(blob).size();
+            if(bytes>expected) break;
+            if(bytes>seen) { staging->creditStagedBytes(bytes-seen); seen=bytes; last=clock.elapsed(); }
+        }
+        if(child.state()!=QProcess::NotRunning) {
+            child.kill(); child.waitForFinished(2000);
+            retryable=!task.cancelled() && QFileInfo(blob).size()<=expected;
+            return false;
+        }
+        if(task.cancelled() || child.exitStatus()!=QProcess::NormalExit || child.exitCode()!=0) {
+            const auto rc=child.exitCode();
+            retryable=!task.cancelled() && (rc==6 || rc==7 || rc==18 || rc==28 || rc==52 || rc==55 || rc==56);
+            return false;
+        }
+        QFile proof(status);
+        if(!proof.open(QIODevice::ReadOnly) || proof.size()>4096 || !proof.readAll().replace("\r\n","\n").endsWith("\nWITHER_HTTP:200\n"))
+            return false;
+        QFile download(blob);
+        if(download.size()!=expected || !download.open(QIODevice::ReadOnly)) return false;
+        if(seen<expected) staging->creditStagedBytes(expected-seen);
+        while(!download.atEnd()) {
+            if(task.cancelled()) return false;
+            const auto chunk=download.read(256*1024);
+            if(chunk.isEmpty() || sink.write(chunk)!=chunk.size()) return false;
+        }
+        return true;
+    }
     QProcess proc;
     // Allow ordinary Windows certificate validation. Do not inherit auth,
     // proxy, TLS trust overrides or user-controlled curl initialization.
     proc.setProcessEnvironment(QProcessEnvironment{});
     proc.setProcessChannelMode(QProcess::SeparateChannels);
-    proc.start(exe,{"-q","--silent","--show-error","--fail","--no-location","--no-netrc",
+    QStringList args{"-q","--silent","--show-error","--fail","--no-location","--no-netrc",
                     "--proto","=https","--http1.1","--connect-timeout","8",
                     "--max-time",QString::number(deadline/1000),
                     "--max-filesize",QString::number(expected),"--header","Accept-Encoding: identity",
                     "--user-agent","Wither/" WITHER_CC_VERSION,"--output","-",
                     "--write-out",QStringLiteral("%{stderr}\nWITHER_HTTP:%{http_code}\n"),
-                    "--url",u.toString(QUrl::FullyEncoded)});
+                    "--url",u.toString(QUrl::FullyEncoded)};
+    if(runtime) args<<QStringLiteral("--speed-time")<<QStringLiteral("20")<<QStringLiteral("--speed-limit")<<QStringLiteral("1024");
+    proc.start(exe,args);
     QElapsedTimer clock;
     clock.start();
     qint64 count=0;

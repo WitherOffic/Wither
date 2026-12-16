@@ -152,8 +152,10 @@ internal static class Bootstrap
                     AssertNoLinks(path);
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
                     using(var marker=new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
-                    using(var maintenance=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Wither.Setup.Close."+installed)) {
+                    using(var maintenance=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Wither.Setup.Close."+installed))
+                    using(var forceMaintenance=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Wither.Setup.ForceClose."+installed)) {
                         maintenance.Reset();
+                        forceMaintenance.Reset();
                         // Same ownership check as the standalone Wither setup. A foreign
                         // protocol handler is never replaced, and this cannot block game start.
                         try { DiscordProtocol.Register(Registry.CurrentUser,DiscordProtocol.Path,Application.ExecutablePath,LegacyExecutable); }
@@ -197,9 +199,13 @@ internal static class Bootstrap
         if(legacyHome!=null) arguments+=" --wpf-import-home "+Quote(legacyHome);
         if(link!=null) arguments+=" --discord-link "+Quote(link);
         var exe=Executable(runtime);
-        using(var child=Process.Start(new ProcessStartInfo(exe,arguments) {
+        var launchInfo=new ProcessStartInfo(exe,arguments) {
             WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=upgrade!=null
-        })) {
+        };
+        // Propagate maintenance only to the registered child while we hold its lifecycle lock.
+        launchInfo.EnvironmentVariables.Remove("WITHER_SETUP_MAINTENANCE_ID");
+        if(installed!=null && maintenance!=null) launchInfo.EnvironmentVariables["WITHER_SETUP_MAINTENANCE_ID"]=installed;
+        using(var child=Process.Start(launchInfo)) {
             if(upgrade==null) return WaitForManagedChild(child,maintenance);
             var expected="WITHER_QT_FRAME "+nonceText+" "+child.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var first=child.StandardOutput.ReadLineAsync();
@@ -219,9 +225,8 @@ internal static class Bootstrap
 
     static int WaitForManagedChild(Process child,EventWaitHandle maintenance) {
         if(maintenance==null)return 0;
-        // A raw WM_CLOSE is not a trusted Qt maintenance acknowledgment: the
-        // launcher can be in the tray or have a running game. Keep our install
-        // lock until the user exits it normally rather than forcing it closed.
+        // Keep the install lock until Qt exits after handling the scoped event.
+        // Never just kill the wrapper: that would abandon its live Qt child.
         child.WaitForExit();
         return child.ExitCode;
     }

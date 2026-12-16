@@ -124,6 +124,19 @@ int main(int argc,char **argv) {
     quiltProfile["mainClass"]=quilt->mainClass;
     quiltProfile["arguments"]=base["arguments"].toObject();
     serverQuilt=false;
+    quiltProfile["arguments"]=QJsonObject{{"game",QJsonArray{}}};
+    const auto noJvm=resolveQuilt();
+    if(!noJvm || !noJvm->jvm.isEmpty() || noJvm->mainClass!=quilt->mainClass) return 41;
+    for(const auto &bad:QJsonArray{QJsonValue(QJsonValue::Null),QJsonValue(false),QJsonValue(""),
+                                  QJsonArray{"-javaagent:untrusted.jar"}}) {
+        quiltProfile["arguments"]=QJsonObject{{"game",QJsonArray{}},{"jvm",bad}};
+        if(resolveQuilt()) return 42;
+    }
+    quiltProfile["arguments"]=QJsonObject{{"game",QJsonArray{"--custom"}}};
+    if(resolveQuilt()) return 43;
+    quiltProfile["arguments"]=QJsonObject{};
+    if(resolveQuilt()) return 44;
+    quiltProfile["arguments"]=base["arguments"].toObject();
     auto wrongMapping=quiltLibs;
     wrongMapping[2]=rowOf("org.quiltmc:hashed:1.21.1",quiltRepo);
     quiltProfile["libraries"]=wrongMapping;

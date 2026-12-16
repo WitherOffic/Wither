@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs as Native
 import "LibraryArtwork.js" as Wpf
 
 ScrollView {
@@ -51,6 +52,7 @@ ScrollView {
     readonly property bool preparing: progress >= 0 && progress < 100
     function resetFilter() { query = ""; filter = 0 }
     function openWizard(mode: string) { if (!preparing && !localBusy && (!local || !vanillaControl.running)) wizard.showMode(mode) }
+    function openServerArchiveWizard(archive: url) { if (!preparing && !localBusy && (!local || !vanillaControl.running)) wizard.showServerArchive(archive) }
     function simulate(title) { preparationTitle = title; progress = 0; pulse.restart() }
     function cancelPreparation() { pulse.stop(); progress = -1 }
     function advance() { if (preparing) progress = Math.min(100, progress + 20); if (!preparing) pulse.stop() }
@@ -195,6 +197,7 @@ ScrollView {
                     Action { text: "Открыть сервер"; glyph: "Chevron"; visible: view.hasProfiles; enabled: !view.local || view.localInstalled
                         highlightedAction: true; onClicked: view.openServer(0) }
                     Action { objectName: "CreateCatalogueServer"; text: "Создать сервер"; glyph: "Add"; highlightedAction: !view.hasProfiles; enabled: !view.preparing && !view.localBusy && (!view.local || !view.vanillaControl.running); onClicked: view.openWizard("create") }
+                    Action { objectName: "PrepareServerFromPrism"; text: qsTr("Из Prism"); visible: view.local; enabled: view.local && !view.localBusy && !view.preparing && !view.vanillaControl.running; onClicked: prismFolder.open() }
                     Action { objectName: "ImportCatalogueServer"; text: "Импортировать сборку"; glyph: "TrayDownload"; enabled: !view.localBusy && !view.preparing && (!view.local || !view.vanillaControl.running); onClicked: view.openWizard("import") }
                 }
             }
@@ -353,6 +356,61 @@ ScrollView {
         Action { visible: view.localBusy; text: "Отменить подготовку"; onClicked: view.vanillaControl.cancel() }
         Note { text: view.local ? "У каждого сервера своя папка. Запускать можно по одному на 127.0.0.1:25565. Для запуска нужны подходящая Java и подтверждение EULA." : "Предпросмотр: запуск, подготовка и импорт не меняют файлы сервера." }
         Item { Layout.preferredHeight: 1; Layout.topMargin: -10 }
+    }
+    Native.FolderDialog {
+        id: prismFolder
+        title: qsTr("Папка сборки Prism")
+        onAccepted: {
+            prismPlan.folder = selectedFolder
+            prismPlan.preview = view.vanillaControl.inspectPrism(selectedFolder)
+            prismName.text = ""
+            prismUnknown.checked = false
+            prismConfig.checked = false
+            prismPlan.open()
+        }
+    }
+    WDialog {
+        id: prismPlan
+        objectName: "serverPrismPreparationDialog"
+        theme: view.theme
+        title: qsTr("Подготовить сервер из Prism")
+        property url folder
+        property var preview: ({})
+        contentItem: ColumnLayout {
+            spacing: 9
+            Note {
+                Layout.fillWidth: true
+                text: prismPlan.preview.ok ?
+                    [prismPlan.preview.loader, prismPlan.preview.game, prismPlan.preview.build].filter(Boolean).join(" ") :
+                    qsTr("Папка не содержит поддерживаемую сборку Prism.")
+            }
+            TextField {
+                id: prismName
+                Layout.fillWidth: true
+                visible: !!prismPlan.preview.ok
+                placeholderText: qsTr("Название сервера")
+                maximumLength: 60
+            }
+            CheckBox { id: prismUnknown; visible: !!prismPlan.preview.ok; text: qsTr("Включить моды, сторона которых неизвестна") }
+            CheckBox { id: prismConfig; visible: !!prismPlan.preview.ok; text: qsTr("Скопировать конфиги и серверные скрипты") }
+            Note {
+                Layout.fillWidth: true
+                text: qsTr("Клиентские моды не копируются. Это создаёт отдельный сервер, но не запускает его и не принимает EULA.")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                WButton { theme: view.theme; text: qsTr("Закрыть"); onClicked: prismPlan.close() }
+                WButton {
+                    theme: view.theme
+                    text: qsTr("Подготовить")
+                    enabled: !!prismPlan.preview.ok && view.local && !view.localBusy && !view.vanillaControl.running
+                    onClicked: {
+                        view.vanillaControl.preparePrism(prismPlan.folder, prismName.text, prismUnknown.checked, prismConfig.checked)
+                        prismPlan.close()
+                    }
+                }
+            }
+        }
     }
     ServerEntryDialog {
         id: wizard

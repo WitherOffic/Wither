@@ -1,5 +1,6 @@
 #pragma once
 #include "jarfixture.h"
+#include "../src/packfiles.h"
 #include <QEventLoop>
 #include <QTimer>
 #include <QTemporaryDir>
@@ -66,7 +67,7 @@ inline int run() {
     QObject::connect(&lib,&Library::modrinthPreviewFinished,&loop,[&](QString,int,QVariantMap row){receive(row);});
     QObject::connect(&lib,&Library::modrinthModReviewFinished,&loop,[&](QString,QString,QVariantMap row){receive(row);});
     QObject::connect(&lib,&Library::contentImportFinished,&loop,[&](QString key,int kind,bool success,QString message){
-        ok=key==id && kind==1 && success; qInfo()<<message;loop.quit();
+        ok=key==id && kind==1 && success; if(!success) fprintf(stderr,"catalog transaction: %s\n",message.toUtf8().constData()); loop.quit();
     });
     if(!lib.searchModrinthContent(id,1,"Example",0)) return 3;
     loop.exec();
@@ -88,13 +89,20 @@ inline int run() {
     src->corrupt=true;
     if(!review() || lib.installModrinthPreview(id,1,"Version2") || !install()) return 7;
     loop.exec();
-    const auto mods=root.filePath("instances/"+id+"/game/mods/");
+    const auto instance=PackFiles::instancePath(root.path(),id);
+    if(instance.isEmpty()) return 20;
+    const auto mods=QDir(instance).filePath("game/mods/");
     if(ok || install() || !QDir(mods).entryList({"*.jar"},QDir::Files).isEmpty()) return 8;
     src->corrupt=false;
     if(!review() || !install() || install()) return 9;
     loop.exec();
-    if(!ok || install() || readFile(mods+"Root0001.jar")!=src->bytes[0] || readFile(mods+"Base0002.jar")!=src->bytes[1]) return 10;
-    if(!lib.togglePackMod(id,"Root0001.jar") || readFile(mods+"Root0001.jar.disabled")!=src->bytes[0] ||
+    const bool repeated=install();
+    const auto primary=readFile(QDir(mods).filePath("Root0001.jar")),dependency=readFile(QDir(mods).filePath("Base0002.jar"));
+    if(!ok || repeated || primary!=src->bytes[0] || dependency!=src->bytes[1]) {
+        fprintf(stderr,"catalog fixture: installed=%d repeated=%d primaryBytes=%lld dependencyBytes=%lld downloads=%d\n",int(ok),int(repeated),static_cast<long long>(primary.size()),static_cast<long long>(dependency.size()),int(src->downloads));
+        return 10;
+    }
+    if(!lib.togglePackMod(id,"Root0001.jar") || readFile(QDir(mods).filePath("Root0001.jar.disabled"))!=src->bytes[0] ||
         !lib.togglePackMod(id,"Root0001.jar.disabled")) return 11;
     const auto copied=lib.addPreviewPack("Cached", "1.21.1", "Fabric", "0.16.0",{},false);
     const auto bad=lib.addPreviewPack("Wrong Loader", "1.21.1", "NeoForge", "21.1.168",{},false);
@@ -116,7 +124,8 @@ inline int run() {
     const auto network=src->downloads;
     if(!display.value("canInstall").toBool() || !lib.installModrinthPreview(copied,1,version)) return 18;
     loop.exec();
-    if(src->downloads!=network || readFile(root.filePath("instances/"+copied+"/game/mods/Root0001.jar"))!=src->bytes[0]) return 19;
+    const auto cachedInstance=PackFiles::instancePath(root.path(),copied);
+    if(cachedInstance.isEmpty() || src->downloads!=network || readFile(QDir(cachedInstance).filePath("game/mods/Root0001.jar"))!=src->bytes[0]) return 19;
     return 0;
 }
 }

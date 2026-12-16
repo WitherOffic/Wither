@@ -1,3 +1,6 @@
+#include <QMimeData>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include "library.h"
 #include "screenshotgallery.h"
 #include "witherscope.h"
@@ -44,6 +47,9 @@
 #include "serverresources.h"
 #include "localjava.h"
 #include "vanillaclientcontrol.h"
+#ifdef WITHER_OWNED_REAL_PACK_QA
+#include "ownedrealpackqa.h"
+#endif
 #include "minecraftauthcontroller.h"
 #include "withertime.h"
 #include "playtimebinding.h"
@@ -62,6 +68,10 @@
 #include "../tests/discordlinkfixture.h"
 #include "../tests/discordpresencefixture.h"
 #include "setupmaintenance.h"
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <QRegularExpression>
+#endif
 #include "ownedupdateactivation.h"
 #include "../tests/launchertesttray.h"
 #include "../tests/launchertesttrayitems.h"
@@ -168,6 +178,17 @@ int main(int argc, char **argv) {
     args.addHelpOption();
     args.addVersionOption();
     args.addOption({"portable-data","Keep all preview data in this absolute folder","path"});
+#ifdef WITHER_OWNED_REAL_PACK_QA
+    args.addOption({"owned-real-pack-qa","Run exactly one opted-in isolated real-pack QA attempt"});
+    args.addOption({"qa-import-only","Stop after opted-in isolated archive import; never start Java"});
+    args.addOption({"qa-dependency-choice","Exercise the real dependency confirmation in import-only QA","approve|skip"});
+    args.addOption({"qa-dependency-prepare","Verify preparation after explicit dependency approval, never Play"});
+    args.addOption({"qa-dependency-layout","Check the actual dependency form at a narrow width, import-only"});
+    args.addOption({"qa-local-mod-drop","Check a local JAR dropped into the selected pack, import-only","path"});
+    args.addOption({"qa-accessibility-test","Isolated menu test after deliberately opting out of the introductory screen"});
+    for(const auto &name:QStringList{"qa-archive","qa-archive-sha256","qa-run-id","qa-proof"})
+        args.addOption({name,"Owned fixture metadata","value"});
+#endif
     args.addOption({"prepare-local-smoke","Prepare official Vanilla 1.20.1 client and server in a new --portable-data folder without launching Minecraft"});
     args.addOption({"local-smoke","Open an isolated prepared localhost test profile without Wither community services"});
     args.addOption({"tray-items-ui-fixture","Test tray catalogue and starts in a disposable profile","java-fixture"});
@@ -197,6 +218,7 @@ int main(int argc, char **argv) {
     args.addOption({"pack-actions-test","Test client modpack context actions on in-memory fixtures"});
     args.addOption({"pack-test","Test add-pack forms and in-memory installation queue"});
     args.addOption({"library-test","Exercise library controls and geometry with synthetic instances"});
+    args.addOption({"folder-import-ui-test","Exercise a synthetic local folder through the library drop and memory review"});
     args.addOption({"launcher-settings-test", "Test the WPF-derived launcher settings"});
     args.addOption({"guide-test", "Test the isolated onboarding and both tours"});
     args.addOption({"smoke", "Exercise application startup without user data"});
@@ -366,6 +388,11 @@ int main(int argc, char **argv) {
     }
     const bool portable=args.isSet("portable-data");
     const auto portableRoot=args.value("portable-data");
+#ifdef WITHER_OWNED_REAL_PACK_QA
+    if(!args.isSet("owned-real-pack-qa")) return 90;
+    const auto ownedPackQa=OwnedRealPackQa::validate(args);
+    if(!ownedPackQa) return 90;
+#endif
     if(portable && (portableRoot.isEmpty() || !QDir::isAbsolutePath(portableRoot) ||
        PackFiles::localSelection(QUrl::fromLocalFile(QDir::cleanPath(portableRoot))).isEmpty())) return 10;
 #ifdef WITHER_OWNED_UPDATE_UI_LAB
@@ -478,12 +505,14 @@ int main(int argc, char **argv) {
     const bool trayItemsUi=args.isSet("tray-items-ui-fixture");
     const bool hoursUi=bedrockHoursUi || trayItemsUi || args.isSet("wither-hours-ui-fixture");
     if(hoursUi && (args.optionNames().size()!=1 || !args.positionalArguments().isEmpty())) return 780;
+    const bool folderImportUi=args.isSet("folder-import-ui-test");
+    if(folderImportUi && (args.optionNames().size()!=1 || !args.positionalArguments().isEmpty())) return 805;
     std::unique_ptr<QTemporaryDir> copiesScope;
-    if(trayTest || hoursUi || panelsUi || addonCatalogUi || rosterUi || args.isSet("server-copies-ui-test")) {
+    if(folderImportUi || trayTest || hoursUi || panelsUi || addonCatalogUi || rosterUi || args.isSet("server-copies-ui-test")) {
         copiesScope=std::make_unique<QTemporaryDir>();
         if(!copiesScope->isValid()) return 99;
     }
-    const WitherScope scope{copiesScope ? copiesScope->path() : portable?QDir::cleanPath(portableRoot):installedData,
+    const WitherScope scope{copiesScope ? (folderImportUi?copiesScope->filePath("profile"):copiesScope->path()) : portable?QDir::cleanPath(portableRoot):installedData,
                             portable || bool(copiesScope)};
     // Guard normal installed/portable sessions; diagnostic commands use their
     // own fixtures and never claim the user's launcher window.
@@ -803,7 +832,8 @@ int main(int argc, char **argv) {
         ;
     const bool discordUi=args.isSet("discord-presence-test");
     const bool installProgressUi=args.isSet("installation-progress-ui-test");
-    const bool interactive = !installProgressUi && !wpfImportTest && !discordLinkUi && !discordUi && !updateArrowUi && !maintenanceSession && !trayTest && !trayItemsUi && !offlineUi && !editionsUi && !selectorFixture && !args.isSet("server-navigation-ui-test") && !args.isSet("interface-motion-ui-test") && !args.isSet("winter-motion-ui-test") && !args.isSet("local-join-ui-test") && !args.isSet("launcher-settings-test") && !args.isSet("smoke") && !args.isSet("guide-test") && !args.isSet("capture") && !args.isSet("library-test") && !args.isSet("pack-test") && !args.isSet("pack-actions-test") && !args.isSet("pack-content-test") && !args.isSet("pack-updates-test") && !args.isSet("profile-test") && !args.isSet("friends-test") && !args.isSet("workshop-test") && !args.isSet("progress-test") && !args.isSet("diagnostics-test");
+    const bool interactive = !folderImportUi && !installProgressUi && !wpfImportTest && !discordLinkUi && !discordUi && !updateArrowUi && !maintenanceSession && !trayTest && !trayItemsUi && !offlineUi && !editionsUi && !selectorFixture && !args.isSet("server-navigation-ui-test") && !args.isSet("interface-motion-ui-test") && !args.isSet("winter-motion-ui-test") && !args.isSet("local-join-ui-test") && !args.isSet("launcher-settings-test") && !args.isSet("smoke") && !args.isSet("guide-test") && !args.isSet("capture") && !args.isSet("library-test") && !args.isSet("pack-test") && !args.isSet("pack-actions-test") && !args.isSet("pack-content-test") && !args.isSet("pack-updates-test") && !args.isSet("profile-test") && !args.isSet("friends-test") && !args.isSet("workshop-test") && !args.isSet("progress-test") && !args.isSet("diagnostics-test");
+    if(interactive) library.setArchiveVersionResolver(CreationVersions::compatibleArchiveBuild);
     WitherDiscordLinkFixture::Counters discordLinkCounters;
     if(mrpackLive){
         mrpackScope=std::make_unique<QTemporaryDir>();
@@ -852,7 +882,7 @@ int main(int argc, char **argv) {
             library.setPinnedMetadata(WitherHttp::publicDocument);
             library.setModrinthImportSource(WitherHttp::downloadPackFiles(MrpackFiles::allowedUrl));
         }
-    } else if(profileLab || offlineUi || maintenanceSession || wpfImportTest) {
+    } else if(folderImportUi || profileLab || offlineUi || maintenanceSession || wpfImportTest) {
         if(!library.setOwnedPath(scope.path("pack-catalog.json"))) return 106;
     } else if(interactive && !vanillaUi){
         if(scope.root.isEmpty() || (portable && !QDir().mkpath(scope.root))) return 10;
@@ -1049,6 +1079,17 @@ int main(int argc, char **argv) {
     if(realServer) QObject::connect(&vanillaServer,&VanillaServerControl::playerAccessChanged,&serverPlayers,
         [&]{serverPlayers.setDirectory(vanillaServer.playerAccess());});
     SettingsBridge settingsBridge(maintenanceSession || profileLab || (interactive && !mrpackLive && !vanillaUi && !clientUi && !authUi),args.isSet("capture") && args.value("page").startsWith("launcher-settings"),scope);
+#ifdef WITHER_OWNED_REAL_PACK_QA
+    if(ownedPackQa->accessibilityTest) {
+        auto props=settingsBridge.load();
+        props.insert("skipMinecraftAccessibilityIntro",true);
+        if(!settingsBridge.save(props) || settingsBridge.load().value("skipMinecraftAccessibilityIntro")!=QVariant(true)) return 90;
+    }
+#endif
+    if(realClient && interactive) vanillaClient.setSkipMinecraftAccessibilityIntro([&settingsBridge]{
+        const auto choice=settingsBridge.load().value("skipMinecraftAccessibilityIntro");
+        return choice.metaType().id()==QMetaType::Bool && choice.toBool();
+    });
     const bool realCatalogue=interactive && !mrpackLive && !vanillaUi && !clientUi && !authUi && !localSmoke;
     CreationVersions serverVersions(true,realCatalogue), gameVersions(false,realCatalogue);
     FooterApi footerApi(realCatalogue);
@@ -1062,6 +1103,10 @@ int main(int argc, char **argv) {
     if((interactive || profileLab) && !scope.settingsAllowed()) return 31;
     auto prefs=scope.settings();
     const auto guideKey = QStringLiteral("ui/guideSeen");
+#ifdef WITHER_OWNED_REAL_PACK_QA
+    if(!localProfile.save("WitherQA",true,{})) return 90;
+    prefs.setValue(guideKey,true);
+#endif
     int authAttempts=0;
     std::atomic_int authCalls{0};
     MinecraftAuthController::Browser testBrowser;
@@ -1156,7 +1201,11 @@ int main(int argc, char **argv) {
         QObject::connect(witherTime.get(),&WitherTime::changed,playtimeOverlay.get(),&GameTimeOverlay::refresh);
     }
     if(realClient && realAuth && !clientUi && !localSmoke) vanillaClient.enableDurableWindows();
-    const bool nativeChrome=WinLauncherChrome::available() && (interactive || args.isSet("interface-motion-ui-test"));
+    const bool nativeChrome=
+#ifdef WITHER_OWNED_REAL_PACK_QA
+        !ownedPackQa && // The isolated driver exits before native chrome initialization.
+#endif
+        WinLauncherChrome::available() && (interactive || args.isSet("interface-motion-ui-test"));
     std::unique_ptr<ScreenshotGallery> screenshotGallery;
     if(timeFixture.relayOutgoing) {
         const auto game=QDir(library.ensurePackFolder(firstPack)).filePath("game");
@@ -1295,6 +1344,64 @@ int main(int argc, char **argv) {
     }
 
     if (engine.rootObjects().isEmpty()) return 3;
+    if(folderImportUi) {
+        auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if(!window) return 806;
+        const auto pack=copiesScope->filePath("synthetic-folder");
+        const auto put=[](const QString &path,const QByteArray &v){
+            QFile f(path);
+            return QDir().mkpath(QFileInfo(path).absolutePath()) && f.open(QIODevice::NewOnly|QIODevice::WriteOnly) &&
+                   f.write(v)==v.size();
+        };
+        if(!put(pack+"/mmc-pack.json",R"({"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.1"},{"uid":"net.fabricmc.fabric-loader","version":"0.16.0"}]})") ||
+           !put(pack+"/.minecraft/config/folder-fixture.txt","original synthetic bytes")) return 807;
+        QObject::connect(&library,&Library::sharedImportFinished,&app,[&](const QString &id,const QString &message){
+            if(id.isEmpty()){std::fprintf(stderr,"%s\n",qUtf8Printable(message));app.exit(813);return;}
+            const auto imported=library.previewPack(id);
+            const auto instance=PackFiles::instancePath(scope.root,id);
+            QFile original(pack+"/.minecraft/config/folder-fixture.txt");
+            QFile copied(QDir(instance).filePath("game/config/folder-fixture.txt"));
+            if(library.total()!=1 || imported.value("game")!="1.20.1" || imported.value("loader")!="Fabric" ||
+               imported.value("build")!="0.16.0" || imported.value("memory").toInt()!=1536 ||
+               imported.value("archiveFormat")!="LocalFolder" || instance.isEmpty() ||
+               !original.open(QIODevice::ReadOnly) || !copied.open(QIODevice::ReadOnly) ||
+               original.readAll()!="original synthetic bytes" || copied.readAll()!="original synthetic bytes") {
+                app.exit(814);return;
+            }
+            std::puts("Synthetic folder drag resolved Prism settings, reviewed RAM and published isolated LocalFolder.");
+            app.exit(0);
+        });
+        QTimer::singleShot(10000,&app,[&]{app.exit(815);});
+        QTimer::singleShot(120,&app,[&,window]{
+            window->setProperty("currentPage",QStringLiteral("library"));
+            QTimer::singleShot(150,&app,[&,window]{
+                auto *form=window->findChild<QObject *>("packEntry");
+                auto *area=window->findChild<QQuickItem *>("libraryArchiveDropArea");
+                if(!form || !area || !area->isVisible() || !area->isEnabled()){app.exit(808);return;}
+                QMimeData mime;mime.setUrls({QUrl::fromLocalFile(pack)});
+                const auto point=area->mapToScene(QPointF(area->width()/2,area->height()/2)).toPoint();
+                QDragEnterEvent enter(point,Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+                QCoreApplication::sendEvent(window,&enter);
+                if(!enter.isAccepted()){app.exit(809);return;}
+                QDropEvent drop(point,Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+                QCoreApplication::sendEvent(window,&drop);
+                if(!drop.isAccepted()){app.exit(810);return;}
+                QTimer::singleShot(150,&app,[&,form]{
+                    const auto preview=form->property("archivePreview").toMap();
+                    if(!form->property("visible").toBool() || !form->property("folderImport").toBool() ||
+                       form->property("automaticDrop").toBool() || form->property("stage")!="file" ||
+                       !form->property("archiveSubmitReady").toBool() || library.total()!=0 ||
+                       !QMetaObject::invokeMethod(form,"beginMemoryReview") || form->property("stage")!="memory" ||
+                       !QMetaObject::invokeMethod(form,"selectRam",Q_ARG(int,1536))) {app.exit(811);return;}
+                    if(library.total()!=0 || !QMetaObject::invokeMethod(form,"submit")) app.exit(812);
+                });
+            });
+        });
+        return app.exec();
+    }
+#ifdef WITHER_OWNED_REAL_PACK_QA
+    return OwnedRealPackQa::run(app,qobject_cast<QQuickWindow *>(engine.rootObjects().first()),library,vanillaClient,*ownedPackQa);
+#endif
     auto *updateService=settingsBridge.launcherUpdates();
     const QPointer<QObject> updateRoot=engine.rootObjects().first();
     const auto restartGate=[&,updateRoot]{
@@ -1319,6 +1426,84 @@ int main(int argc, char **argv) {
     };
     updateService->bindRestartGate(restartGate);
 #ifdef Q_OS_WIN
+    // Entry and receiver are paired only for the registered, locally extracted runtime.
+    // Portable launchers and other Wither instances never listen to the installed ID.
+    const auto setupShutdownId=qEnvironmentVariable("WITHER_SETUP_MAINTENANCE_ID");
+    qunsetenv("WITHER_SETUP_MAINTENANCE_ID");
+    QTimer setupShutdownPoll;
+    QElapsedTimer setupShutdownClock;
+    bool setupClosing=false, setupForce=false, setupStopSent=false;
+    if(interactive && portable && !localSmoke && !profileLab && !maintenanceSession &&
+       QRegularExpression(QStringLiteral("\\A[0-9a-f]{32}\\z")).match(setupShutdownId).hasMatch()) {
+        QSettings registered(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Wither"),
+                             QSettings::NativeFormat);
+        const auto install=registered.value("InstallLocation").toString();
+        const auto local=qEnvironmentVariable("LOCALAPPDATA");
+        const auto runtimeRoot=local.isEmpty() ? QString{} :
+            QFileInfo(QDir(local).filePath("Wither/QtRuntime")).canonicalFilePath();
+        const auto thisRuntime=QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+        const QFileInfo marker(QDir(install).filePath(".wither-install-v1"));
+        QFile receipt(marker.absoluteFilePath());
+        if(!install.isEmpty() && !runtimeRoot.isEmpty() &&
+           thisRuntime.startsWith(runtimeRoot+"/",Qt::CaseInsensitive) &&
+           PackFiles::plainDirectoryTree(install) && !PackFiles::redirected(marker) && marker.size()==50 &&
+           registered.value("WitherId").toString()==setupShutdownId &&
+           receipt.open(QIODevice::ReadOnly) && receipt.read(51)==QByteArray("Wither.Install.v1:")+setupShutdownId.toLatin1()) {
+            receipt.close();
+            const auto openSignal=[&](const QString &prefix) {
+                const auto name=(prefix+setupShutdownId).toStdWString();
+                return std::shared_ptr<void>(OpenEventW(SYNCHRONIZE,FALSE,name.c_str()),[](void *handle){if(handle) CloseHandle(handle);});
+            };
+            const auto normal=openSignal(QStringLiteral("Local\\Wither.Setup.Close."));
+            const auto force=openSignal(QStringLiteral("Local\\Wither.Setup.ForceClose."));
+            const auto transactionBusy=[&]{
+                return library.runningJobs() || library.queuedJobs() || library.cleaningJobs() ||
+                    library.comparisonBusy() || library.archiveInspectBusy() ||
+                    (witherTime && (witherTime->relayBusy() || witherTime->lanSendBusy())) ||
+                    (QGuiApplication::modalWindow() && QGuiApplication::modalWindow()!=qobject_cast<QWindow *>(updateRoot.data()));
+            };
+            if(normal || force) {
+                setupShutdownPoll.setInterval(120);
+                QObject::connect(&setupShutdownPoll,&QTimer::timeout,&app,[&,normal,force,transactionBusy]{
+                    const bool graceful=normal && WaitForSingleObject(normal.get(),0)==WAIT_OBJECT_0;
+                    const bool confirmed=force && WaitForSingleObject(force.get(),0)==WAIT_OBJECT_0;
+                    if(graceful || confirmed) {
+                        if(!setupClosing) {setupClosing=true; setupShutdownClock.start();}
+                        setupForce|=confirmed;
+                    }
+                    if(!setupClosing) return;
+                    if(setupShutdownClock.elapsed()>40000) {
+                        setupClosing=setupForce=setupStopSent=false;
+                        return;
+                    }
+                    if(transactionBusy()) return;
+                    using Block=LauncherUpdateCheck::RestartBlock;
+                    const auto block=restartGate();
+                    if(block==Block::None) {
+                        setupShutdownPoll.stop();
+                        app.exit(0);
+                        return;
+                    }
+                    if(!setupForce || setupStopSent || vanillaClient.busy() || vanillaServer.busy()) return;
+                    // Stop only sessions this launcher knows and owns. Existing world/data
+                    // operations and unsettled drafts are not forcibly discarded.
+                    const auto *preferences=updateRoot ? updateRoot->findChild<QObject *>("launcherSettingsState") : nullptr;
+                    const auto *social=updateRoot ? updateRoot->findChild<QObject *>("friendsState") : nullptr;
+                    if(!preferences || !social || preferences->property("dirty").toBool() ||
+                       social->property("hasUnsentDraft").toBool() || !updateRoot) return;
+                    for(const auto *center:updateRoot->findChildren<QObject *>("friendsCenter"))
+                        if(center->property("hasUnsentInput").toBool()) return;
+                    if(block!=Block::Game && block!=Block::Server) return;
+                    if(vanillaClient.liveGame() || !vanillaClient.runningId().isEmpty())
+                        if(!vanillaClient.stopForConfirmedUninstall()) return;
+                    if(vanillaServer.running() && !vanillaServer.stop()) return;
+                    setupStopSent=true;
+                });
+                setupShutdownPoll.start();
+            }
+        }
+    }
+
     QTimer uninstallWait;
     QElapsedTimer uninstallClock;
     uninstallWait.setInterval(120);
@@ -1766,7 +1951,7 @@ int main(int argc, char **argv) {
         auto *prefs=root->findChild<QObject *>("launcherSettingsState");
         if(!prefs) return 706;
         QStringList ids;
-        QString manual;
+        QString manual,claimed;
         int completed=0, step=0;
         QObject::connect(&vanillaClient,&VanillaClientControl::finished,&app,[&](bool ok,int count,int){
             if(!ok || count!=3 || !vanillaClient.runningId().isEmpty() || vanillaClient.liveGame()) {app.exit(707);return;}
@@ -1785,6 +1970,9 @@ int main(int argc, char **argv) {
                 if(!dialog || !QMetaObject::invokeMethod(dialog,"showFor",Q_ARG(QString,scheduledPack)) ||
                    dialog->property("dailyOffer").toString()!="NewVers1") {app.exit(712);return;}
                 QMetaObject::invokeMethod(dialog,"close");
+                claimed=library.createPackWithMemory("Claimed by Play","1.20.1","Vanilla",{},4096,false);
+                if(claimed.isEmpty() || !library.takeQueuedPreparation(claimed) ||
+                   library.takeQueuedPreparation(claimed)) {app.exit(714);return;}
                 for(int i=1;i<=2;++i) {
                     const auto id=library.createPackWithMemory("Automatically prepared "+QString::number(i),"1.20.1","Vanilla",{},4096,false);
                     if(id.isEmpty()) {app.exit(709);return;}
@@ -1804,11 +1992,17 @@ int main(int argc, char **argv) {
                 settle.start();
                 ++step;
             } else if(step==2 && settle.elapsed()>1500) {
-                if(completed!=2 || library.total()!=4 || !vanillaClient.canPrepare(manual) ||
+                if(completed!=2 || library.total()!=5 || !vanillaClient.canPrepare(manual) ||
+                   !vanillaClient.canPrepare(claimed) ||
                    scheduledMetadata!=2 || scheduledArchives!=0 || library.dailyPackVersion(scheduledPack)!="NewVers1") {
                     app.exit(711);return;
                 }
-                std::puts("Two queued preparations, opt-out, restored daily offer without recheck, and no game launch or update installation verified.");
+                const auto unsupported=library.createPackWithMemory("Unsupported loader","1.20.1","Forge","1.20.1-47.999.999",4096,false);
+                const auto reason=vanillaClient.preparationError(unsupported);
+                if(unsupported.isEmpty() || vanillaClient.canPrepare(unsupported) ||
+                   !reason.contains("1.20.1") || !reason.contains("Forge") || !reason.contains("47.999.999") ||
+                   !vanillaClient.preparationError(manual).isEmpty()) {app.exit(715);return;}
+                std::puts("Claimed preparation, queued jobs, opt-out, daily offer and unsupported loader feedback verified without launching a game.");
                 app.exit(0);
             }
         });

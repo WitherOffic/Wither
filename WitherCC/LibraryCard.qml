@@ -21,6 +21,7 @@ Item {
     property bool installLocal: false
     property bool clientBlocked: false
     property bool playLocal: false
+    property bool prepareAndPlayLocal: false
     property bool gameRunning: false
     required property bool motion
     required property int jobStage
@@ -210,14 +211,15 @@ Item {
                     readonly property real buttonHeight: 34
                     // Preserve the usual row when it fits. On narrow cards give the
                     // status its own line without widening the grid or shrinking the button.
-                    readonly property bool stacked: visible && primary.visible && primary.width + 8 + packStatus.implicitWidth > width
+                    readonly property bool stacked: visible && primary.visible && primary.width + 8 + Math.ceil(packStatusMetrics.advanceWidth(packStatus.text)) > width
+                    FontMetrics { id: packStatusMetrics; font: packStatus.font }
                     WButton {
                         id: primary
                         objectName: "libraryPackCardPrimary"
-                        theme: card.theme; text: card.checkLocal ? (card.missingArchiveFiles ? "Доп. файлы" : card.gameRunning ? "Игра идёт" : card.playLocal ? "Играть" : card.installLocal ? "Подготовить" : "Проверить") : card.prepared ? "Играть" : "Подготовить"
+                        theme: card.theme; text: card.checkLocal ? (card.missingArchiveFiles ? "Доп. файлы" : card.gameRunning ? "Игра идёт" : (card.playLocal || card.prepareAndPlayLocal) ? "Играть" : card.installLocal ? "Подготовить" : "Проверить") : card.prepared ? "Играть" : "Подготовить"
                         wpfGlyph: !card.checkLocal ? "Play" : ""
                         Accessible.name: card.missingArchiveFiles ? "Недостающие файлы сборки" : text
-                        highlightedAction: true; visible: !card.selected || card.prepared || card.playLocal; enabled: !card.gameRunning && !card.clientBlocked
+                        highlightedAction: true; visible: !card.selected || card.prepared || card.playLocal || card.prepareAndPlayLocal; enabled: !card.gameRunning && !card.clientBlocked
                         readonly property real fullCaptionWidth: Math.ceil(primaryMetrics.advanceWidth(text)) +
                             leftPadding + rightPadding + (wpfGlyph ? 22 : 0)
                         width: Math.min(footer.width, Math.max(108, fullCaptionWidth))

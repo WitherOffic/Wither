@@ -1,0 +1,12 @@
+    {"Forge","1.19.2","43.2.21",7088658,"2f9852a9d0d3a9e1aecd2f32f04f4576038611e09bd05a55986699483197e833",{{
+        {"MC_SLIM","libraries/net/minecraft/client/1.19.2-20220805.130853/client-1.19.2-20220805.130853-slim.jar","e3b8ff5eecc27866148d62971b0e9cfd750a3c2c4cda5b9359df6c687e8ff527",11637719},
+        {"MC_EXTRA","libraries/net/minecraft/client/1.19.2-20220805.130853/client-1.19.2-20220805.130853-extra.jar","b8068935fc7cd142a43decb6ed9aa9efd2e64517a54258fa27f208d674a3a871",10007043},
+        {"MC_SRG","libraries/net/minecraft/client/1.19.2-20220805.130853/client-1.19.2-20220805.130853-srg.jar","844f5333e261c3bf6a4b99c9fa3872e7beb913d087d0d759c08b3a6d236e0179",17332865},
+        {"PATCHED","libraries/net/minecraftforge/forge/1.19.2-43.2.21/forge-1.19.2-43.2.21-client.jar","08084435ef14eb7c3e446ad2188248619625cb683ab4984250505c0315473898",5417583},
+    }}},
+    {"NeoForge","1.21.1","21.1.268",6992416,"6e9da1f350ab34b303ebdec2d446389bd176632d84b61f7ba52eb5a80086c8ff",{{
+        {"MC_SLIM","libraries/net/minecraft/client/1.21.1-20240808.144430/client-1.21.1-20240808.144430-slim.jar","93224371dda52351038d0957e392729e692dce031f55ae29ea4b47d909433a5c",14464635},
+        {"MC_EXTRA","libraries/net/minecraft/client/1.21.1-20240808.144430/client-1.21.1-20240808.144430-extra.jar","fd02f80f4eec9dfaa1714cb62595d013cbac03d52d19dd0623d1922b999c40b7",12372293},
+        {"MC_SRG","libraries/net/minecraft/client/1.21.1-20240808.144430/client-1.21.1-20240808.144430-srg.jar","a649bd3ce77f122d0f83ae1b37b4b303e662470f928b9bee5fbc76580805ffd4",18725656},
+        {"PATCHED","libraries/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-client.jar","374997701b28d3c9374d5dd5fa8bdd96e4143a6786ccba660246b4451a0be23d",5698522},
+    }}},

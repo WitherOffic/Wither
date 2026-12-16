@@ -14,6 +14,7 @@
 #include <memory>
 #include "ownedpackcatalog.h"
 #include "contenttransfer.h"
+#include "archiveversionresolver.h"
 #include "contentdownload.h"
 #include "packmodgraph.h"
 #include "packmodupdate.h"
@@ -45,7 +46,7 @@ class Library final : public QAbstractListModel {
     Q_PROPERTY(bool packExportBusy READ packExportBusy NOTIFY packExportChanged)
     Q_PROPERTY(bool contentImportBusy READ contentImportBusy NOTIFY contentImportChanged)
 public:
-    enum Role { PackId = Qt::UserRole + 1, Name, Minecraft, Loader, LoaderVersion, Memory, Provider, Prepared, Played, Cover, JobStage, JobProgress, JobText, JobBadge };
+    enum Role { PackId = Qt::UserRole + 1, Name, Minecraft, Loader, LoaderVersion, Memory, Provider, Prepared, Played, Cover, JobStage, JobProgress, JobText, JobBadge, ImportKey };
     explicit Library(QObject *parent = nullptr) : QAbstractListModel(parent) {}
     bool load(const QString &path);
     bool setOwnedPath(const QString &path);
@@ -56,6 +57,7 @@ public:
     void enablePackAutomation(WitherScope scope, std::function<bool()> clientIdle,
                               std::function<bool(const QString &)> prepare);
     Q_INVOKABLE void configurePackAutomation(bool prepare, int updateMode);
+    bool takeQueuedPreparation(const QString &id) { const auto normal=autoPrepareQueue_.removeAll(id); return approvedPrepareQueue_.removeAll(id)>0 || normal>0; }
     uint packOfferRevision() const { return packOfferRevision_; }
     Q_INVOKABLE QString dailyPackVersion(const QString &id) const;
     Q_SIGNAL void packOfferChanged();
@@ -63,6 +65,7 @@ public:
     void setPinnedMetadata(PinnedMetadata source) { pinnedMetadata_=std::move(source); }
     bool importPinnedInvite(const QVariantMap &invite);
     QString exactInvitationPack(const QVariantMap &invite) const;
+    void setArchiveVersionResolver(ArchiveVersionResolver source) { archiveVersionResolver_=std::move(source); }
     void setModrinthImportSource(ContentDownload::Source source) { importSource_=std::move(source); }
     bool setModCatalogSource(std::shared_ptr<PackModGraph::Source> metadata,ContentDownload::Source download);
     void enableModUpdates(std::function<bool(const QString &)> editable) { modUpdateEditable_=std::move(editable); }
@@ -81,9 +84,14 @@ public:
     Q_INVOKABLE bool isLocalPackArchive(const QUrl &file) const;
     Q_INVOKABLE bool inspectLocalArchive(const QUrl &file,bool curseOnly);
     Q_INVOKABLE bool cancelArchiveInspection();
-    Q_INVOKABLE bool importInspectedArchive(const QUrl &file,const QString &rename,bool curseOnly,const QString &fingerprint);
+    Q_INVOKABLE bool importOfficialModrinthDrop(const QUrl &file,const QString &rename,const QString &fingerprint,int memoryMiB=4096);
+    Q_INVOKABLE bool importInspectedArchive(const QUrl &file,const QString &rename,bool curseOnly,const QString &fingerprint,int memoryMiB=4096);
     Q_INVOKABLE bool importInspectedRawArchive(const QUrl &file,const QString &rename,const QString &fingerprint,
-        const QString &game,const QString &loader,const QString &build);
+        const QString &game,const QString &loader,const QString &build,int memoryMiB=4096);
+    Q_INVOKABLE bool isLocalPackFolder(const QUrl &folder) const;
+    Q_INVOKABLE QVariantMap previewLocalPackFolder(const QUrl &folder) const;
+    Q_INVOKABLE bool importLocalPackFolder(const QUrl &folder,const QString &rename,const QString &fingerprint,const QString &game,
+        const QString &loader,const QString &build,int memoryMiB);
     bool archiveInspectBusy() const { return bool(archiveInspection_); }
     Q_SIGNAL void archiveInspectChanged();
     Q_SIGNAL void archiveInspected(const QUrl &file,const QVariantMap &data,const QString &error);
@@ -93,10 +101,15 @@ public:
     QString commitFriendPack(const QString &root,const PackShareImport::Prepared &,const QString &rename,int memory);
     Q_INVOKABLE QVariantMap sharedImportStatus() const;
     Q_INVOKABLE bool cancelSharedImport();
-    bool sharedImportBusy() const { return bool(sharedImport_); }
+    Q_PROPERTY(bool archiveImportSlot READ canQueueArchiveImport NOTIFY sharedImportChanged)
+    Q_INVOKABLE bool canQueueArchiveImport() const { return !sharedImport_ && archiveImports_.size() < 2; }
+    Q_INVOKABLE QVariantList archiveImportRows() const;
+    Q_INVOKABLE bool cancelArchiveImport(const QString &key);
+    Q_INVOKABLE bool answerDependencyConsent(const QString &id,bool install);
+    bool sharedImportBusy() const { return bool(sharedImport_) || !archiveImports_.isEmpty(); }
     Q_INVOKABLE bool isPackManifest(const QUrl &file) const;
     Q_INVOKABLE QVariantMap inspectManifest(const QUrl &file);
-    Q_INVOKABLE QString importManifest(const QUrl &file, const QString &fingerprint, const QString &name);
+    Q_INVOKABLE QString importManifest(const QUrl &file, const QString &fingerprint, const QString &name,int memoryMiB=4096);
     Q_INVOKABLE QUrl suggestedManifestFile(const QString &id) const;
     Q_INVOKABLE bool exportPackZip(const QString &id,const QUrl &file);
     struct ShareSource { QString root,id; QJsonObject manifest; };
@@ -185,6 +198,7 @@ public:
     Q_INVOKABLE bool repairPendingFile(const QString &id,const QString &key,const QUrl &file);
     Q_INVOKABLE bool verifyInstalledPendingFiles(const QString &id);
     Q_INVOKABLE bool installPendingFolder(const QString &id,const QUrl &folder);
+    Q_INVOKABLE bool downloadPendingModrinth(const QString &id);
     Q_INVOKABLE bool installPendingFile(const QString &id,const QString &key,const QUrl &file);
     Q_INVOKABLE bool cancelPendingFile(const QString &id);
     bool pendingFileBusy() const { return bool(pending_); }
@@ -195,11 +209,13 @@ public:
     Q_INVOKABLE void runDailyBackups();
     Q_INVOKABLE bool savePackSettingsWithBackups(const QString &id,const QString &name,int memory,int days);
     Q_INVOKABLE bool savePackSettings(const QString &id,const QString &name,int memory);
+    bool replacePackLoaderBuild(const QString &id,const QString &game,const QString &loader,
+                                const QString &expectedBuild,const QString &nextBuild);
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
     QString error() const { return error_; }
-    int count() const { return rowCount(); }
+    int count() const { return static_cast<int>(visible_.size()); }
     int total() const { return static_cast<int>(packs_.size()); }
     Q_INVOKABLE void setFilter(int mode);
     Q_INVOKABLE void setSort(int mode);
@@ -240,6 +256,8 @@ public:
     Q_INVOKABLE bool removePreview(const QString &id, bool deleteFiles=false);
     Q_INVOKABLE bool canTrashPackFiles(const QString &id) const;
     Q_INVOKABLE QStringList packRemovalPaths(const QString &id) const;
+    Q_INVOKABLE bool scanPackStorage(const QString &id);
+    Q_INVOKABLE bool cleanPackStorage(const QString &id, const QVariantList &confirmed);
     Q_INVOKABLE bool removePackPermanently(const QString &id, const QStringList &expected);
     Q_INVOKABLE QString trashPackPath(const QString &id) const;
     Q_INVOKABLE bool coverPreview(const QString &id, const QString &cover);
@@ -273,6 +291,7 @@ public:
     bool packRemovalBusy() const { return bool(removalProgress_); }
     QString jobNotice() const { return jobNotice_; }
 signals:
+    void packStorageScanned(const QString &id,const QVariantMap &report);
     void errorChanged();
     void countChanged();
     void jobsChanged();
@@ -282,6 +301,8 @@ signals:
     void comparisonFinished(const QString &id,const QVariantMap &result);
     void sharedImportChanged();
     void sharedImportFinished(const QString &id,const QString &message);
+    void dependencyConsentRequested(const QString &id,const QString &pack,const QStringList &mods);
+    void dependencyConsentClosed(const QString &id);
     void packExportChanged();
     void packExportFinished(const QString &id,bool ok,const QString &message);
     void contentLabelsReady(const QString &id,quint32 revision,const QVariantMap &labels);
@@ -302,6 +323,7 @@ private:
         int backupDays=0;
         QString archiveFormat;
         int pendingFiles=0;
+        bool switchedRuntime=false;
     };
     std::optional<OwnedPackCatalog> catalog_;
     std::shared_ptr<ContentTransfer> removalProgress_;
@@ -340,10 +362,10 @@ private:
     QString backupId_;
     std::shared_ptr<ContentTransfer> archiveInspection_;
     bool importLocalArchiveImpl(const QUrl &file,const QString &rename,bool curseOnly,const QByteArray &fingerprint,const QVariantMap &invite={},bool catalogue=false,
-        const QString &rawGame={},const QString &rawLoader={},const QString &rawBuild={});
+        const QString &rawGame={},const QString &rawLoader={},const QString &rawBuild={},bool exclusive=false,bool officialDrop=false,int memoryMiB=4096,bool folder=false);
     std::shared_ptr<ContentTransfer> pending_;
     QString pendingId_;
-    bool runPendingFileJob(const QString &id,const QString &key,const QUrl &file,bool verify,bool repair=false,bool rollback=false);
+    bool runPendingFileJob(const QString &id,const QString &key,const QUrl &file,bool verify,bool repair=false,bool rollback=false,bool downloadExact=false);
     QHash<QString,QDateTime> dailyAttempt_;
     QString recoveryId_, recoveryPath_;
     void pumpPackAutomation();
@@ -352,7 +374,7 @@ private:
     std::function<bool()> packClientIdle_;
     std::function<bool(const QString &)> autoPrepareStart_;
     QTimer packAutomationTimer_;
-    QStringList autoPrepareQueue_;
+    QStringList autoPrepareQueue_, approvedPrepareQueue_;
     QHash<QString,qint64> releaseFailures_;
     QHash<QString,QVariantMap> dailyReleaseResults_;
     std::shared_ptr<ContentTransfer> dailyReleaseTask_;
@@ -368,7 +390,11 @@ private:
     QJsonObject releaseInstalled_;
     QVariantMap releaseOffered_;
     std::shared_ptr<ContentTransfer> sharedImport_;
+    struct ArchiveImportJob { QString key, title; std::shared_ptr<ContentTransfer> transfer; };
+    QList<ArchiveImportJob> archiveImports_;
+    QHash<QString,std::shared_ptr<std::atomic_int>> dependencyConsents_;
     ContentDownload::Source importSource_;
+    ArchiveVersionResolver archiveVersionResolver_;
     QString packExportId_;
     std::shared_ptr<ContentTransfer> packExport_;
     std::shared_ptr<ContentTransfer> modrinthSearch_;

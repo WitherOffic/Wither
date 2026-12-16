@@ -124,6 +124,13 @@ CreationVersions::CreationVersions(bool server,bool live,QObject *parent,Source 
 CreationVersions::~CreationVersions() { if(task_) task_->cancel(); }
 
 void CreationVersions::load(const QString &loader,const QString &preferredGame) {
+    loadCatalogue(loader,preferredGame,false);
+}
+void CreationVersions::loadForImport(const QString &loader,const QString &preferredGame) {
+    loadCatalogue(loader,preferredGame,!server_);
+}
+void CreationVersions::loadCatalogue(const QString &loader,const QString &preferredGame,bool archiveImport) {
+    archiveImport_=archiveImport;
     games_.clear(); builds_.clear(); game_.clear(); notice_.clear();
     loader_=allowedFamily(loader,server_) ? loader : QString{};
     if(loader_.isEmpty()) {
@@ -132,21 +139,27 @@ void CreationVersions::load(const QString &loader,const QString &preferredGame) 
         emit changed();
         return;
     }
-    queue({loader_,{},preferredGame});
+    queue({loader_,{},preferredGame,archiveImport_});
+}
+bool CreationVersions::canInstallBuild(const QString &build) const {
+    if(busy_ || game_.isEmpty() || build.isEmpty() || !builds_.contains(build)) return false;
+    if(!forgeFamily(loader_)) return true;
+    return server_ ? ForgeServerPrep::supported(game_,build,loader_) : ForgeClientPrep::launchSupported(game_,build,loader_);
 }
 void CreationVersions::selectGame(const QString &game) {
     if(loader_.isEmpty() || !games_.contains(game) || (game_==game && (busy_ || !builds_.isEmpty() || loader_=="Vanilla"))) return;
     game_=game; builds_.clear(); notice_.clear();
     if(loader_=="Vanilla") { emit changed(); return; }
-    queue({loader_,game_,{}});
+    queue({loader_,game_,{},archiveImport_});
 }
 void CreationVersions::retry() {
     if(loader_.isEmpty()) return;
-    cache_.remove(cacheKey({loader_,game_,{}}));
-    if(games_.isEmpty()) load(loader_,game_);
+    cache_.remove(cacheKey({loader_,game_,{},archiveImport_}));
+    if(forgeFamily(loader_)) cache_.remove(cacheKey({loader_,{},{},archiveImport_}));
+    if(games_.isEmpty()) loadCatalogue(loader_,game_,archiveImport_);
     else if(!game_.isEmpty() && loader_!="Vanilla") {
         builds_.clear(); notice_.clear();
-        queue({loader_,game_,{}});
+        queue({loader_,game_,{},archiveImport_});
     }
 }
 void CreationVersions::cancel() {
@@ -155,7 +168,7 @@ void CreationVersions::cancel() {
     busy_=false;
     emit changed();
 }
-QString CreationVersions::cacheKey(const Request &query) { return query.loader + '/' + query.game; }
+QString CreationVersions::cacheKey(const Request &query) { return query.loader + '/' + query.game + (query.archiveImport ? QStringLiteral("/archive") : QString{}); }
 
 void CreationVersions::queue(Request query) {
     if(task_) task_->cancel();
@@ -170,7 +183,7 @@ void CreationVersions::process() {
     auto query=std::exchange(pending_,std::nullopt).value();
     if(!live_) { apply(query,fixture(query)); return; }
     if(!query.game.isEmpty() && forgeFamily(query.loader)) {
-        const auto catalogue=cache_.constFind(cacheKey({query.loader,{},{}}));
+        const auto catalogue=cache_.constFind(cacheKey({query.loader,{},{},query.archiveImport}));
         if(catalogue!=cache_.cend() && age_.elapsed()-catalogue->observed < CatalogueTtl) {
             apply(query,{catalogue->data.bulkBuilds.value(query.game),{},{}});
             return;
@@ -191,7 +204,7 @@ void CreationVersions::process() {
 }
 
 void CreationVersions::apply(const Request &query,const Result &result) {
-    if(query.loader!=loader_ || (!query.game.isEmpty() && query.game!=game_)) return;
+    if(query.loader!=loader_ || query.archiveImport!=archiveImport_ || (!query.game.isEmpty() && query.game!=game_)) return;
     if(!result.error.isEmpty()) {
         notice_=result.error;
         busy_=false;
@@ -204,11 +217,13 @@ void CreationVersions::apply(const Request &query,const Result &result) {
         if(game_.isEmpty()) notice_=tr("Для этого загрузчика нет поддерживаемых версий Minecraft.");
         else if(loader_!="Vanilla") {
             if(result.bulkBuilds.contains(game_)) builds_=result.bulkBuilds.value(game_);
-            else { queue({loader_,game_,{}}); return; }
+            else { queue({loader_,game_,{},archiveImport_}); return; }
         }
     } else {
         builds_=result.rows;
-        if(builds_.isEmpty()) notice_=tr("Для этой версии Minecraft нет поддерживаемых сборок %1.").arg(loader_);
+        if(builds_.isEmpty()) notice_=query.archiveImport
+            ? tr("Эта версия Minecraft есть в каталоге %1, но Wither пока не умеет устанавливать для неё загрузчик.").arg(loader_)
+            : tr("Для этой версии Minecraft нет поддерживаемых сборок %1.").arg(loader_);
     }
     busy_=false;
     emit changed();
@@ -230,6 +245,16 @@ CreationVersions::Result CreationVersions::fixture(const Request &q) {
     return {};
 }
 
+QString CreationVersions::compatibleArchiveBuild(const QString &game,const QString &loader,const QString &preferred,
+                                                  const ArchiveVersionFilter &accept,ContentTransfer &task) {
+    if(!accept || task.cancelled()) return {};
+    const auto builds=request(false,{loader,game,{}},Source(WitherHttp::publicDocument),task).rows;
+    if(task.cancelled()) return {};
+    if(!preferred.isEmpty() && builds.contains(preferred) && accept(preferred)) return preferred;
+    for(const auto &candidate:builds) if(accept(candidate)) return candidate;
+    return {};
+}
+
 CreationVersions::Result CreationVersions::request(bool server,const Request &q,const Source &source,ContentTransfer &task) {
     const auto unavailable=[&] { return Result{{},{},tr("Официальный каталог %1 недоступен. Попробуй снова.").arg(q.loader=="Vanilla"?"Minecraft":q.loader)}; };
     if(!allowedFamily(q.loader,server) || (!q.game.isEmpty() && !releaseId(q.game)) || task.cancelled()) return unavailable();
@@ -242,20 +267,28 @@ CreationVersions::Result CreationVersions::request(bool server,const Request &q,
         for(const auto &entry:rows) {
             QString game,build;
             if(neo) {
-                const auto parts=entry.split('.');
-                if(parts.size()!=3 || parts.at(2).contains('-')) continue;
-                game="1."+parts.at(0)+(parts.at(1)=="0"?QString{}:"."+parts.at(1));
+                static const QRegularExpression legacy(QStringLiteral(R"(\A([0-9]{2})\.([0-9]{1,3})\.[0-9]{1,6}(?:-beta(?:\.[0-9]+)?)?\z)"));
+                static const QRegularExpression calendar(QStringLiteral(R"(\A(2[6-9]|[3-9][0-9])\.([1-9][0-9]{0,2})\.([0-9]{1,3})\.[0-9]{1,6}(?:-beta(?:\.[0-9]+)?)?\z)"));
+                const auto old=legacy.match(entry), modern=calendar.match(entry);
+                if(modern.hasMatch())
+                    game=modern.captured(1)+"."+modern.captured(2)+(modern.captured(3)=="0"?QString{}:"."+modern.captured(3));
+                else if(old.hasMatch())
+                    game="1."+old.captured(1)+(old.captured(2)=="0"?QString{}:"."+old.captured(2));
+                else continue;
                 build=entry;
             } else {
                 const auto dash=entry.indexOf('-');
                 if(dash<=0) continue;
                 game=entry.left(dash);
                 build=entry.mid(dash+1);
+                static const QRegularExpression forgeBuild(QStringLiteral(R"(\A[0-9]{1,6}(?:\.[0-9]{1,6}){1,4}(?:-[A-Za-z0-9][A-Za-z0-9.-]{0,40})?\z)"));
+                if(!forgeBuild.match(build).hasMatch()) continue;
             }
             if(!releaseId(game) || (!q.game.isEmpty() && game!=q.game)) continue;
             const bool supported=server ? ForgeServerPrep::supported(game,build,q.loader) :
                 ForgeClientPrep::launchSupported(game,build,q.loader);
-            if(supported) groups[game].append(build);
+            // The import selector can show every official version. Installation remains a separate capability.
+            if(supported || q.archiveImport) groups[game].append(build);
         }
         for(auto &builds:groups) { builds.removeDuplicates(); numericNewest(builds); }
         if(!q.game.isEmpty()) return {groups.value(q.game),{},{}};

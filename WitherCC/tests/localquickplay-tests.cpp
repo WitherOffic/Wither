@@ -3,6 +3,9 @@
 #include "../src/library.h"
 #include "../src/minecraftauthcontroller.h"
 #include "minecraftauthfixture.h"
+#include "jarfixture.h"
+#include "../src/packfiles.h"
+#include "../src/packshareruntime.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QThread>
@@ -101,7 +104,14 @@ int javaStub(const QStringList &args) {
             if(QByteArray(line).trimmed()=="stop") return 0;
         return 2;
     }
-    if(!args.contains("fixture.Main") || args.value(args.indexOf("--accessToken")+1)!="fake-minecraft") return 3;
+    const auto access=args.value(args.indexOf("--accessToken")+1);
+    if(!args.contains("fixture.Main")) return 3;
+    if(access=="0") {
+        return args.value(args.indexOf("--username")+1)=="LocalFirstPlay" &&
+            args.contains("--disableMultiplayer") && args.contains("--disableChat") &&
+            writeFile("offline-first-play.ok","offline")?0:3;
+    }
+    if(access!="fake-minecraft") return 3;
     if(QFile::exists("durable.fixture")) {
         if(!writeFile("durable.pid",QByteArray::number(QCoreApplication::applicationPid()))) return 7;
         if(!waitFor([]{return QFile::exists("durable.release");},10000)) return 8;
@@ -140,7 +150,11 @@ int main(int argc,char **argv) {
     if(app.arguments().contains("--commands")) return PlayerChecks::run(tmp,home,true);
     const QString version="1.20.1",profile="local-vanilla-server";
     const auto dir=tmp.filePath(profile);
-    const QByteArray jar="test jar",sound="resource";
+    const bool firstPlay=app.arguments().contains("--first-play");
+    const QByteArray klass=QByteArray::fromHex("cafebabe010012")+"disableMultiplayer"+
+        QByteArray::fromHex("01000b")+"disableChat";
+    const QByteArray jar=firstPlay?JarFixture::jar(klass,"net/minecraft/client/main/Main.class"):QByteArray("test jar");
+    const QByteArray sound="resource";
     const auto sha=[](const QByteArray &data){return QString::fromLatin1(QCryptographicHash::hash(data,QCryptographicHash::Sha1).toHex());};
     const auto ref=[&](const QString &url,const QByteArray &v){return QJsonObject{{"url",url},{"sha1",sha(v)},{"size",v.size()}};};
     const auto index=QJsonDocument(QJsonObject{{"objects",QJsonObject{{"sound",QJsonObject{{"hash",sha(sound)},{"size",sound.size()}}}}}}).toJson();
@@ -148,7 +162,7 @@ int main(int argc,char **argv) {
     asset["id"]="5";
     const auto artifact=ref("https://piston-data.mojang.com/test.jar",jar);
     const auto args=QJsonDocument::fromJson(R"({
-        "jvm":["-cp","${classpath}"],"game":["--accessToken","${auth_access_token}",
+        "jvm":["-cp","${classpath}"],"game":["--accessToken","${auth_access_token}","--uuid","${auth_uuid}","--username","${auth_player_name}",
         {"rules":[{"action":"allow","features":{"is_quick_play_multiplayer":true}}],
          "value":["--quickPlayMultiplayer","${quickPlayMultiplayer}"]}]})").object();
     const auto meta=QJsonDocument(QJsonObject{{"id",version},{"type","release"},{"mainClass","fixture.Main"},
@@ -157,8 +171,10 @@ int main(int argc,char **argv) {
     const auto manifest=QJsonDocument(QJsonObject{{"versions",QJsonArray{QJsonObject{{"id",version},
         {"type","release"},{"url","https://piston-meta.mojang.com/version.json"},{"sha1",sha(meta)}}}}}).toJson();
     std::atomic_bool hold=false;
+    std::atomic_int metadataRequests=0;
     VanillaPrepare::Source source{
         [&](const QUrl &u,qint64,ContentTransfer &task){
+            ++metadataRequests;
             for(int i=0;hold && i<2500 && !task.cancelled();++i) QThread::msleep(5);
             return u.path()=="/version.json"?meta:manifest;
         },
@@ -176,7 +192,9 @@ int main(int argc,char **argv) {
     CHECK(library.setOwnedPath(tmp.filePath("library.json")));
     const auto id=library.addPreviewPack("Local test",version,"Vanilla","","",false);
     CHECK(!id.isEmpty());
-    const auto game=tmp.filePath("instances/"+id+"/game/");
+    const auto instance=PackFiles::instancePath(tmp.path(),id);
+    CHECK(!instance.isEmpty());
+    const auto game=QDir(instance).filePath("game/");
     std::atomic_int calls=0;
     MinecraftAuthController auth(nullptr,[](const QUrl &){return false;},
         [&](MinecraftAuthFixture::Route route,const QByteArray &body,const QByteArray &token,ContentTransfer &t){
@@ -185,13 +203,114 @@ int main(int argc,char **argv) {
     VanillaClientControl client(library,tmp.path(),nullptr,source);
     client.setAuth(&auth);
     client.setLocalServer(&server);
-    CHECK(client.start(id) && waitFor([&]{return !client.busy();}) && client.preparedFiles(id));
+    if(!firstPlay)
+        CHECK(client.start(id) && waitFor([&]{return !client.busy();}) && client.preparedFiles(id));
     CHECK(!client.launchLocal(id,profile) && client.notice().contains("Microsoft"));
     CHECK(!client.localLaunchOptions(profile)["ok"].toBool() &&
           client.localLaunchOptions(profile)["message"].toString().contains("Microsoft"));
     CHECK(MinecraftSessionStore(tmp.path()).save({"1234567890ab4def8123456789ab0123","fake-refresh"}));
     auth.restore();
     CHECK(waitFor([&]{return !auth.busy();}) && calls==6 && auth.nickname()=="FixturePlayer");
+    if(firstPlay) {
+        int onlineLaunches=0;
+        QObject::connect(&client,&VanillaClientControl::gameStarted,&app,[&]{++onlineLaunches;});
+        const auto pack=[&](const QString &name){return library.createPackWithMemory(name,version,"Vanilla",{},4096,false);};
+        const auto mark=[&](const QString &key,const QString &file) {
+            return QDir(PackFiles::instancePath(tmp.path(),key)).filePath("game/"+file);
+        };
+        const auto idle=[&]{return !client.busy() && client.runningId().isEmpty();};
+        const auto online=pack("Online one click");
+        CHECK(!online.isEmpty() && !client.preparedFiles(online) && client.play(online,false));
+        if(!waitFor([&]{return QFileInfo::exists(mark(online,"plain.ok")) && idle();},18000)) {
+            qWarning()<<"online first play"<<client.notice()<<client.preparationError(online)<<client.launchError(online)
+                      <<client.preparedFiles(online)<<client.runningId()<<metadataRequests.load();
+            return 1;
+        }
+        CHECK(client.preparedFiles(online) && onlineLaunches==1);
+
+        const auto importVanilla=[&](const QString &title,bool pending) {
+            using namespace PackShareZip;
+            QJsonArray files;
+            if(pending)
+                files.append(QJsonObject{{"path","config/required.txt"},{"fileSize",3},
+                    {"downloads",QJsonArray{"https://cdn.modrinth.com/fixture.txt"}},
+                    {"hashes",QJsonObject{{"sha512",QString(128,'a')}}}});
+            const QByteArray manifest=QJsonDocument(QJsonObject{{"formatVersion",1},{"game","minecraft"},
+                {"versionId","fixture"},{"name",title},{"dependencies",QJsonObject{{"minecraft",version}}},
+                {"files",files}}).toJson();
+            QByteArray contents,directory;
+            const auto entry=[&](const QByteArray &name,const QByteArray &bytes) {
+                Item item{name,quint32(contents.size()),quint32(bytes.size()),
+                    quint32(crc32(0,reinterpret_cast<const Bytef *>(bytes.constData()),bytes.size()))};
+                contents+=local(item)+bytes;
+                directory+=central(item);
+            };
+            entry("modrinth.index.json",manifest);
+            entry("overrides/options.txt","keep these settings");
+            const auto centralStart=contents.size();
+            contents+=directory;
+            put32(contents,0x06054b50); put16(contents,0); put16(contents,0);
+            put16(contents,2); put16(contents,2); put32(contents,directory.size());
+            put32(contents,centralStart); put16(contents,0);
+            const auto file=tmp.filePath(title+".mrpack");
+            if(!writeFile(file,contents)) return QString{};
+            QString id;
+            const auto completion=QObject::connect(&library,&Library::sharedImportFinished,&app,
+                [&](const QString &key,const QString &){id=key;});
+            const bool imported=library.importLocalArchive(QUrl::fromLocalFile(file),{},false)
+                && waitFor([&]{return !library.sharedImportBusy();},12000);
+            QObject::disconnect(completion);
+            return imported?id:QString{};
+        };
+        const auto vanilla=importVanilla("Vanilla Modrinth pack",false);
+        const auto vanillaPack=library.previewPack(vanilla);
+        CHECK(!vanilla.isEmpty() && vanillaPack.value("loader")=="Vanilla" &&
+              vanillaPack.value("build").toString().isEmpty() && vanillaPack.value("archiveFormat")=="Modrinth" &&
+              vanillaPack.value("pendingFiles")==0 && readFile(mark(vanilla,"options.txt"))=="keep these settings");
+        CHECK(!client.preparedFiles(vanilla) && client.canPrepare(vanilla) && client.play(vanilla,false));
+        CHECK(waitFor([&]{return QFileInfo::exists(mark(vanilla,"plain.ok")) && idle();},12000) &&
+              client.preparedFiles(vanilla) && onlineLaunches==2 &&
+              readFile(mark(vanilla,"options.txt"))=="keep these settings" &&
+              !QFileInfo::exists(mark(vanilla,"versions")));
+        const auto vanillaRuntime=PackShareRuntime::path(PackFiles::instancePath(tmp.path(),vanilla),
+            version,"Vanilla",{},"Modrinth");
+        CHECK(QFileInfo::exists(QDir(vanillaRuntime).filePath("versions/"+version+"/"+version+".jar")));
+        const auto incomplete=importVanilla("Vanilla with missing file",true);
+        const auto requests=metadataRequests.load();
+        CHECK(!incomplete.isEmpty() && library.previewPack(incomplete).value("pendingFiles")==1 &&
+              !client.canPrepare(incomplete) && !client.play(incomplete,false) &&
+              metadataRequests==requests && onlineLaunches==2);
+
+        const auto changed=pack("Do not switch profile");
+        CHECK(!changed.isEmpty());
+        hold=true;
+        CHECK(client.play(changed,false) && client.preparing());
+        client.setOfflineProfile([]{return QStringLiteral("LocalFirstPlay");});
+        client.selectOfflineMode(true);
+        hold=false;
+        CHECK(waitFor(idle,12000) && client.preparedFiles(changed) &&
+            !QFileInfo::exists(mark(changed,"plain.ok")) && !QFileInfo::exists(mark(changed,"offline-first-play.ok")));
+
+        const auto offline=pack("Offline one click");
+        const auto before=metadataRequests.load();
+        CHECK(!offline.isEmpty() && !client.play(offline,false) && !client.busy() && metadataRequests==before);
+        CHECK(client.play(offline,true));
+        if(!waitFor([&]{return QFileInfo::exists(mark(offline,"offline-first-play.ok")) && idle();},18000)) {
+            qWarning()<<"offline first play"<<client.notice()<<client.preparationError(offline)<<client.launchError(offline)
+                      <<client.preparedFiles(offline)<<client.runningId()<<metadataRequests.load();
+            return 1;
+        }
+        CHECK(client.offlineReady(offline) && metadataRequests==before+2 && onlineLaunches==2);
+
+        const auto cancelled=pack("Cancelled first play");
+        CHECK(!cancelled.isEmpty());
+        hold=true;
+        CHECK(client.play(cancelled,true) && client.cancel());
+        hold=false;
+        CHECK(waitFor(idle,12000) && !client.preparedFiles(cancelled) &&
+            !QFileInfo::exists(mark(cancelled,"offline-first-play.ok")));
+        return 0;
+    }
     CHECK(!client.launchLocal(id,profile));
     const auto start=[&]{
         return server.start(false) && waitFor([&]{return server.running() &&
@@ -235,7 +354,7 @@ int main(int argc,char **argv) {
     CHECK(client.launchLocal(id,profile) && auth.signOut());
     hold=false;
     CHECK(waitFor(idle) && client.notice().contains("Microsoft") && started==2 && ended==2 && stop());
-    const auto logs=QDir(tmp.filePath("instances/"+id+"/wither-journals")).entryInfoList({"*.log"},QDir::Files);
+    const auto logs=QDir(QDir(instance).filePath("wither-journals")).entryInfoList({"*.log"},QDir::Files);
     CHECK(logs.size()==2);
     for(const auto &file:logs) {
         const auto text=readFile(file.absoluteFilePath());
@@ -325,7 +444,7 @@ int main(int argc,char **argv) {
         CHECK(waitFor([&]{return !tracker.pending();}) && lease.valid && refreshed==2 &&
               lease.count("/v1/sessions/start")==2 && lease.count("/v1/sessions/end")==2 &&
               lease.rows.last().route=="/v1/sessions/end" && lease.rows.last().body["session_id"].toString().toLatin1()==secondId);
-        const auto durable=QDir(tmp.filePath("instances/"+id+"/wither-journals")).entryInfoList({"*.log"},QDir::Files,QDir::Time);
+        const auto durable=QDir(QDir(instance).filePath("wither-journals")).entryInfoList({"*.log"},QDir::Files,QDir::Time);
         CHECK(durable.size()==3 && readFile(durable.first().absoluteFilePath()).contains("durable output: [REDACTED]"));
     }
     return 0;

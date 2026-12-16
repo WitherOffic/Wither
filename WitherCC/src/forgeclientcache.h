@@ -1,5 +1,6 @@
 #pragma once
 #include "packfiles.h"
+#include "modernclientrecipes.h"
 #include "contenttransfer.h"
 #include <QSaveFile>
 #include <QHash>
@@ -9,6 +10,8 @@ struct Pin { qint64 size=0; QByteArray sha256; };
 // Exact official Maven installer bytes. Forge SHA-256 was computed after
 // verifying published SHA-1 against HTTPS downloads; NeoForge publishes SHA-256.
 inline Pin pin(const QString &game,const QString &build,const QString &family) {
+    if(const auto *recipe=ModernClientRecipes::find(family,game,build))
+        return {recipe->installerSize,recipe->installerSha256};
     static const QHash<QString,Pin> forge{
         {"47.3.0",{6021040,"6018abce95cc058768e365865fd7cf3bd31b5c553231daf885dc385fcd6d875a"}},
         {"47.4.0",{6056587,"f3f57465e2cbdc328193f77ba7f0c94cb64405f31ed556753d9275e8bdc06e2c"}},
@@ -21,6 +24,17 @@ inline Pin pin(const QString &game,const QString &build,const QString &family) {
         {"21.1.168",{6922427,"3595f064166a43fea03177241884178b500bc0da6109b4733e844d5c84b9c7cc"}},
         {"21.1.209",{6953285,"5252312784636b20421a43a75b11c39a65c7e75f9702c12f7dfc2d80eee15c40"}}
     };
+    if(family=="Forge" && game=="1.7.10" && build=="10.13.4.1614-1.7.10")
+        return {3699647,"a5d60757d8b305939233a942d5097fa78816d116ef9082c03066fe669e010c7f"};
+    if(family=="Forge" && game=="1.12.2" && build=="14.23.5.2860")
+        return {4681950,"ea7c33ba95e3993a98d0e9e38168c0759ec323a18675a71d938e1f3f70e6e8e7"};
+    if(family=="Forge" && game=="1.12.2" && build=="14.23.5.2859")
+        return {4681890,"dbba1cd1bf34a4b82148bac50a6150f63ffcb2d5dc7d88a0508c27fdcff15b76"};
+    // Official 40.2.21 installer, published SHA-1 5507eebfe3ca62545419e7aa8ee7b5dc559f0e26.
+    if(family=="Forge" && game=="1.18.2" && build=="40.2.21")
+        return {5019922,"099f3aa2740b4976dd8e5359f566671149dac87796dbc8fb60ad5f94da19ee9a"};
+    if(family=="Forge" && game=="1.18.2" && build=="40.3.9")
+        return {5063498,"3c2e2e9b5d82054376179d778f31c06b94ad7c502b860d0c7e8cfb4639bcd002"};
     if(family=="Forge" && game=="1.20.1") return forge.value(build);
     if(family=="NeoForge" && game=="1.21.1") return neo.value(build);
     return {};

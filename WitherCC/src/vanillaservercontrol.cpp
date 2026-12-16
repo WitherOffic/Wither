@@ -1,3 +1,8 @@
+#include "servercontentzip.h"
+#include "serverpackwiz.h"
+#include "serverpackcreator.h"
+#include "serverprismimport.h"
+#include "importstage.h"
 #include "vanillaservercontrol.h"
 #include "installmeter.h"
 #include <QDesktopServices>
@@ -57,6 +62,13 @@ VanillaServerControl::VanillaServerControl(QString root,QObject *parent,VanillaP
     :QObject(parent),root_(std::move(root)),source_(std::move(source)) {
     setupRestore();
     recoverRestores();
+    if(!root_.isEmpty()) {
+        QStringList formats{".vanilla-", ".wither-server-archive-"};
+#ifdef Q_OS_WIN
+        formats.append({".forge-installer-", ".forge-"});
+#endif
+        ImportStage::recoverAsync(root_, formats);
+    }
     load();
     setupPlayers();
     setupBackup();
@@ -719,6 +731,39 @@ bool VanillaServerControl::prepare(const QString &label,const QString &version,c
     }));
     return true;
 }
+QVariantMap VanillaServerControl::inspectPrism(const QUrl &folder) const {
+    const auto p=ServerPrismImport::inspect(folder);
+    if(!p) return {{"ok",false},{"error",tr("Choose a supported Prism instance folder containing mmc-pack.json.")}};
+    return {{"ok",true},{"game",p->game},{"loader",p->loader},{"build",p->build}};
+}
+bool VanillaServerControl::preparePrism(const QUrl &folder,const QString &label,bool unknown,bool config) {
+    if(root_.isEmpty() || busy() || running()) return false;
+    const auto p=ServerPrismImport::inspect(folder);
+    if(!p) return report(tr("Invalid or unsupported Prism instance."));
+    const auto family=p->loader,version=p->game,build=p->build;
+    const bool forgeInstaller=family=="Forge" || family=="NeoForge";
+    const bool profiled=family=="Fabric" || family=="Quilt";
+    if(profiled && !FabricProfile::safeVersion(build)) return report(tr("Unsupported Prism loader version."));
+    if(forgeInstaller && !ForgeServerPrep::supported(version,build,family))
+        return report(tr("This Prism Forge/NeoForge version is not supported for server preparation."));
+    pendingDir_=newProfilePath();
+    if(pendingDir_.isEmpty()) return report(tr("Could not create a server profile."));
+    pendingName_=label.simplified().left(60);
+    if(pendingName_.isEmpty()) pendingName_=family+" "+version;
+    auto task=std::make_shared<ContentTransfer>();
+    task_=task;
+    report(tr("Preparing a separate server from the Prism instance."));
+    watcher_.setFuture(QtConcurrent::run([dir=pendingDir_,version,task,family,build,forgeInstaller,profiled,
+                                          folder,expected=*p,unknown,config,source=source_,homes=forgeInstaller?javaHomes():QStringList{}]{
+        const VanillaPrepare::ClientExtension content=[&](const QString &stage,int,ContentTransfer &meter) {
+            return ServerPrismImport::transfer(folder,expected,stage,unknown,config,meter);
+        };
+        if(forgeInstaller) return ForgeServerPrep::install(version,build,dir,homes,*task,family,content);
+        return VanillaPrepare::install(VanillaPrepare::Mode::Server,version,dir,source,*task,profiled?build:QString{}, {},
+            family=="Quilt"?FabricProfile::Family::Quilt:FabricProfile::Family::Fabric,content);
+    }));
+    return true;
+}
 QVariantMap VanillaServerControl::modrinthOffer() const {
     if(linkOffer_.archive.isEmpty()) return {};
     return {{"link",linkOffer_.link},{"title",linkOffer_.title},{"release",linkOffer_.release},
@@ -760,17 +805,61 @@ bool VanillaServerControl::importModrinthLink(const QString &url) {
     }));
     return true;
 }
+QVariantMap VanillaServerControl::inspectServerPackCreator(const QUrl &folder) const {
+    if(!folder.isLocalFile() || !folder.host().isEmpty() || folder.hasQuery() || folder.hasFragment())
+        return {{"found",false}};
+    const auto p=ServerPackCreator::inspect(folder.toLocalFile());
+    if(!p) return {{"found",false}};
+    return {{"found",true},{"game",p->game},{"loader",p->loader},{"build",p->build},{"error",p->error}};
+}
+bool VanillaServerControl::prepareContentZip(const QUrl &archive,const QString &label,const QString &version,
+        const QString &family,const QString &build,bool unknown,bool config,bool trustedKubeJs) {
+    if(root_.isEmpty() || busy() || running() || !archive.isLocalFile() || !archive.host().isEmpty() ||
+       archive.hasQuery() || archive.hasFragment() || !FabricProfile::safeVersion(version))return false;
+    const auto path=archive.toLocalFile();
+    const QFileInfo original(path);
+    if(!original.isAbsolute() || path.startsWith("//") || !original.isFile() ||
+       original.suffix().compare("zip",Qt::CaseInsensitive)!=0 || PackFiles::redirected(original) ||
+       !PackFiles::plainDirectoryTree(original.absolutePath()))return report(tr("Choose a local server content ZIP."));
+    const bool forgeInstaller=family=="Forge" || family=="NeoForge";
+    const bool profiled=family=="Fabric" || family=="Quilt";
+    if((!forgeInstaller && !profiled && family!="Vanilla") || ((forgeInstaller || profiled) && !FabricProfile::safeVersion(build)))
+        return report(tr("Select an exact supported Minecraft and loader version."));
+    if(forgeInstaller && !ForgeServerPrep::supported(version,build,family))
+        return report(tr("This Forge/NeoForge version is not supported for server preparation."));
+    pendingDir_=newProfilePath();
+    if(pendingDir_.isEmpty())return report(tr("Could not create a server profile."));
+    pendingName_=label.simplified().left(60);
+    if(pendingName_.isEmpty())pendingName_=original.completeBaseName().simplified().left(60);
+    auto task=std::make_shared<ContentTransfer>();
+    task_=task;
+    report(tr("Preparing a separate server from the selected ZIP."));
+    watcher_.setFuture(QtConcurrent::run([dir=pendingDir_,version,task,family,build,forgeInstaller,profiled,path,
+                                          unknown,config,trustedKubeJs,source=source_,homes=forgeInstaller?javaHomes():QStringList{}]{
+        const VanillaPrepare::ClientExtension content=[&](const QString &stage,int,ContentTransfer &meter) {
+            return ServerContentZip::transfer(path,stage,unknown,config,trustedKubeJs,meter);
+        };
+        if(forgeInstaller)return ForgeServerPrep::install(version,build,dir,homes,*task,family,content);
+        return VanillaPrepare::install(VanillaPrepare::Mode::Server,version,dir,source,*task,profiled?build:QString{}, {},
+            family=="Quilt"?FabricProfile::Family::Quilt:FabricProfile::Family::Fabric,content);
+    }));
+    return true;
+}
 bool VanillaServerControl::importModrinth(const QUrl &archive) {
     if(root_.isEmpty() || busy() || running() || !archive.isLocalFile() ||
        !archive.host().isEmpty() || archive.hasQuery() || archive.hasFragment()) return false;
     const auto path=archive.toLocalFile();
     pendingDir_=newProfilePath();
     if(pendingDir_.isEmpty()) return report(tr("Папка локального сервера недоступна."));
-    pendingName_=QFileInfo(path).completeBaseName().simplified().left(60);
+    const QFileInfo local(path);
+    pendingName_=(local.fileName()=="pack.toml"?local.dir().dirName():local.completeBaseName()).simplified().left(60);
     auto task=std::make_shared<ContentTransfer>();
     task_=task;
     report(tr("Проверяю архив и подготавливаю серверную сборку…"));
     watcher_.setFuture(QtConcurrent::run([dir=pendingDir_,path,task,homes=javaHomes()]{
+        if(QFileInfo(path).fileName()=="pack.toml")
+            return ServerPackwiz::install(path,dir,VanillaPrepare::official(),
+                WitherHttp::downloadAtMost(ServerPackwiz::allowedUrl),*task,homes);
         return ServerMrpack::install(path,dir,VanillaPrepare::official(),WitherHttp::downloadPackFiles(MrpackFiles::allowedUrl),*task,homes);
     }));
     return true;

@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QtEndian>
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <utility>
@@ -33,13 +34,21 @@ inline quint16 u16(const QByteArray &b,qsizetype offset) { return qFromLittleEnd
 inline quint32 u32(const QByteArray &b,qsizetype offset) { return qFromLittleEndian<quint32>(b.constData()+offset); }
 
 struct Member { quint16 method=0, flags=0; quint32 crc=0, compressed=0, plain=0, offset=0; };
-inline QByteArray payload(QFile &file,const QByteArray &name,const Member &m,qint64 directory,quint32 limit=64*1024) {
+inline QByteArray payload(QIODevice &file,const QByteArray &name,const Member &m,qint64 directory,quint32 limit=64*1024) {
     if(m.plain==0 || m.plain>limit || m.compressed==0 || m.compressed>limit ||
        (m.method!=0 && m.method!=Z_DEFLATED) || (m.flags & ~(0x0800|0x000e)) ||
        qint64(m.offset)+30>directory || !file.seek(m.offset)) return {};
     const auto local=file.read(30);
-    if(local.size()!=30 || u32(local,0)!=0x04034b50 || u16(local,6)!=m.flags || u16(local,8)!=m.method ||
+
+    if(local.size()!=30 || u32(local,0)!=0x04034b50 || u16(local,8)!=m.method ||
        u16(local,26)!=name.size()) return {};
+    const auto flagDelta=u16(local,6)^m.flags;
+    // Some legal JAR tools disagree only on the text-encoding flag between
+    // local and central headers. Known ASCII names are identical either way.
+    // Keep rejecting differences in compression, descriptors, encryption, or
+    // ambiguous non-ASCII names, and always verify the exact bytes and CRC.
+    if(flagDelta && (flagDelta!=0x0800 ||
+       !std::all_of(name.cbegin(),name.cend(),[](unsigned char value){return value<=0x7f;}))) return {};
     if(!(m.flags&8) && (u32(local,14)!=m.crc || u32(local,18)!=m.compressed || u32(local,22)!=m.plain)) return {};
     const qint64 at=qint64(m.offset)+30+name.size()+u16(local,28);
     if(at+m.compressed>directory || file.read(name.size())!=name || !file.seek(at)) return {};
@@ -168,7 +177,7 @@ inline Label decodeToml(const QByteArray &bytes) {
 }
 
 template<size_t N>
-inline qint64 readMembers(QFile &file,const std::array<QByteArray,N> &names,std::array<std::optional<Member>,N> &members) {
+inline qint64 readMembers(QIODevice &file,const std::array<QByteArray,N> &names,std::array<std::optional<Member>,N> &members) {
     const qint64 tailAt=qMax<qint64>(0,file.size()-65557);
     if(!file.seek(tailAt)) return -1;
     const auto tail=file.read(65557);
@@ -189,7 +198,7 @@ inline qint64 readMembers(QFile &file,const std::array<QByteArray,N> &names,std:
         const auto next=at+46+size+u16(dir,at+30)+u16(dir,at+32);
         if(next>dir.size() || u16(dir,at+34)!=0) return -1;
         const auto name=QByteArrayView(dir).sliced(at+46,size);
-        for(size_t j=0;j<names.size();++j) if(name==names[j]) {
+        for(size_t j=0;j<names.size();++j) if(!names[j].isEmpty() && name==names[j]) {
             if(members[j]) return -1;
             members[j]=Member{u16(dir,at+10),u16(dir,at+8),u32(dir,at+16),u32(dir,at+20),
                               u32(dir,at+24),u32(dir,at+42)};

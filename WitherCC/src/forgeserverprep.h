@@ -11,7 +11,7 @@ bool verify(const QString &root,const QJsonObject &metadata,const QString &build
 }
 
 namespace ForgeClientPrep {
-struct Profile { QString id,mainClass; QStringList libraries; QJsonObject arguments; bool neo=false; };
+struct Profile { QString id,mainClass; QStringList libraries; QJsonObject arguments; bool neo=false; QStringList classicArguments; };
 std::optional<Profile> resolve(const QString &root,const QString &game,const QString &build,ContentTransfer &task,QString &error,const QString &family=QStringLiteral("Forge"),bool allowNetwork=true,bool *damagedLibrary=nullptr);
 bool cachedInstallerPresent(const QString &root,const QString &game,const QString &build,const QString &family);
 bool launchSupported(const QString &game,const QString &build,const QString &family=QStringLiteral("Forge"));

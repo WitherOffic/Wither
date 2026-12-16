@@ -67,16 +67,17 @@ inline QString executable(const QString &home) {
 #endif
 }
 struct Invocation { QString executable; QStringList arguments; };
-inline Invocation gameInvocationForHost(QString java,QStringList args,bool mac,const QString &arch) {
-    if(mac && arch=="arm64") {
+inline Invocation gameInvocationForHost(QString java,QStringList args,bool mac,const QString &arch,bool translated=false) {
+    const auto flag=MacAppAbi::javaArchFlag(mac,arch,translated);
+    if(!flag.isEmpty()) {
         args.prepend(java);
-        args.prepend("-arm64");
+        args.prepend(flag);
         return {QStringLiteral("/usr/bin/arch"),std::move(args)};
     }
     return {std::move(java),std::move(args)};
 }
 inline Invocation nativeInvocation(QString java,QStringList args) {
-    return gameInvocationForHost(std::move(java),std::move(args),PackReadiness::hostOs()=="osx",PackReadiness::gameArchitecture());
+    return gameInvocationForHost(std::move(java),std::move(args),PackReadiness::hostOs()=="osx",PackReadiness::gameArchitecture(),PackReadiness::macProcessTranslated());
 }
 inline QVariantMap inspect(const QUrl &folder,int required) {
     const auto error=[](const QString &message){return QVariantMap{{"state","unavailable"},{"message",message}};};
@@ -110,7 +111,11 @@ inline QVariantMap inspect(const QUrl &folder,int required) {
     const auto major=matched.hasMatch()?matched.captured(1).toInt():0;
     if(major<1 || major>100) return error(QStringLiteral("Не удалось определить Java из файла release."));
     const auto java=executable(home);
-    const auto candidates=binary(QFileInfo(java));
+    const QFileInfo executableInfo(java);
+#ifdef Q_OS_LINUX
+    if(!executableInfo.isExecutable()) return error(QStringLiteral("У файла Java нет разрешения на запуск."));
+#endif
+    const auto candidates=binary(executableInfo);
     if(candidates.isEmpty()) return error(QStringLiteral("Не удалось проверить исполняемый файл Java для этой системы."));
     const auto host=PackReadiness::gameArchitecture();
     const auto detail=QStringLiteral("Java %1 · %2.").arg(version,candidates.join(", "));

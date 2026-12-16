@@ -1,6 +1,7 @@
 #pragma once
 
 #include "contenttransfer.h"
+#include "archiveversionresolver.h"
 #include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QHash>
@@ -29,7 +30,11 @@ public:
     QString loader() const { return loader_; }
     QString notice() const { return notice_; }
     bool busy() const { return busy_; }
+    static QString compatibleArchiveBuild(const QString &game,const QString &loader,const QString &preferred,
+                                          const ArchiveVersionFilter &accept,ContentTransfer &task);
     Q_INVOKABLE void load(const QString &loader, const QString &preferredGame);
+    Q_INVOKABLE void loadForImport(const QString &loader, const QString &preferredGame);
+    Q_INVOKABLE bool canInstallBuild(const QString &build) const;
     Q_INVOKABLE void selectGame(const QString &game);
     Q_INVOKABLE void retry();
     Q_INVOKABLE void cancel();
@@ -38,11 +43,12 @@ signals:
     void changed();
 
 private:
-    struct Request { QString loader, game, preferredGame; };
+    struct Request { QString loader, game, preferredGame; bool archiveImport=false; };
     struct Result { QStringList rows; QHash<QString, QStringList> bulkBuilds; QString error; };
     struct Cached { Result data; qint64 observed; };
     static Result request(bool server, const Request &, const Source &, ContentTransfer &);
     static Result fixture(const Request &);
+    void loadCatalogue(const QString &loader, const QString &preferredGame, bool archiveImport);
     void queue(Request);
     void process();
     void apply(const Request &, const Result &);
@@ -58,5 +64,5 @@ private:
     std::optional<Request> active_, pending_;
     QStringList games_, builds_;
     QString game_, loader_, notice_;
-    bool busy_=false;
+    bool busy_=false, archiveImport_=false;
 };

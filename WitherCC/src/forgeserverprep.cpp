@@ -1,8 +1,10 @@
 #include "forgeserverprep.h"
 #include "forgeclientcache.h"
+#include "classicforgeprofile.h"
 #include "packreadiness.h"
 #include "serverloader.h"
 #include "localjava.h"
+#include "managedjava.h"
 #include "witherhttp.h"
 #include <QElapsedTimer>
 #include <QBuffer>
@@ -10,6 +12,9 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include "forgeinstallertemp.h"
+#include "forgeinstallerjob.h"
+#include "importstage.h"
+#include <memory>
 
 namespace ForgeServerPrep {
 namespace {
@@ -99,7 +104,7 @@ QString runInstaller(const QString &exe,const QString &installerPath,const QStri
                      const QString &family,ContentTransfer &task) {
     // Destroy the child process before removing only its own JVM scratch.
     const QFileInfo installerDirectory(QFileInfo(installerPath).absolutePath());
-    ForgeInstallerTemp::Scratch scratch(installerDirectory.absolutePath());
+    ForgeInstallerTemp::Scratch scratch(installerDirectory.absoluteFilePath());
     QProcess process;
     auto env=QProcessEnvironment::systemEnvironment();
     for(const auto &key:env.keys()) {
@@ -107,6 +112,7 @@ QString runInstaller(const QString &exe,const QString &installerPath,const QStri
         if(k=="JAVA_TOOL_OPTIONS" || k=="JDK_JAVA_OPTIONS" || k=="_JAVA_OPTIONS" || k=="CLASSPATH" ||
            k.contains("TOKEN") || k.contains("PASSWORD") || k.contains("SECRET")) env.remove(key);
     }
+    JavaGamePath::selectRuntime(env,exe);
     // Java 8/17 Windows launchers may narrow argv, while QProcess sets cwd and
     // environment with Unicode APIs. Rebase only verified private installer paths.
     const auto installerArgument=JavaGamePath::argument(root,installerPath);
@@ -125,17 +131,37 @@ QString runInstaller(const QString &exe,const QString &installerPath,const QStri
     args.append({"-jar",installerArgument,action,targetArgument});
     process.setProcessEnvironment(env);
     process.setWorkingDirectory(root);
-    process.setProcessChannelMode(QProcess::MergedChannels);
+    // Keep distinct inheritable handles when supplying the Windows job handle list.
+    process.setProcessChannelMode(QProcess::SeparateChannels);
 #ifdef Q_OS_MACOS
     if(!LocalJava::binary(QFileInfo(exe)).contains(PackReadiness::gameArchitecture()))
         return QStringLiteral("Для установщика %1 нужна Java архитектуры %2.").arg(family,PackReadiness::gameArchitecture());
 #endif
     const auto launch=LocalJava::nativeInvocation(exe,args);
+#ifdef Q_OS_WIN
+    // Do not launch an uncontained installer: its work directory can
+    // be recovered after abrupt launcher termination.
+    std::unique_ptr<ForgeInstallerJob::Scope> serverJob;
+    if(action=="--installServer" || action=="--installClient") {
+        serverJob=std::make_unique<ForgeInstallerJob::Scope>();
+        if(!serverJob->ready()) return QStringLiteral("Could not contain the Forge installer.");
+        process.setCreateProcessArgumentsModifier([&](QProcess::CreateProcessArguments *call){
+            if(!serverJob->configure(call)) {
+                // Refuse the launch rather than retrying outside the job.
+                call->applicationName=nullptr;
+                call->arguments=nullptr;
+            }
+        });
+    }
+#endif
     process.start(launch.executable,launch.arguments);
+#ifdef Q_OS_WIN
+    process.setCreateProcessArgumentsModifier({});
+#endif
     if(!process.waitForStarted(8000)) return QStringLiteral("Не удалось запустить официальный установщик %1.").arg(family);
     QElapsedTimer clock; clock.start();
     QByteArray tail;
-    auto drain=[&]{tail=(tail+process.readAll()).right(16384);};
+    auto drain=[&]{tail=(tail+process.readAllStandardOutput()+process.readAllStandardError()).right(16384);};
     while(process.state()!=QProcess::NotRunning && clock.elapsed()<240000 && !task.cancelled()) {
         process.waitForFinished(180);drain();
     }
@@ -204,7 +230,11 @@ VanillaPrepare::Result install(const QString &game,const QString &build,const QS
     const auto java=PackReadiness::javaMajor(metadata);
     const auto exe=javaExe(homes,java);
     if(exe.isEmpty()) return fail(QStringLiteral("Для установки %1 нужна Java %2.").arg(family).arg(java));
+#ifdef Q_OS_WIN
+    ImportStage::Directory stage(QDir(dest.absolutePath()).filePath(".forge-XXXXXX"));
+#else
     QTemporaryDir stage(QDir(dest.absolutePath()).filePath(".forge-XXXXXX"));
+#endif
     if(!stage.isValid()) return fail(QStringLiteral("Не удалось создать временную папку Forge."));
     const auto jar=metadata["downloads"].toObject()["server"].toObject();
     const QUrl gameUrl(jar["url"].toString(),QUrl::StrictMode);
@@ -220,7 +250,11 @@ VanillaPrepare::Result install(const QString &game,const QString &build,const QS
     if(!verifyGame(stage.path(),metadata,task)) return task.cancelled()?cancelled():fail(QStringLiteral("Серверный JAR Minecraft не прошёл сверку."));
     // Keep the downloaded installer and its adjacent diagnostic log out of the
     // finished server folder. The JVM working directory below remains the server stage.
+#ifdef Q_OS_WIN
+    ImportStage::Directory installer(QDir(dest.absolutePath()).filePath(".forge-installer-XXXXXX"));
+#else
     QTemporaryDir installer(QDir(dest.absolutePath()).filePath(".forge-installer-XXXXXX"));
+#endif
     if(!installer.isValid() || !PackFiles::plainDirectoryTree(installer.path()))
         return fail(QStringLiteral("Не удалось создать временную папку установщика Forge."));
     const auto installerPath=installer.filePath(family=="NeoForge"?"neoforge-installer.jar":"forge-installer.jar");
@@ -250,7 +284,9 @@ VanillaPrepare::Result install(const QString &game,const QString &build,const QS
        !PackFiles::plainDirectoryTree(dest.absolutePath()) ||
        !QDir(dest.absolutePath()).rename(QFileInfo(stage.path()).fileName(),dest.fileName()))
         return fail(QStringLiteral("Папка сервера уже занята или недоступна."));
+#ifndef Q_OS_WIN
     stage.setAutoRemove(false);
+#endif
     return {{},java,int(files.size())+extraFiles};
 }
 }
@@ -258,7 +294,7 @@ VanillaPrepare::Result install(const QString &game,const QString &build,const QS
 namespace ForgeClientPrep {
 namespace {
 QString shortBuild(const QString &game,const QString &build) {
-    return build.startsWith(game+"-")?build.mid(game.size()+1):build;
+    return ClassicForgeProfile::releaseBuild(game,build);
 }
 QByteArray archiveEntry(QFile &jar,const WorldZip::Layout &layout,const QString &name,ContentTransfer &task) {
     for(const auto &entry:layout.entries) {
@@ -324,6 +360,70 @@ bool verifiedSha256(const QString &root,const QString &relative,const QByteArray
     return size==info.size() && after.size()==info.size() && !PackFiles::redirected(after) &&
            after.lastModified()==info.lastModified() && sha.result().toHex()==digest;
 }
+
+bool classicRelease(const QString &game,const QString &build,const QString &family) {
+    return family=="Forge" && !ClassicForgeProfile::librariesFor(game,build).isEmpty();
+}
+std::optional<ClassicForgeProfile::Plan> classicDocuments(const QString &installer,const QString &game,
+                                                         const QString &build,ContentTransfer &task) {
+    QFile jar(installer);
+    WorldZip::Layout layout;
+    if(!jar.open(QIODevice::ReadOnly) || !WorldZip::inspect(jar,layout,task,false)) return {};
+    const auto count=task.copied.load();
+    const auto profile=archiveEntry(jar,layout,"install_profile.json",task);
+    const auto version=archiveEntry(jar,layout,"version.json",task);
+    task.copied=count;
+    return ClassicForgeProfile::parse(game,build,QJsonDocument::fromJson(profile).object(),
+                                      QJsonDocument::fromJson(version).object());
+}
+bool classicLibraries(const QString &root,const QString &installer,const QString &game,const QString &build,
+                      const ClassicForgeProfile::Plan &plan,ContentTransfer &task,bool preparing,
+                      QStringList &out,QString &error,bool *damaged=nullptr) {
+    const auto pins=ClassicForgeProfile::librariesFor(game,build);
+    if(pins.isEmpty() || !PackFiles::plainDirectoryTree(root)) return false;
+    QFile archive(installer);
+    WorldZip::Layout layout;
+    if(preparing && (!archive.open(QIODevice::ReadOnly) || !WorldZip::inspect(archive,layout,task,false))) return false;
+    const QDir base(root);
+    for(const auto &pin:pins) {
+        const auto relative="libraries/"+pin.path;
+        const QFileInfo target(base.filePath(relative));
+        const auto fail=[&] {
+            if(damaged && !task.cancelled()) *damaged=true;
+            error=QStringLiteral("Classic Forge library is unavailable or failed verification: %1").arg(pin.coordinate);
+            return false;
+        };
+        if(task.cancelled() || !PackReadiness::safeRelative(relative) || PackFiles::redirected(target)) return fail();
+        if(preparing && !target.exists()) {
+            if(!QDir().mkpath(target.absolutePath()) || !PackFiles::plainDirectoryTree(target.absolutePath())) return fail();
+            QFile file(target.absoluteFilePath());
+            if(!file.open(QIODevice::NewOnly|QIODevice::WriteOnly)) return fail();
+            if(pin.source.isEmpty()) {
+                const auto embedded=pin.coordinate==plan.coordinate && !plan.embeddedJar.isEmpty()?
+                    plan.embeddedJar:"maven/"+pin.path;
+                qsizetype found=0;
+                for(const auto &entry:layout.entries) if(entry.path==embedded) {
+                    if(++found!=1 || entry.directory || entry.size!=pin.size) return fail();
+                    qint64 count=0;
+                    if(!WorldZip::extract(archive,file,entry,task,count) || count!=pin.size) return fail();
+                }
+                if(found!=1) return fail();
+            } else {
+                const QUrl expected(pin.source);
+                const auto transport=WitherHttp::download([expected](const QUrl &url){return url==expected;});
+                ContentDownload::Sink sink(file,task,pin.size);
+                if(!transport(expected,pin.size,sink,task) || sink.failed || file.size()!=pin.size) return fail();
+            }
+            if(!file.flush()) return fail();
+            file.close();
+        }
+        if(QFileInfo(target.absoluteFilePath()).size()!=pin.size ||
+           !verifiedSha256(root,relative,pin.sha256.toLatin1(),task)) return fail();
+        out.append(relative);
+    }
+    error.clear();
+    return true;
+}
 QList<QByteArray> neoPins(const QString &build) {
     // Measured on official installers from the verified Mojang input, see evidence/NeoForgeClient-01.
     static const QHash<QString,QByteArray> patched{
@@ -377,6 +477,27 @@ bool verifyFiles(const QString &root,const Documents &docs,const QString &build,
         libs.append(path);
     }
     const auto outputs=docs.processors["data"].toObject();
+    const auto game=docs.version["inheritsFrom"].toString();
+    if(const auto *recipe=ModernClientRecipes::find(family,game,build)) {
+        static const QRegularExpression digest(QStringLiteral(R"(\A'([a-f0-9]{40})'\z)"));
+        for(const auto &output:recipe->outputs) {
+            const QString role=QLatin1String(output.role), expectedPath=QLatin1String(output.path);
+            const auto rel=clientArtifact(outputs[role].toObject()["client"].toString());
+            if(rel!=expectedPath || keys.contains(rel.toCaseFolded()) ||
+               QFileInfo(QDir(root).filePath(rel)).size()!=output.size ||
+               !verifiedSha256(root,rel,output.sha256,task))
+                return fail(QStringLiteral("Verified loader output mismatch: %1.").arg(role));
+            if(family=="Forge" && role!="MC_SRG") {
+                const auto sha=digest.match(outputs[role+"_SHA"].toObject()["client"].toString());
+                if(!sha.hasMatch() || !verify(rel,output.size,sha.captured(1)))
+                    return fail(QStringLiteral("Official Forge output mismatch: %1.").arg(role));
+            } else {
+                keys.insert(rel.toCaseFolded());
+                checks.insert(rel,QJsonObject{{"size",output.size},{"sha256",QString::fromLatin1(output.sha256)}});
+            }
+        }
+        return true;
+    }
     if(family=="NeoForge") {
         const auto pinned=neoPins(build);
         const QStringList generated{"MC_SLIM","MC_EXTRA","MC_SRG","PATCHED"};
@@ -390,6 +511,25 @@ bool verifyFiles(const QString &root,const Documents &docs,const QString &build,
         }
         return true;
     }
+    // Forge publishes hashes for the slim/extra and patched client, but not SRG.
+    // These local recipes have reproducible SHA-256 from the exact pinned
+    // installer and a verified Mojang input, never a hash learned from this install.
+    QString srgPath;
+    QByteArray srgHash;
+    if(family=="Forge" && game=="1.20.1") {
+        srgPath="libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar";
+        srgHash="e2e940fe7ca0a9fba5a5c11ad2cf3e2f7df91bbf51d12af22cdde7af18adc344";
+    } else if(family=="Forge" && game=="1.18.2" && (build=="40.3.9" || build=="40.2.21")) {
+        // Both pinned installers share the same MCP inputs and client
+        // processors through SRG. PATCHED_SHA below is installer-specific.
+        srgPath="libraries/net/minecraft/client/1.18.2-20220404.173914/client-1.18.2-20220404.173914-srg.jar";
+        srgHash="c6cb2530269663ed0d4b9b53815abc521e26b4cc895aef58257763e1ae87a12f";
+    }
+    const auto declaredSrg=clientArtifact(outputs["MC_SRG"].toObject()["client"].toString());
+    if(srgPath.isEmpty() || declaredSrg!=srgPath || !verifiedSha256(root,srgPath,srgHash,task))
+        return fail(QStringLiteral("Forge SRG output did not match the verified recipe."));
+    checks.insert(srgPath,QJsonObject{{"size",QFileInfo(QDir(root).filePath(srgPath)).size()},
+        {"sha256",QString::fromLatin1(srgHash)}});
     for(const auto &key:QStringList{"MC_SLIM","MC_EXTRA","PATCHED"}) {
         const auto rel=clientArtifact(outputs[key].toObject()["client"].toString());
         static const QRegularExpression digest(QStringLiteral(R"(\A'([a-f0-9]{40})'\z)"));
@@ -434,16 +574,16 @@ std::optional<Profile> resolve(const QString &root,const QString &game,const QSt
     // Reconstitute the checked bytes in private scratch; never parse mutable
     // cache bytes directly, and never run the installer during game launch.
     if(!ForgeServerPrep::write(jar,bytes)) return fail(QStringLiteral("Не удалось открыть проверенные файлы загрузчика."));
+    if(classicRelease(game,build,family)) {
+        const auto plan=classicDocuments(jar,game,build,task);
+        if(!plan) return fail(QStringLiteral("Invalid official Classic Forge metadata."));
+        QStringList libraries;
+        if(!classicLibraries(root,jar,game,build,*plan,task,false,libraries,error,damagedLibrary))
+            return fail(error.isEmpty()?QStringLiteral("Classic Forge libraries failed verification."):error);
+        return Profile{plan->versionId,plan->mainClass,libraries,{},false,plan->gameArguments};
+    }
     Documents docs;
     if(!readInstaller(jar,game,build,family,task,docs,error)) return std::nullopt;
-    if(family=="Forge") {
-        // Forge's installer doesn't publish the SRG hash; this exact output
-        // was produced from Mojang's verified 1.20.1 input in ForgeLaunch-01.
-        const auto srg=clientArtifact(docs.processors["data"].toObject()["MC_SRG"].toObject()["client"].toString());
-        if(srg!="libraries/net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar" ||
-           !verifiedSha256(root,srg,"e2e940fe7ca0a9fba5a5c11ad2cf3e2f7df91bbf51d12af22cdde7af18adc344",task))
-            return fail(QStringLiteral("Обработанный клиент Forge не прошёл проверку SHA‑256."));
-    }
     QJsonObject checks;
     QStringList libraries;
     if(!verifyFiles(root,docs,build,family,task,checks,libraries,error,damagedLibrary)) return std::nullopt;
@@ -455,15 +595,18 @@ VanillaPrepare::Result install(const QString &game,const QString &selectedBuild,
                                const VanillaPrepare::Source &source,const QStringList &javaHomes,ContentTransfer &task,const QString &family) {
     const auto build=shortBuild(game,selectedBuild);
     if(!supported(game,selectedBuild,family)) return {QStringLiteral("Эта версия загрузчика клиента пока не поддерживается.")};
-    const int javaRequired=family=="NeoForge"?21:17;
-    const auto exe=ForgeServerPrep::javaExe(javaHomes,javaRequired);
-    if(exe.isEmpty()) return {QStringLiteral("Для установки %1 нужна Java %2.").arg(family).arg(javaRequired)};
     return VanillaPrepare::install(VanillaPrepare::Mode::Client,game,destination,source,task,{},
         [&](const QString &root,int java,ContentTransfer &task)->VanillaPrepare::Result {
         const auto fail=[](const QString &message){return VanillaPrepare::Result{message};};
-        if(java!=javaRequired) return fail(QStringLiteral("Манифест Forge требует несовместимую версию Java."));
+        QString javaError;
+        const auto exe=ManagedJava::ensure(javaHomes,source.javaCacheRoot,java,task,javaError);
+        if(exe.isEmpty()) return fail(javaError);
         const QDir stage(root);
+#ifdef Q_OS_WIN
+        ImportStage::Directory installer(QFileInfo(root).absolutePath()+"/.forge-client-XXXXXX");
+#else
         QTemporaryDir installer(QFileInfo(root).absolutePath()+"/.forge-client-XXXXXX");
+#endif
         if(!installer.isValid()) return fail(QStringLiteral("Не удалось создать временную папку установщика Forge."));
         const auto jarPath=installer.filePath("forge-installer.jar");
         QString error;
@@ -477,6 +620,17 @@ VanillaPrepare::Result install(const QString &game,const QString &selectedBuild,
         if(!error.isEmpty()) return fail(error);
         if(installerBytes.isEmpty() || task.cancelled() || !ForgeServerPrep::write(jarPath,installerBytes))
             return fail(QStringLiteral("Загрузчик не прошёл проверку или не удалось сохранить проверенную копию."));
+        if(classicRelease(game,build,family)) {
+            const auto plan=classicDocuments(jarPath,game,build,task);
+            if(!plan) return fail(QStringLiteral("Invalid official Classic Forge metadata."));
+            QStringList libraries;
+            if(!classicLibraries(root,jarPath,game,build,*plan,task,true,libraries,error))
+                return fail(error.isEmpty()?QStringLiteral("Classic Forge libraries could not be prepared."):error);
+            const QJsonObject marker{{"game",game},{"build",build},{"classic",true}};
+            if(!ForgeServerPrep::write(stage.filePath("wither-forge-client.json"),QJsonDocument(marker).toJson(QJsonDocument::Compact)))
+                return fail(QStringLiteral("Classic Forge preparation could not be recorded."));
+            return {{},java,int(libraries.size())};
+        }
         Documents docs;
         if(!readInstaller(jarPath,game,build,family,task,docs,error)) return fail(error);
         const auto id=docs.version["id"].toString();

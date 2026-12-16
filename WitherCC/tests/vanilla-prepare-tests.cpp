@@ -1,4 +1,7 @@
 #include "../src/vanillaprepare.h"
+#include "../src/offlinelaunch.h"
+#include "jarfixture.h"
+#include <cstdio>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -174,5 +177,87 @@ int main(int argc,char **argv) {
     ContentTransfer wrongDigest;
     if(VanillaPrepare::install(Mode::Server,"1.20.1",root.filePath("wrong-server-digest"),serverPath,wrongDigest).error.isEmpty() ||
        serverReads!=2 || QFileInfo::exists(root.filePath("wrong-server-digest"))) return 27;
+    // Repair the same Minecraft ID from a newer, signed-by-manifest asset index.
+    // As in the launcher transaction, stage separately and reuse only checked old bytes.
+    const QByteArray newResource="revised audio asset";
+    const auto newAssets=QJsonDocument(QJsonObject{{"objects",QJsonObject{
+        {"audio/a.ogg",object},
+        {"audio/b.ogg",QJsonObject{{"hash",sha(newResource)},{"size",newResource.size()}}}}}}).toJson();
+    auto newIndex=spec(assetUrl,newAssets);newIndex["id"]="5";
+    auto refreshed=meta;refreshed["assetIndex"]=newIndex;
+    const auto newMeta=QJsonDocument(refreshed).toJson(QJsonDocument::Compact);
+    const auto newManifest=QJsonDocument(QJsonObject{{"versions",QJsonArray{
+        QJsonObject{{"id","1.20.1"},{"type","release"},{"url",metaUrl},{"sha1",sha(newMeta)}}}}}).toJson(QJsonDocument::Compact);
+    auto staged=source;
+    staged.reuseRuntime=root.filePath("client");
+    staged.document=[&](const QUrl &u,qint64,ContentTransfer &) {
+        return u.toString()==metaUrl?newMeta:newManifest;
+    };
+    int assetReads=0,indexReads=0,unneededReads=0;
+    bool badAsset=false;
+    staged.artifact=[&](const QUrl &u,qint64,QIODevice &sink,ContentTransfer &) {
+        if(u.toString()==assetUrl) {++indexReads;return sink.write(newAssets)==newAssets.size();}
+        if(u.host()=="resources.download.minecraft.net" && u.path().endsWith("/"+sha(newResource))) {
+            ++assetReads;
+            const auto content=badAsset?QByteArray(newResource.size(),'?'):newResource;
+            return sink.write(content)==content.size();
+        }
+        ++unneededReads;
+        return false;
+    };
+    const auto read=[](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly)?file.readAll():QByteArray{};
+    };
+    const QString metadataRel="/versions/1.20.1/1.20.1.json";
+    const auto newAssetRel="/assets/objects/"+sha(newResource).left(2)+"/"+sha(newResource);
+    ContentTransfer refreshTask;
+    const auto prepared=VanillaPrepare::install(Mode::Client,"1.20.1",root.filePath("staged-refresh"),staged,refreshTask);
+    if(!prepared.error.isEmpty() || prepared.files!=5 || prepared.cacheFiles!=3 || assetReads!=1 ||
+       indexReads!=1 || unneededReads || read(root.filePath("staged-refresh"+metadataRel))!=newMeta ||
+       read(root.filePath("staged-refresh"+newAssetRel))!=newResource ||
+       read(root.filePath("client"+metadataRel))!=json || read(root.filePath("client/assets/indexes/5.json"))!=assets)
+        return 28;
+    badAsset=true;
+    ContentTransfer badRefresh;
+    if(VanillaPrepare::install(Mode::Client,"1.20.1",root.filePath("staged-corrupt"),staged,badRefresh).error.isEmpty() ||
+       QFileInfo::exists(root.filePath("staged-corrupt")) || read(root.filePath("client"+metadataRel))!=json ||
+       read(root.filePath("client/assets/indexes/5.json"))!=assets) return 29;
+    auto local=source;
+    local.preflightOfflineClient=true;
+    const auto before=reads;
+    ContentTransfer noFlags;
+    const auto blocked=VanillaPrepare::install(Mode::Client,"1.20.1",root.filePath("no-flags"),local,noFlags);
+    if(blocked.error!=OfflineLaunch::unsupportedMessage() || reads!=before+1 ||
+       QFileInfo::exists(root.filePath("no-flags"))) return 30;
+    broken=true;
+    ContentTransfer badJar;
+    const auto invalid=VanillaPrepare::install(Mode::Client,"1.20.1",root.filePath("bad-jar"),local,badJar);
+    if(invalid.error.isEmpty() || invalid.error==OfflineLaunch::unsupportedMessage() || reads!=before+2 ||
+       QFileInfo::exists(root.filePath("bad-jar"))) return 31;
+    broken=false;
+    const auto offlineJar=JarFixture::jar(QByteArray::fromHex("cafebabe010012")+"disableMultiplayer"+
+        QByteArray::fromHex("01000b")+"disableChat","net/minecraft/client/main/Main.class");
+    auto capable=meta;
+    capable["downloads"]=QJsonObject{{"client",spec(clientUrl,offlineJar)}};
+    const auto capableJson=QJsonDocument(capable).toJson(QJsonDocument::Compact);
+    const auto capableManifest=QJsonDocument(QJsonObject{{"versions",QJsonArray{
+        QJsonObject{{"id","1.20.1"},{"type","release"},{"url",metaUrl},{"sha1",sha(capableJson)}}}}}).toJson();
+    local.document=[&](const QUrl &u,qint64,ContentTransfer &){return u.toString()==metaUrl?capableJson:capableManifest;};
+    int clientReads=0;
+    local.artifact=[&](const QUrl &u,qint64 bytes,QIODevice &sink,ContentTransfer &meter){
+        if(u.toString()!=clientUrl) return source.artifact(u,bytes,sink,meter);
+        ++clientReads;
+        return sink.write(offlineJar)==offlineJar.size();
+    };
+    ContentTransfer good;
+    const auto allowed=VanillaPrepare::install(Mode::Client,"1.20.1",root.filePath("capable"),local,good);
+    if(!allowed.error.isEmpty() || allowed.files!=4 || clientReads!=1 || good.copied!=good.expected ||
+       read(root.filePath("capable/versions/1.20.1/1.20.1.jar"))!=offlineJar) {
+        std::fprintf(stderr,"Offline preflight: %s files=%d reads=%d copied=%lld expected=%lld\n",
+                     qUtf8Printable(allowed.error),allowed.files,clientReads,
+                     static_cast<long long>(good.copied.load()),static_cast<long long>(good.expected.load()));
+        return 32;
+    }
     return 0;
 }

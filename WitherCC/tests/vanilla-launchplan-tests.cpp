@@ -1,5 +1,8 @@
+#include <QOperatingSystemVersion>
+#include "../src/javajvmargfile.h"
 #include "../src/clientcontinue.h"
 #include "../src/vanillalaunchplan.h"
+#include "../src/localjava.h"
 #include "../src/forgeserverprep.h"
 #include "../src/javagamepath.h"
 #include "../src/fabricprofile.h"
@@ -50,6 +53,16 @@ int main(int argc,char **argv) {
         auto missing=docs.forLaunch(tmp.filePath("missing.json"),upstream,true,false);
         if(missing.document) return 74;
     }
+    {
+        const QStringList jvm{"-Xmx4G","-Dcfg=path with spaces","-Dquoted=\"a\\b\"",QString(36000,'x')};
+        const auto payload=JavaJvmArgFile::options(jvm);
+        if(!JavaJvmArgFile::tooLongForWindows("java.exe",jvm) ||
+           JavaJvmArgFile::tooLongForWindows("java.exe",{"@short.args","Main","--accessToken","token"}) ||
+           !payload.startsWith("\"-Xmx4G\"\n\"-Dcfg=path with spaces\"\n\"-Dquoted=\\\"a\\\\b\\\"\"\n") ||
+           payload.contains("--accessToken") || !JavaJvmArgFile::options(jvm,"path with spaces").isEmpty() ||
+           !JavaJvmArgFile::options({"@nested"}).isEmpty() || !JavaJvmArgFile::options({"-Dkey=a\nb"}).isEmpty() ||
+           !JavaJvmArgFile::options({QString(530000,'x')}).isEmpty()) return 98;
+    }
     const auto args=app.arguments();
     const bool real=args.value(1)=="--real-java-probe";
     if(real && args.size()!=4) return 2;
@@ -99,8 +112,75 @@ int main(int argc,char **argv) {
        !put(game+"/libraries/"+nativePath,native)) return 3;
     ContentTransfer t;
     qputenv("JAVA_TOOL_OPTIONS","unexpected");
+    qputenv("JAVA_HOME","inactive-system-java");
+#ifdef Q_OS_LINUX
+    if(!real) {
+        const auto java=LocalJava::executable(home);
+        const auto original=QFileInfo(java).permissions();
+        if(!QFileInfo(java).isExecutable() ||
+           !QFile::setPermissions(java,QFileDevice::ReadOwner|QFileDevice::WriteOwner)) return 115;
+        const auto rejected=LocalJava::inspect(QUrl::fromLocalFile(home),17);
+        ContentTransfer denied;
+        const auto unlaunchable=VanillaLaunch::prepare(game,version,raw,{home},2048,denied);
+        if(!QFile::setPermissions(java,original) || rejected["state"]!="unavailable" ||
+           !unlaunchable.javaExecutable.isEmpty() || unlaunchable.error.isEmpty()) return 116;
+    }
+#endif
     auto ok=VanillaLaunch::prepare(game,version,raw,{home},2048,t);
     if(!ok.error.isEmpty()) {qWarning().noquote()<<ok.error; return 4;}
+    const auto runtimeBin=QDir::toNativeSeparators(QFileInfo(ok.javaExecutable).absolutePath());
+    if(QDir::cleanPath(QDir::fromNativeSeparators(ok.environment.value("JAVA_HOME")))!=QDir::cleanPath(QDir(runtimeBin).absoluteFilePath("..")) ||
+       ok.environment.value("PATH").section(QDir::listSeparator(),0,0)!=runtimeBin ||
+       ok.environment.contains("JAVA_TOOL_OPTIONS")) return 93;
+    {
+        const auto oldWindowsRule=[&](const QString &selector) {
+            auto doc=m;
+            auto args=doc["arguments"].toObject();
+            auto jvm=args["jvm"].toArray();
+            jvm.append(QJsonObject{{"rules",QJsonArray{QJsonObject{{"action","allow"}}}},{"value","-Dwithertest.legacyRule=true"}});
+            jvm.append(QJsonObject{{"rules",QJsonArray{QJsonObject{
+                {"action","allow"},{"os",QJsonObject{{"name","windows"},{"version",selector}}}
+            }}},{"value",QJsonArray{"-Dos.name=Windows 10","-Dos.version=10.0"}}});
+            args["jvm"]=jvm;
+            doc["arguments"]=args;
+            const auto payload=QJsonDocument(doc).toJson();
+            QFile meta(game+"/"+base+".json");
+            if(!meta.open(QIODevice::WriteOnly|QIODevice::Truncate) || meta.write(payload)!=payload.size()) {
+                VanillaLaunch::Plan failed; failed.error="fixture write failed"; return failed;
+            }
+            meta.close();
+            return VanillaLaunch::prepare(game,version,payload,{home},2048,t);
+        };
+        const auto exactOld=oldWindowsRule(QStringLiteral("^10\\."));
+        if(!exactOld.error.isEmpty() || !exactOld.jvm.contains("-Dwithertest.legacyRule=true")) return 107;
+#ifdef Q_OS_WIN
+        if(QOperatingSystemVersion::current().majorVersion()==10 &&
+           (!exactOld.jvm.contains("-Dos.name=Windows 10") || !exactOld.jvm.contains("-Dos.version=10.0"))) return 108;
+#endif
+        if(oldWindowsRule(QStringLiteral(".*")).error.isEmpty()) return 109;
+        QFile restored(game+"/"+base+".json");
+        if(!restored.open(QIODevice::WriteOnly|QIODevice::Truncate) || restored.write(raw)!=raw.size()) return 110;
+    }
+    // Mojang can republish the resource index without changing the release ID or client JAR.
+    auto refreshed=m;
+    auto refreshedIndex=idx;
+    refreshedIndex["sha1"]=sha("new revision of asset index");
+    refreshed["assetIndex"]=refreshedIndex;
+    const auto refreshedRaw=QJsonDocument(refreshed).toJson();
+    const auto mismatch=VanillaLaunch::prepare(game,version,refreshedRaw,{home},2048,t);
+    if(mismatch.error.isEmpty() || !mismatch.damagedManagedFiles || !mismatch.javaExecutable.isEmpty())
+        return 94;
+    QFile unchanged(game+"/"+base+".json");
+    if(!unchanged.open(QIODevice::ReadOnly) || unchanged.readAll()!=raw) return 95;
+    unchanged.close();
+    auto untrusted=refreshed;
+    untrusted["id"]="1.20.2";
+    const auto wrongVersion=VanillaLaunch::prepare(game,version,QJsonDocument(untrusted).toJson(),{home},2048,t);
+    if(wrongVersion.error.isEmpty() || wrongVersion.damagedManagedFiles || !wrongVersion.javaExecutable.isEmpty())
+        return 96;
+    const auto staleOffline=VanillaLaunch::prepare(game,version,refreshedRaw,{home},2048,t,nullptr,{},nullptr,true);
+    if(staleOffline.error.isEmpty() || !staleOffline.damagedManagedFiles || !staleOffline.javaExecutable.isEmpty())
+        return 97;
     const auto versionIndex=ok.game.indexOf("--versionType");
     if(versionIndex<0 || ok.game.value(versionIndex+1)!=QStringLiteral(WITHER_CC_VERSION)) return 25;
     if(ok.multiplayerQuickPlay || ok.appendLocalServer(25565)) return 15;
@@ -131,6 +211,78 @@ int main(int argc,char **argv) {
            classicPlan(officialClassic+" --unexpected 42").error.isEmpty() ||
            classicPlan(officialClassic+" --accessToken ${auth_access_token}").error.isEmpty() ||
            classicPlan(officialClassic,true).error.isEmpty()) return 76;
+
+        const auto oldVersion=QStringLiteral("1.7.10");
+        const auto oldBase=game+"/versions/"+oldVersion+"/"+oldVersion;
+        const auto java8=tmp.filePath("classic java 8");
+        auto original=classic;
+        original["id"]=oldVersion;
+        original["javaVersion"]=QJsonObject{{"majorVersion",8}};
+        original["minecraftArguments"]=QStringLiteral(
+            "--username ${auth_player_name} --version ${version_name} --gameDir ${game_directory} "
+            "--assetsDir ${assets_root} --assetIndex ${assets_index_name} --uuid ${auth_uuid} "
+            "--accessToken ${auth_access_token} --userProperties ${user_properties} --userType ${user_type}");
+        const auto oldMeta=QJsonDocument(original).toJson();
+        if(!put(oldBase+".jar",client) || !put(oldBase+".json",oldMeta) ||
+           !put(java8+"/release","JAVA_VERSION=\"1.8.0_462\"\n") || !QDir().mkpath(java8+"/bin"))
+            return 90;
+#ifdef Q_OS_WIN
+        const auto java8exe=java8+"/bin/java.exe";
+#else
+        const auto java8exe=java8+"/bin/java";
+#endif
+        if(!QFile::copy(app.applicationFilePath(),java8exe)) return 90;
+        ContentTransfer oldTask;
+        const auto oldPlan=VanillaLaunch::prepare(game,oldVersion,oldMeta,{home,java8},2048,oldTask);
+        if(!oldPlan.error.isEmpty() || QDir::cleanPath(oldPlan.javaExecutable)!=QDir::cleanPath(java8exe) ||
+           oldPlan.game.value(oldPlan.game.indexOf("--version")+1)!=oldVersion ||
+           oldPlan.multiplayerQuickPlay || !oldPlan.game.contains("${auth_access_token}")) {
+            qWarning().noquote()<<"1.7.10:" << oldPlan.error;
+            return 91;
+        }
+        if(VanillaLaunch::prepare(game,oldVersion,oldMeta,{home,java8},2048,oldTask,nullptr,{},nullptr,true).error.isEmpty())
+            return 92;
+
+        // Classic Forge uses the verified Mojang client and LaunchWrapper, not an SRG replacement.
+        const QString wrapper="libraries/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar";
+        if(!put(game+"/"+wrapper,"verified by the separate installer resolver")) return 101;
+        auto arguments=oldPlan.game;
+        arguments=original["minecraftArguments"].toString().split(' ',Qt::SkipEmptyParts);
+        arguments.append({"--tweakClass","cpw.mods.fml.common.launcher.FMLTweaker"});
+        ForgeClientPrep::Profile wrapperForge{"1.7.10-Forge10.13.4.1614-1.7.10",
+            "net.minecraft.launchwrapper.Launch",{wrapper},{},false,arguments};
+        const auto wrapperPlan=VanillaLaunch::prepare(game,oldVersion,oldMeta,{home,java8},2048,oldTask,nullptr,{},&wrapperForge);
+        if(!wrapperPlan.error.isEmpty() || wrapperPlan.mainClass!=wrapperForge.mainClass ||
+           !wrapperPlan.classpath.contains(game+"/"+wrapper) || !wrapperPlan.classpath.contains(oldBase+".jar") ||
+           wrapperPlan.game.value(wrapperPlan.game.indexOf("--version")+1)!=wrapperForge.id ||
+           !wrapperPlan.game.contains("cpw.mods.fml.common.launcher.FMLTweaker") ||
+           wrapperPlan.jvm.contains("-p") || !wrapperPlan.game.contains("${auth_access_token}")) {
+            qWarning().noquote()<<"Classic Forge 1.7.10:"<<wrapperPlan.error;
+            return 102;
+        }
+        const auto deniedForge=VanillaLaunch::prepare(game,oldVersion,oldMeta,{home,java8},2048,oldTask,nullptr,{},&wrapperForge,true);
+        if(deniedForge.error.isEmpty() || !deniedForge.javaExecutable.isEmpty()) return 103;
+        auto forge112=classic;
+        forge112["javaVersion"]=QJsonObject{{"majorVersion",8}};
+        forge112["minecraftArguments"]=officialClassic;
+        const auto forge112Meta=QJsonDocument(forge112).toJson();
+        {
+            QFile meta(classicBase+".json");
+            if(!meta.open(QIODevice::WriteOnly|QIODevice::Truncate) || meta.write(forge112Meta)!=forge112Meta.size()) return 105;
+        }
+        auto args112=officialClassic.split(' ',Qt::SkipEmptyParts);
+        args112.removeLast();
+        args112.append({"Forge","--tweakClass","net.minecraftforge.fml.common.launcher.FMLTweaker"});
+        const ForgeClientPrep::Profile wrapper112{"1.12.2-forge-14.23.5.2859",
+            "net.minecraft.launchwrapper.Launch",{wrapper},{},false,args112};
+        const auto plan112=VanillaLaunch::prepare(game,classicVersion,forge112Meta,{home,java8},2048,oldTask,nullptr,{},&wrapper112);
+        if(!plan112.error.isEmpty() || !plan112.classpath.contains(classicBase+".jar") ||
+           !plan112.game.contains("net.minecraftforge.fml.common.launcher.FMLTweaker")) {
+            qWarning().noquote()<<"Classic Forge 1.12.2:"<<plan112.error;
+            return 106;
+        }
+        wrapperForge.mainClass="arbitrary.EntryPoint";
+        if(VanillaLaunch::prepare(game,oldVersion,oldMeta,{home,java8},2048,oldTask,nullptr,{},&wrapperForge).error.isEmpty()) return 104;
 
         const QJsonObject feature{{"action","allow"},{"features",QJsonObject{{"is_quick_play_multiplayer",true}}}};
         const QJsonObject pair{{"rules",QJsonArray{feature}},{"value",QJsonArray{"--quickPlayMultiplayer","${quickPlayMultiplayer}"}}};
@@ -259,6 +411,12 @@ int main(int argc,char **argv) {
         const QString module="libraries/com/wither/module/1/module-1.jar";
         if(!QDir().rename(namedRuntime,namedForge) || !put(namedForge+"/"+module,"fixture module")) return 34;
         {
+            const ForgeClientPrep::Profile neo{"neoforge-21.1.168","cpw.mods.bootstraplauncher.BootstrapLauncher",{module},
+                QJsonObject{{"jvm",QJsonArray{"-p","${library_directory}/com/wither/module/1/module-1.jar"}},
+                            {"game",QJsonArray{"--launchTarget","forgeclient"}}},true};
+            const auto neoPlan=VanillaLaunch::prepare(namedForge,version,raw,{home},2048,t,nullptr,{},&neo);
+            if(!neoPlan.error.isEmpty() || !neoPlan.classpath.contains(namedForge+"/"+module) ||
+               neoPlan.classpath.contains(namedForge+"/"+base+".jar")) return 99;
             const ForgeClientPrep::Profile forge{"1.20.1-forge-47.4.13","cpw.mods.bootstraplauncher.BootstrapLauncher",{module},
                 QJsonObject{{"jvm",QJsonArray{"-p","${library_directory}/com/wither/module/1/module-1.jar",
                     "-DlibraryDirectory=${library_directory}"}},{"game",QJsonArray{"--launchTarget","forgeclient"}}},false};

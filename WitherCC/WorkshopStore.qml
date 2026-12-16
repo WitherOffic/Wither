@@ -11,7 +11,7 @@ QtObject {
     readonly property bool loaded: !live || snapshot.balance !== undefined
     readonly property var catalog: !live ? Catalog.items : (snapshot.items || []).map(row => {
         const artwork = Catalog.items.find(item => item.id === row.id && item.slot === row.slot)
-        return Object.assign({title:artwork?.title || row.id,art:artwork?.art || ""},row)
+        return Object.assign({title:artwork?.title || row.id},row,{art:Catalog.artwork(row.id,row.slot) || row.art || ""})
     })
     // Keep bundled art viewable when the server is unavailable, but never treat it as current inventory or pricing.
     readonly property bool artOnly: live && (!loaded || !catalog.length)

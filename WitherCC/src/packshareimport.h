@@ -1,19 +1,21 @@
 #pragma once
 #include "packsharezip.h"
 #include <QBuffer>
-#include <QTemporaryDir>
+#include "importstage.h"
 #include <memory>
 #include <limits>
 
 namespace PackShareImport {
 struct Prepared {
     QString error;
-    std::shared_ptr<QTemporaryDir> stage;
+    std::shared_ptr<ImportStage::Directory> stage;
     QString name,game,loader,build;
     QString format;
     int pending=0;
     int embedded=0;
     QByteArray fingerprint;
+    bool officialModrinthDownloads=false;
+    QStringList unresolvedMods, versionConflicts;
 };
 inline bool directoryMove(const QString &source,const QString &target) {
     if(!PackFiles::plainDirectoryTree(source) || !PackFiles::plainDirectoryTree(QFileInfo(target).absolutePath())) return false;
@@ -109,7 +111,7 @@ inline Prepared read(const QString &root,const QString &path,const QString &rena
     const QStorageInfo disk(instances);
     if(disk.isValid() && disk.isReady() && disk.bytesAvailable()>=0 && disk.bytesAvailable()<expected+16*1024*1024)
         return fail(QStringLiteral("На диске недостаточно места для импорта ZIP."));
-    auto stage=std::make_shared<QTemporaryDir>(QDir(instances).filePath(".withercc-import-XXXXXX"));
+    auto stage=std::make_shared<ImportStage::Directory>(QDir(instances).filePath(".withercc-import-XXXXXX"));
     if(!stage->isValid() || !QDir(stage->path()).mkpath("instance/game")) return fail(storage);
     const QDir output(stage->filePath("instance/game"));
     qint64 written=0;

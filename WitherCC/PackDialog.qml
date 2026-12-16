@@ -7,6 +7,33 @@ Dialog {
     id: view
     required property var theme
     required property var libraryModel
+    property var versionCatalog: null
+    property var clientControl: null
+    property string loaderBuild: ""
+    readonly property string effectiveLoaderBuild: loader === "Forge" && loaderBuild.startsWith(minecraft + "-")
+        ? loaderBuild.slice(minecraft.length + 1) : loaderBuild
+    property string selectedLoaderBuild: ""
+    property bool confirmLoaderBuild: false
+    readonly property bool loaderCatalogMatches: !!versionCatalog && versionCatalog.loader === loader && versionCatalog.game === minecraft
+    readonly property bool canChangeLoaderBuild: !!clientControl && !running && !libraryModel.readOnly &&
+        ["Forge", "NeoForge", "Fabric", "Quilt"].includes(loader) && libraryModel.previewPack(packId).pendingFiles === 0 &&
+        !clientControl.busy && clientControl.runningId !== packId
+    readonly property var loaderChoices: loaderCatalogMatches && !versionCatalog?.busy
+        ? Array.from(versionCatalog.builds || []).filter(build => versionCatalog.canInstallBuild(build)) : []
+    function openLoaderBuilds() {
+        selectedLoaderBuild = ""; confirmLoaderBuild = false; status = ""
+        if (!canChangeLoaderBuild || !versionCatalog) return
+        versionCatalog.load(loader,minecraft)
+    }
+    function applyLoaderBuild(): bool {
+        if (section !== 5 || !confirmLoaderBuild || !canChangeLoaderBuild || !loaderChoices.includes(selectedLoaderBuild) ||
+            selectedLoaderBuild === effectiveLoaderBuild) return false
+        const ok = clientControl.changeLoaderBuild(packId,minecraft,loader,loaderBuild,selectedLoaderBuild,versionCatalog)
+        status = clientControl.notice
+        confirmLoaderBuild = false
+        if (ok) { loaderBuild = selectedLoaderBuild; selectedLoaderBuild = "" }
+        return ok
+    }
     property int safeRamLimit: 4096
     readonly property int ramLimit: Math.max(512,Math.min(32768,safeRamLimit))
     property string draftName: ""
@@ -159,6 +186,22 @@ Dialog {
         if (!Number.isFinite(n) || n < 512 || n > ramLimit || n !== rounded) return 0
         return rounded
     }
+    function acceptLibraryModDrop(picked, files) {
+        if (!picked.id || !files || !files.length || view.visible) return
+        const destination = picked.id
+        view.packId = destination
+        view.packName = picked.name
+        view.minecraft = picked.game || picked.minecraft
+        view.loader = picked.loader
+        view.memoryMiB = picked.memory || 4096
+        view.running = false
+        view.show("settings")
+        view.section = 1
+        Qt.callLater(() => {
+            if (view.visible && view.packId === destination && view.section === 1)
+                optionsEditor.item?.modsPanel?.beginModDrop(files)
+        })
+    }
     function openGameOptions() {
         confirmOptionsRestore = false; optionSection = ""; optionDraft = ({}); optionBase = ({}); advancedDraft = ({}); advancedBase = ({}); status = ""
         if (!libraryModel.fixtureMode) {
@@ -168,10 +211,15 @@ Dialog {
         mode = "game-options"
     }
     property string status: ""
+    readonly property var navSections: [0,5,1,2,3,4]
     readonly property var nav: ["Основное","Моды","Ресурспаки","Шейдеры","Миры"]
     readonly property var displayed: Content.rowsFor(contentDraft,section,query,0)
-    function show(kind) { draftName=packName; backupDays=libraryModel.previewPack(packId).backupDays || 0; draftBackupDays=backupDays; mode = kind; memoryInMiB = false; draftMemory(memoryMiB); section = 0; query = ""; status = ""; open() }
-    onSectionChanged: query = ""
+    function show(kind) { draftName=packName; const saved=libraryModel.previewPack(packId); loaderBuild=saved.build || ""; backupDays=saved.backupDays || 0; draftBackupDays=backupDays; mode = kind; memoryInMiB = false; draftMemory(memoryMiB); section = 0; query = ""; status = ""; open() }
+    onSectionChanged: {
+        query = ""
+        if (section === 5) openLoaderBuilds()
+        else { confirmLoaderBuild = false; selectedLoaderBuild = "" }
+    }
     modal: true
     closePolicy: Popup.CloseOnEscape
     width: Math.min(mode === "settings" ? 1080 : 660, parent.width - 30)
@@ -302,6 +350,7 @@ Dialog {
         id: detail
         ColumnLayout {
             id: settingsLayout
+            property alias modsPanel: installedPackContent
             spacing: 10
                 Rectangle {
                     visible: view.section === 0 && settingsLayout.height >= 426
@@ -369,7 +418,7 @@ Dialog {
                         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 6
                         spacing: 2
                         Repeater {
-                            model: view.nav
+                            model: [view.nav[0],qsTr("Загрузчик"),...view.nav.slice(1)]
                             delegate: WButton {
                                 required property int index
                                 required property string modelData
@@ -377,13 +426,14 @@ Dialog {
                                 width: detailGrid.columns === 2 ? tabs.width : implicitWidth
                                 implicitHeight: 29
                                 font.pixelSize: 12
-                                theme: view.theme; text: modelData; selected: view.section === index; flatRail: true
+                                theme: view.theme; text: modelData; selected: view.section === view.navSections[index]; flatRail: true
+                                objectName: index === 1 ? "packLoaderTab" : ""
                                 contentItem: RowLayout {
                                     spacing: 5
-                                    LibraryGlyph { name: ["Gear","Cube","Layers","Grid","World"][tab.index]; ink: view.theme[16] }
+                                    LibraryGlyph { name: ["Gear","Cube","Cube","Layers","Grid","World"][tab.index]; ink: view.theme[16] }
                                     Label { Layout.fillWidth: true; text: tab.text; color: view.theme[14] }
                                 }
-                                onClicked: view.section = index
+                                onClicked: view.section = view.navSections[index]
                             }
                         }
                         }
@@ -412,7 +462,7 @@ Dialog {
                         id: settingsBody
                         width: Math.max(0,detailFlick.width - 10)
                         spacing: 6
-                        Head { text: view.nav[view.section]; font.pixelSize: 17 }
+                        Head { text: view.section === 5 ? qsTr("Загрузчик") : (view.nav[view.section] || ""); font.pixelSize: 17 }
                         Plate {
                             visible: view.section === 0
                             Head { text: "Название сборки" }
@@ -499,16 +549,74 @@ Dialog {
                             WButton { visible: true; enabled: view.libraryModel.canUpdatePack(view.packId); text: "Обновления"; theme: view.theme; onClicked: view.requestUpdates(view.packId) }
                             WButton { objectName: "openGameOptions"; visible: view.libraryModel.fixtureMode || (!view.libraryModel.readOnly && !!view.packId); text: "Настройки Minecraft"; theme: view.theme; onClicked: view.openGameOptions() }
                         }
+                        ColumnLayout {
+                            visible: view.section === 5
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Note { text: qsTr("Minecraft %1 • %2 %3").arg(view.minecraft).arg(view.loader).arg(view.loaderBuild || "—") }
+                            Note {
+                                text: view.loader === "Vanilla" ? qsTr("Эта сборка не использует загрузчик модов.") :
+                                    !view.canChangeLoaderBuild ? qsTr("Эту сборку сейчас нельзя изменить. Закрой игру и дождись завершения подготовки или импорта.") :
+                                    qsTr("Можно изменить только версию текущего загрузчика. Миры, моды, конфиги и настройки останутся на месте.")
+                            }
+                            Note {
+                                visible: view.canChangeLoaderBuild && (!view.loaderCatalogMatches || view.versionCatalog.busy || !view.loaderChoices.length)
+                                text: view.versionCatalog?.busy ? qsTr("Загружаю список версий…") :
+                                    (view.versionCatalog?.notice || qsTr("Нет доступных версий для этой сборки."))
+                            }
+                            WpfSettingsChoice {
+                                objectName: "packLoaderBuildChoice"
+                                theme: view.theme
+                                Layout.fillWidth: true
+                                enabled: view.canChangeLoaderBuild && view.loaderChoices.length > 0
+                                model: view.loaderChoices
+                                currentIndex: view.loaderChoices.indexOf(view.selectedLoaderBuild)
+                                displayText: currentIndex < 0 ? qsTr("Выбрать версию") : currentText
+                                onActivated: choice => {
+                                    view.selectedLoaderBuild = view.loaderChoices[choice] || ""
+                                    view.confirmLoaderBuild = false
+                                    view.status = ""
+                                }
+                            }
+                            WButton {
+                                objectName: "requestPackLoaderBuild"
+                                visible: !view.confirmLoaderBuild
+                                enabled: view.canChangeLoaderBuild && view.loaderChoices.includes(view.selectedLoaderBuild) &&
+                                    view.selectedLoaderBuild !== view.effectiveLoaderBuild
+                                text: qsTr("Сменить версию"); theme: view.theme
+                                onClicked: view.confirmLoaderBuild = true
+                            }
+                            Note {
+                                visible: view.confirmLoaderBuild
+                                text: qsTr("Сменить %1 с %2 на %3? При следующем запуске Wither подготовит выбранную версию. Не все моды могут с ней работать.")
+                                    .arg(view.loader).arg(view.loaderBuild).arg(view.selectedLoaderBuild)
+                            }
+                            RowLayout {
+                                visible: view.confirmLoaderBuild
+                                WButton {
+                                    objectName: "confirmPackLoaderBuild"
+                                    enabled: view.canChangeLoaderBuild
+                                    text: qsTr("Подтвердить"); theme: view.theme
+                                    onClicked: view.applyLoaderBuild()
+                                }
+                                WButton {
+                                    text: qsTr("Отмена"); theme: view.theme
+                                    onClicked: view.confirmLoaderBuild = false
+                                }
+                            }
+                            Note { visible: !!view.status; text: view.status }
+                        }
                         Note {
-                            visible: view.running && view.section >= 2
+                            visible: view.running && view.section >= 2 && view.section <= 4
                             text: "Этот раздел станет доступен после закрытия игры. Список модов по-прежнему можно просматривать."
                         }
                         Note { visible: !!view.status && view.section===0; text: view.status }
-                        Note { visible: view.libraryModel.readOnly && view.section>0; text: "Этот список открыт только для чтения. Папки внешних сборок не подключены." }
+                        Note { visible: view.libraryModel.readOnly && view.section>0 && view.section<5; text: "Этот список открыт только для чтения. Папки внешних сборок не подключены." }
                         PackContent {
-                            visible: !view.libraryModel.readOnly && (view.section === 1 || (view.section > 1 && !view.running))
+                            id: installedPackContent
+                            visible: !view.libraryModel.readOnly && (view.section === 1 || (view.section > 1 && view.section <= 4 && !view.running))
                             libraryModel: view.libraryModel; packId: view.packId; packName: view.packName
-                            theme: view.theme; kind: view.section; locked: view.running
+                            theme: view.theme; kind: view.section === 5 ? 1 : view.section; locked: view.running
                             compactList: view.section >= 1 && view.section <= 3
                             panelHeight: detailFlick.height
                             query: view.query; game: view.minecraft; loader: view.loader; draft: view.contentDraft

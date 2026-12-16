@@ -231,6 +231,17 @@ Item {
                     Heading { text: settings.tr("PackSettingsTitle") }
                     Toggle { Layout.fillWidth: true; Layout.topMargin: 6; text: settings.tr("AutoPreparePacksTitle"); checked: prefs.draft.prepare; onClicked: prefs.write("prepare",checked) }
                     Note { text: settings.tr("AutoPreparePacksHint") }
+                    Toggle {
+                        objectName: "settingsSkipMinecraftAccessibilityIntro"
+                        Layout.fillWidth: true; Layout.topMargin: 6
+                        text: settings.words("Сразу открывать меню в новых сборках", "Open the main menu directly in new packs")
+                        checked: prefs.draft.skipMinecraftAccessibilityIntro
+                        onClicked: prefs.write("skipMinecraftAccessibilityIntro",checked)
+                    }
+                    Note {
+                        text: settings.words("Пропускает только вступительный экран Minecraft, если сборка или игрок ещё не задали настройки. Специальные возможности по-прежнему доступны в меню игры.",
+                                             "Skips only Minecraft’s introductory screen if neither the pack nor the player has set options. Accessibility settings remain available in the game menu.")
+                    }
                     TextLine { text: settings.tr("UpdatesTitle"); Layout.topMargin: 6 }
                     Choice { objectName: "settingsPackUpdates"; Accessible.name: settings.tr("UpdatesTitle"); model: [settings.tr("UpdatesManual"),settings.tr("UpdatesOff"),settings.tr("UpdatesDaily")]; currentIndex: prefs.draft.updates; onActivated: i=>prefs.write("updates",i) }
                     Note { text: settings.tr("UpdatesSubtitle") }

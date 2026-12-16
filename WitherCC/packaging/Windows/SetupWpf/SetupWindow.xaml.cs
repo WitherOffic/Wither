@@ -657,7 +657,8 @@ public partial class SetupWindow : Window
             if (SetupEngine.InspectInstalled(paths) != installed)
                 throw new IOException("Установка изменилась. Открой установщик заново.");
             string executable = Path.Combine(installed.Folder, SetupEngine.RemoveExe);
-            Process.Start(new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = installed.Folder })?.Dispose();
+            // The uninstaller must not hold its own installation directory as working directory.
+            Process.Start(new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = Path.GetTempPath() })?.Dispose();
             Close();
         }
         catch (Exception ex) when (Expected(ex)) { Error(ex.Message); }

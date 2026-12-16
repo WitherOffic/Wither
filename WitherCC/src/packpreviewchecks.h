@@ -1,5 +1,7 @@
 #pragma once
 #include "library.h"
+#include "packloaderswitchchecks.h"
+#include "creationversions.h"
 #include "packsharezip.h"
 #include "packshareimport.h"
 #include "vanillaclientcontrol.h"
@@ -17,6 +19,7 @@
 #include <QEventLoop>
 #include <QElapsedTimer>
 #include <QQuickWindow>
+#include <QQuickItem>
 #include <QTimer>
 #include <QTemporaryDir>
 #include <QFile>
@@ -25,6 +28,11 @@
 #include <cstdio>
 
 inline int checkPackPreview(QQuickWindow *window, Library &lib) {
+    if(const int failure=PackLoaderSwitchChecks::run(window)) {
+        std::fprintf(stderr,"loader-switch-gui failure=%d\n",failure);
+        return failure;
+    }
+    std::puts("Loader-switch GUI: exact confirmed build persisted, old runtime blocked, data preserved.");
     auto *entry = window->findChild<QObject *>("packEntry");
     auto *footer = window->findChild<QObject *>("libraryInstallFooter");
     auto *submit = window->findChild<QObject *>("packEntrySubmit");
@@ -95,12 +103,75 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
         if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("manifest-theme-"+QString::number(theme)+".png"))) return 135;
         if(!call(entry,"close") || lib.total()!=0) return 136;
     }
+    const auto confirmImport=[&](int mib) {
+        const auto before=lib.total();
+        if(stage()!="file" || !submit->property("enabled").toBool() || !call(submit,"clicked") ||
+           stage()!="memory" || lib.total()!=before || lib.sharedImportBusy() ||
+           submit->property("text").toString()!=QStringLiteral("Подтвердить")) return false;
+        auto *memory=window->findChild<QObject *>("packEntryMemoryCard");
+        if(!memory || !memory->property("visible").toBool() ||
+           !QMetaObject::invokeMethod(entry,"selectRam",Q_ARG(int,mib)) ||
+           entry->property("selectedRamMiB").toInt()!=mib) return false;
+        return call(submit,"clicked");
+    };
     if(!call(entry,"showEntry") || !click("packEntryLocal") || !archive(path) ||
-        !submit->property("enabled").toBool() || !call(submit,"clicked") || lib.total()!=1 || lib.runningJobs()) return 133;
+        !confirmImport(6144) || lib.total()!=1 || lib.runningJobs()) return 133;
     Library reopened;
     if(!reopened.setOwnedPath(tmp.filePath("catalog.json")) || reopened.total()!=1 ||
        reopened.data(reopened.index(0),Library::Name)!="QML Import" ||
-       reopened.data(reopened.index(0),Library::LoaderVersion)!="0.16.9") return 134;
+       reopened.data(reopened.index(0),Library::LoaderVersion)!="0.16.9" ||
+        reopened.data(reopened.index(0),Library::Memory).toInt()!=6144) return 134;
+    {
+        CreationVersions rawCatalogue(false,false);
+        const auto previousCatalogue=entry->property("versionCatalog");
+        const auto previousSize=window->size();
+        const auto restore=qScopeGuard([&]{
+            call(entry,"close");
+            entry->setProperty("versionCatalog",previousCatalogue);
+            window->resize(previousSize);
+        });
+        entry->setProperty("versionCatalog",QVariant::fromValue(static_cast<QObject *>(&rawCatalogue)));
+        window->resize(800,580);
+        if(!call(entry,"showEntry") || !click("packEntryLocal")) return 245;
+        entry->setProperty("sharedZip",true);
+        entry->setProperty("archiveTitle",QStringLiteral("Fixture without a manifest.zip"));
+        entry->setProperty("archivePreview",QVariantMap{{"format","LocalZip"},{"fingerprint","fixture"},{"embedded",42}});
+        const auto select=[&](const char *id,int index) {
+            auto *choice=window->findChild<QObject *>(id);
+            return choice && QMetaObject::invokeMethod(choice,"activated",Q_ARG(int,index));
+        };
+        wait(80);
+        auto *warning=window->findChild<QObject *>("packEntryRawArchiveMetadataWarning");
+        if(!warning || !warning->property("visible").toBool() || warning->property("text").toString().isEmpty()) return 246;
+        if(submit->property("enabled").toBool() ||
+           !select("packEntryRawLoader",3) || !select("packEntryRawGame",1) ||
+           entry->property("rawGame").toString()!="1.12.2" || submit->property("enabled").toBool() ||
+           !select("packEntryRawBuild",1) || entry->property("rawBuild").toString()!="14.23.5.2859" ||
+           !submit->property("enabled").toBool()) return 246;
+        wait(60);
+        const auto scroll=entry->findChild<QObject *>("packEntryScroll");
+        if(!scroll || scroll->property("contentHeight").toReal()>scroll->property("availableHeight").toReal()+2) {
+            std::fprintf(stderr,"Raw ZIP form scrolls at normal size: content=%.1f available=%.1f\n",
+                scroll?scroll->property("contentHeight").toReal():-1.,scroll?scroll->property("availableHeight").toReal():-1.);
+            return 247;
+        }
+        if(!select("packEntryRawGame",0) || !entry->property("rawBuild").toString().isEmpty() ||
+           submit->property("enabled").toBool() || !select("packEntryRawLoader",1) ||
+           !entry->property("rawGame").toString().isEmpty() ||
+           !entry->property("rawBuild").toString().isEmpty() || submit->property("enabled").toBool()) return 248;
+        if(!call(entry,"close")) return 249;
+        wait(120);
+        if(!entry->property("rawLoader").toString().isEmpty() || rawCatalogue.busy()) return 249;
+    }
+    {
+        auto *page=window->findChild<QObject *>("libraryPage");
+        QVariantList urls;
+        for(int i=0;i<40;++i) urls.append(QUrl::fromLocalFile(path));
+        urls.append(QUrl::fromLocalFile(tmp.filePath("unsupported.rar")));
+        bool accepted=false;
+        if(!page || !QMetaObject::invokeMethod(page,"canDropPacks",Q_RETURN_ARG(bool,accepted),
+                                             Q_ARG(QVariant,QVariant(urls))) || !accepted) return 250;
+    }
     const auto sample=lib.addPreviewPack("ZIP sample","1.21.1","Vanilla","","",false);
     const auto instance=lib.ensurePackFolder(sample);
     const auto game=QDir(instance).filePath("game");
@@ -140,6 +211,16 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
         for(int i=0;i<100 && !done;++i) wait(30);
         return done && !lib.sharedImportBusy() && (success==!importedId.isEmpty()) && !message.isEmpty();
     };
+    // Dropping a recognized ZIP must stop at memory review before starting a job.
+    if(!call(entry,"showEntry") || !click("packEntryLocal")) return 251;
+    entry->setProperty("automaticDrop",true);
+    if(!archive(zip) || !waitPreview()) return 251;
+    for(int i=0;i<50 && stage()!="memory";++i) wait(15);
+    if(stage()!="memory" || lib.sharedImportBusy() || lib.total()!=2 ||
+       submit->property("text").toString()!=QStringLiteral("Подтвердить")) return 252;
+    if(!call(entry,"goBack") || stage()!="file") return 253;
+    wait(180);
+    if(stage()!="file" || lib.sharedImportBusy() || !call(entry,"close")) return 253;
     for(int theme=0;theme<5;++theme) {
         window->setProperty("currentTheme",theme);
         if(!begin(zip)) return 184;
@@ -161,7 +242,7 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
            !alter.flush() || !alter.setFileTime(priorTime,QFileDevice::FileModificationTime)) return 62;
     }
     done=false;
-    if(QFileInfo(changedZip).size()!=priorSize || !call(submit,"clicked") || !finish(false) ||
+    if(QFileInfo(changedZip).size()!=priorSize || !confirmImport(4096) || !finish(false) ||
        !message.contains(QStringLiteral("после предпросмотра")) || entryDirs()!=initial || lib.total()!=2 ||
        !call(entry,"close")) return 63;
 
@@ -172,16 +253,44 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     QSemaphore entered,release;
     auto blocker=QtConcurrent::run([&]{entered.release();release.acquire();});
     entered.acquire();
-    const auto zipQueued = call(submit,"clicked") && lib.sharedImportBusy() && !submit->property("enabled").toBool() &&
-        click("packEntryCancel") && lib.sharedImportStatus().value("cancelling").toBool();
+    // An accepted archive leaves the picker and receives a background library card.
+    // Block the worker so the UI cancellation cannot lose a race to successful import.
+    window->setProperty("currentPage",QStringLiteral("library"));
+    page->setProperty("edition",0);
+    const bool submitted=confirmImport(4096);
+    const auto findVisible=[](auto &&self,QQuickItem *parent,const QString &name)->QQuickItem * {
+        if(!parent || !parent->isVisible()) return nullptr;
+        if(parent->objectName()==name) return parent;
+        for(auto *child:parent->childItems()) if(auto *match=self(self,child,name)) return match;
+        return nullptr;
+    };
+    QQuickItem *cancel=nullptr;
+    auto *pageItem=qobject_cast<QQuickItem *>(page);
+    for(int i=0;i<60 && submitted;++i) {
+        const auto card=findVisible(findVisible,pageItem,QStringLiteral("libraryBackgroundArchive"));
+        cancel=findVisible(findVisible,card,QStringLiteral("libraryCancelInstall"));
+        if(cancel && cancel->isEnabled() && !entry->property("visible").toBool()) break;
+        cancel=nullptr;
+        wait(15);
+    }
+    const auto rows=lib.archiveImportRows();
+    const auto key=rows.size()==1?rows.first().toMap().value("key").toString():QString{};
+    const bool beforeCancel=submitted && !entry->property("visible").toBool() &&
+        page->property("backgroundArchiveActive").toBool() && lib.sharedImportBusy() && !key.isEmpty();
+    const auto zipQueued=beforeCancel && cancel && call(cancel,"clicked") &&
+        lib.sharedImportStatus().value("cancelling").toBool();
     release.release(); blocker.waitForFinished(); pool->setMaxThreadCount(threads);
-    if(!zipQueued || !finish(false) || lib.total()!=2 || entryDirs()!=initial) return 188;
+    if(!zipQueued || !finish(false) || !lib.archiveImportRows().isEmpty() ||
+       lib.total()!=2 || entryDirs()!=initial || entry->property("visible").toBool()) {
+        std::fprintf(stderr,"ZIP background lifecycle failed: submitted=%d beforeCancel=%d cardCancel=%d completed=%d busy=%d\n",
+                     int(submitted),int(beforeCancel),int(zipQueued),int(done),int(lib.sharedImportBusy()));
+        return 188;
+    }
     done=false;
-    if(!call(submit,"clicked") || !finish(false) || !message.contains(QStringLiteral("названием")) ||
-       !entry->property("visible").toBool() || lib.total()!=2 || entryDirs()!=initial) return 189;
-    done=false;
+    if(!begin(zip) || done || lib.sharedImportBusy() || !entry->property("visible").toBool() ||
+       lib.total()!=2 || entryDirs()!=initial) return 189;
     entry->setProperty("packName",QStringLiteral("Restored ZIP"));
-    if(!call(submit,"clicked") || !finish(true) || entry->property("visible").toBool() || lib.total()!=3) return 190;
+    if(!confirmImport(8192) || !finish(true) || entry->property("visible").toBool() || lib.total()!=3) return 190;
     const auto id=importedId;
     const auto copied=QDir(lib.ensurePackFolder(id)).filePath(QStringLiteral("game/config/настройки.toml"));
     QFile delivered(copied);
@@ -200,7 +309,8 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     Library reloaded;
     if(!reloaded.setOwnedPath(tmp.filePath("catalog.json")) ||
        reloaded.previewPack(id).value("name").toString()!="Restored ZIP" ||
-       reloaded.previewPack(id).value("prepared").toBool() || reloaded.previewPack(id).value("archiveFormat")!="Wither") return 194;
+       reloaded.previewPack(id).value("prepared").toBool() || reloaded.previewPack(id).value("archiveFormat")!="Wither" ||
+        reloaded.previewPack(id).value("memory").toInt()!=8192) return 194;
     const auto personalGame=QDir(reloaded.ensurePackFolder(id)).filePath("game");
     const auto portableOnly=[](const QString &game){
         return QDir(game).exists("config") && !QFileInfo::exists(QDir(game).filePath("libraries")) &&
@@ -264,13 +374,13 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
         if(out.write(end)!=end.size() || !out.flush()) return 197;
     }
     done=false;
-    if(!begin(wrongHash) || !call(submit,"clicked") || !finish(false) ||
+    if(!begin(wrongHash) || !confirmImport(4096) || !finish(false) ||
        !message.contains(QStringLiteral("целостности")) || lib.total()!=3 || entryDirs()!=after ||
        !call(entry,"close")) return 198;
     const auto wpf=qEnvironmentVariable("WITHERCC_WPF_SHARE_ZIP");
     if(!wpf.isEmpty()) {
         done=false;
-        if(!begin(wpf) || !call(submit,"clicked") || !finish(true)) {
+        if(!begin(wpf) || !confirmImport(4096) || !finish(true)) {
             std::fprintf(stderr,"WPF import failed: %s\n",qPrintable(message)); return 195;
         }
         QFile settings(QDir(lib.ensurePackFolder(importedId)).filePath(QStringLiteral("game/config/настройки.toml")));
@@ -284,7 +394,7 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     done=false;
     if(!begin(zip)) return 200;
     entry->setProperty("packName",QStringLiteral("Must not be published"));
-    if(!call(submit,"clicked") || !finish(false) || lib.total()!=visibleBefore || entryDirs()!=beforeConflict ||
+    if(!confirmImport(4096) || !finish(false) || lib.total()!=visibleBefore || entryDirs()!=beforeConflict ||
        !lib.openLocalLibrary() || lib.total()!=visibleBefore+1 || !call(entry,"close")) return 200;
     const auto writeExternal=[&](const QString &path,const QList<QPair<QByteArray,QByteArray>> &records) {
         QFile out(path);
@@ -311,7 +421,7 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     const auto suppliedMod=tmp.filePath("runtime-preserve-mod.jar");
     if(!writeExternal(suppliedMod,{{"fabric.mod.json",
         R"({"schemaVersion":1,"id":"runtime_guard","version":"1.0.0","name":"Runtime guard fixture"})"}})) return 230;
-    for(const auto &format:QStringList{"Wither","Prism","LocalZip"}) {
+    for(const auto &format:QStringList{"Wither","Prism","LocalZip","VersionProfile","ModsZip"}) {
         const auto place=tmp.filePath("runtime-mod-"+format);
         const auto catalogPath=QDir(place).filePath("catalog.json");
         const auto packId=QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -335,9 +445,11 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
             QFile f(QDir(localRuntime).filePath(it.key()));
             if(!f.open(QIODevice::WriteOnly|QIODevice::NewOnly) || f.write(it.value())!=it.value().size()) return 232;
         }
-        std::atomic_int upstreamCalls{0};
+        std::atomic_int upstreamCalls{0},artifactCalls{0};
         VanillaPrepare::Source offlineFixture;
         offlineFixture.document=[&](const QUrl &,qint64,ContentTransfer &)->QByteArray {++upstreamCalls;return {};};
+        // A prepared source needs both transports; a failed metadata lookup must never request artifacts.
+        offlineFixture.artifact=[&](const QUrl &,qint64,QIODevice &,ContentTransfer &){++artifactCalls;return false;};
         VanillaClientControl localClient(contentLib,place,nullptr,offlineFixture);
         if(!localClient.preparedFiles(packId) || localClient.canPrepare(packId)) return 233;
         bool imported=false;
@@ -353,7 +465,7 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
         QObject::disconnect(signal);
         if(!imported || !QFileInfo::exists(QDir(localInstance).filePath("game/mods/runtime-preserve-mod.jar")) ||
            !localClient.preparedFiles(packId) || localClient.canPrepare(packId) || localClient.start(packId) ||
-           upstreamCalls.load()!=0) return 235;
+           upstreamCalls.load()!=0 || artifactCalls.load()!=0) return 235;
         for(auto it=expected.cbegin();it!=expected.cend();++it) {
             QFile f(QDir(localRuntime).filePath(it.key()));
             if(!f.open(QIODevice::ReadOnly) || f.readAll()!=it.value()) return 236;
@@ -371,7 +483,7 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
         if(!localClient.start(packId)) return 238;
         repairFinished.exec();
         QFile retained(QDir(localRuntime).filePath("versions/1.21.1/1.21.1.jar"));
-        if(!repairFailed || upstreamCalls.load()!=1 || !retained.open(QIODevice::ReadOnly) ||
+        if(!repairFailed || upstreamCalls.load()!=1 || artifactCalls.load()!=0 || !retained.open(QIODevice::ReadOnly) ||
            retained.readAll()!="client sentinel" || !QFileInfo::exists(marker+".fixture") ||
            !QFileInfo::exists(QDir(localInstance).filePath("game/mods/runtime-preserve-mod.jar"))) return 239;
     }
@@ -401,7 +513,7 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     }
     const auto beforeExternal=lib.total();
     done=false;
-    if(!call(submit,"clicked") || !finish(true) || lib.total()!=beforeExternal+1) return 24;
+    if(!confirmImport(4096) || !finish(true) || lib.total()!=beforeExternal+1) return 24;
     const auto mrId=importedId;
     const auto mrInfo=lib.previewPack(mrId);
     const auto mrRoot=lib.ensurePackFolder(mrId);
@@ -415,7 +527,7 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
        !mrNotes.contains("pending.jar")) return 25;
     if(!call(entry,"showEntry") || !click("packEntryCurse") || !archive(mrpack) || !entry->property("archiveTitle").toString().isEmpty() || !archive(curse) || !entry->property("sharedZip").toBool() || !waitPreview() || !submit->property("enabled").toBool()) return 26;
     done=false;
-    if(!call(submit,"clicked") || !finish(true)) return 27;
+    if(!confirmImport(4096) || !finish(true)) return 27;
     const auto cfId=importedId;
     const auto cfRoot=lib.ensurePackFolder(cfId);
     Library afterArchives;
@@ -434,7 +546,7 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     const auto independent=qEnvironmentVariable("WITHERCC_INDEPENDENT_MRPACK");
     if(!independent.isEmpty()) {
         done=false;
-        if(!begin(independent) || !call(submit,"clicked") || !finish(true) ||
+        if(!begin(independent) || !confirmImport(4096) || !finish(true) ||
            lib.previewPack(importedId).value("loader")!="Quilt" ||
            readExternal(QDir(lib.ensurePackFolder(importedId)).filePath("game/config/compressed.txt"))!=QByteArray(16384,'r')) return 31;
         std::fprintf(stderr,"Independently generated .NET deflated MRPACK imported and checked.\n");
@@ -511,7 +623,7 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     if(!writeExternal(batchPath,{{"modrinth.index.json",batchDoc}})) return 42;
     call(actions,"close");
     done=false;
-    if(!begin(batchPath) || !call(submit,"clicked") || !finish(true)) return 43;
+    if(!begin(batchPath) || !confirmImport(4096) || !finish(true)) return 43;
     const auto batchId=importedId, batchRoot=lib.ensurePackFolder(batchId);
     const auto batchMods=QDir(batchRoot).filePath("game/mods");
     const auto stagedFolder=tmp.filePath("Selected Downloads");

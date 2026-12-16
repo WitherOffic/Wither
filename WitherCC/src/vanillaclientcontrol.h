@@ -23,7 +23,7 @@ class VanillaClientControl final : public QObject {
     Q_PROPERTY(QString runningId READ runningId NOTIFY changed)
     Q_PROPERTY(QString notice READ notice NOTIFY changed)
     Q_PROPERTY(double fraction READ fraction NOTIFY changed)
-    Q_PROPERTY(int revision READ revision NOTIFY changed)
+    Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
 public:
     VanillaClientControl(Library &library, QString root,QObject *parent=nullptr,
                          VanillaPrepare::Source source=VanillaPrepare::official());
@@ -34,12 +34,15 @@ public:
     QString activeId() const {return activeId_;}
     QString runningId() const {return runningId_;}
     void setOfflineProfile(std::function<QString()> profile) { offlineProfile_=std::move(profile); }
+    void setSkipMinecraftAccessibilityIntro(std::function<bool()> choice) { skipMinecraftAccessibilityIntro_=std::move(choice); }
     Q_INVOKABLE void selectOfflineMode(bool active) { offlineSelected_=active; }
     Q_INVOKABLE bool offlineReady(const QString &id) const;
     Q_INVOKABLE bool launchOffline(const QString &id,bool allowMetadata);
     void setAuth(MinecraftAuthController *auth);
     void enableDurableWindows();
     bool mayEditPack(const QString &id) const;
+    Q_INVOKABLE bool changeLoaderBuild(const QString &id,const QString &game,const QString &loader,
+                                      const QString &expectedBuild,const QString &nextBuild,QObject *catalogue);
     bool liveGame() const { return game_.alive(); }
 #ifdef Q_OS_WIN
     bool stopForConfirmedUninstall();
@@ -51,8 +54,9 @@ public:
     Q_INVOKABLE QVariantMap localLaunchOptions(const QString &profile) const;
     Q_INVOKABLE bool launchLocalSelected(const QString &id,const QString &profile,const QString &run,int port);
     Q_INVOKABLE bool preparedFiles(const QString &id) const;
-    Q_INVOKABLE QString preparationError(const QString &id) const { return preparationErrors_.value(id); }
+    Q_INVOKABLE QString preparationError(const QString &id) const;
     Q_INVOKABLE bool launch(const QString &id);
+    Q_INVOKABLE bool play(const QString &id,bool allowOfflineMetadata);
     Q_INVOKABLE QVariantMap resumeOptions(const QString &id) const;
     Q_INVOKABLE bool resume(const QString &id,const QString &token);
     double fraction() const;
@@ -69,20 +73,30 @@ public:
     Q_INVOKABLE bool cancel();
 signals:
     void changed();
+    void revisionChanged();
     void finished(bool ok,int count,int java);
     void gameStarted(const QString &owner,const QString &key,const QString &title);
     void gameEnded();
 private:
+    void notifyReadinessChanged();
     void recoverWindows();
     bool canPrepareRuntime(const QString &id,bool repair) const;
     bool startRuntime(const QString &id,bool repair);
+    struct PlayAfterPreparation {
+        QString id, account, offlineName, instance;
+        QVariantMap fingerprint;
+    };
+    std::optional<PlayAfterPreparation> playAfterPreparation_,repairAfterLaunchError_;
+    QVariantMap playFingerprint(const QString &id) const;
+    void finishPlayPreparation(const PlayAfterPreparation &intent);
     bool durableWindows_=false;
     ClientContinue::Target savedVisit(const QString &id,const QString &account) const;
     bool beginLaunch(const QString &id,const QString &profile,std::optional<LocalStatus::Session> expected={},
-                     ClientContinue::Target quick={},const QString &offline={},bool allowMetadata=false);
+                     ClientContinue::Target quick={},const QString &offline={},bool allowMetadata=false,bool autoRepair=false);
     QString offlineNickname() const;
     QString offlineCache(const QString &id,const QVariantMap &pack) const;
     std::function<QString()> offlineProfile_;
+    std::function<bool()> skipMinecraftAccessibilityIntro_;
     QString launchOfflineName_,launchOfflineCache_;
     QSet<QString> invalidOfflineMetadata_;
     bool runningOffline_=false,offlineSelected_=false;

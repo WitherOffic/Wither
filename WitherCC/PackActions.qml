@@ -10,6 +10,30 @@ Dialog {
     property bool accountCanShare: false
     signal shareToFriend(string id,string name)
     objectName: "packActions"
+    property var storageReport: ({})
+    property bool storageBusy: false
+    property bool storageConfirm: false
+    function storageSize(bytes) {
+        if (bytes < 1024) return qsTr("%1 B").arg(bytes)
+        if (bytes < 1048576) return qsTr("%1 KiB").arg((bytes / 1024).toFixed(1))
+        if (bytes < 1073741824) return qsTr("%1 MiB").arg((bytes / 1048576).toFixed(1))
+        return qsTr("%1 GiB").arg((bytes / 1073741824).toFixed(1))
+    }
+    function refreshStorage() {
+        storageConfirm = false
+        storageReport = ({})
+        storageBusy = libraryModel.scanPackStorage(packId)
+        if (!storageBusy) status = qsTr("Cannot scan this pack.")
+    }
+    Connections {
+        target: view.libraryModel
+        function onPackStorageScanned(id, report) {
+            if (view.mode === "storage" && view.packId === id) {
+                view.storageReport = report
+                view.storageBusy = false
+            }
+        }
+    }
     property string mode: "restore"
     property string packId: ""
     property string packName: ""
@@ -388,6 +412,7 @@ Dialog {
         diffFilter = 0; comparisonFile = ""; comparisonZip = ""; comparisonResult = ({}); comparisonState = ({}); copyName = libraryModel.suggestCloneName(id); copyWorlds = false; launchCopy = false; syncClone()
         syncExport(); syncBackup(); refreshBackups(); historyFilter = 0; refreshHistory(); pendingIndex = 0; pendingKey = ""; repairKey = ""; repairSource = ""; showRepairPoints = false; rollbackKey = ""; repairPointIndex = 0; refreshPending(); curseQuery = ""; curseData = kind === "curseFiles" ? libraryModel.cursePackFiles(id) : ({})
         open()
+        if (kind === "storage") refreshStorage()
         if (kind === "readiness") {
             checkingReadiness=false; readiness=({}); inspectedJava=({})
             readinessFileKey=""; readinessFileNote=""; restoringReadinessFile=false; damagedPath=""; damagedCopy=""
@@ -404,6 +429,7 @@ Dialog {
         return true
     }
     function submit() {
+        if (mode === "storage") { close(); return }
         if (mode === "readiness") { if (!checkingReadiness) close(); return }
         if (mode === "localHistory" || mode === "pendingFiles" || mode === "curseFiles") { if (!addingPending) close(); return }
         if (mode === "restore" && !libraryModel.fixtureMode) {
@@ -632,6 +658,42 @@ Dialog {
         ColumnLayout {
             width: Math.max(0,scroll.availableWidth)
             spacing: 9
+
+            ColumnLayout {
+                visible: view.mode === "storage"
+                Layout.fillWidth: true
+                Heading { text: qsTr("Disk usage: %1").arg(view.packName); Layout.fillWidth: true }
+                Note { visible: view.storageBusy; text: qsTr("Measuring files…"); Layout.fillWidth: true }
+                Repeater {
+                    model: view.mode === "storage" && !view.storageBusy && view.storageReport.saves !== undefined ?
+                            [["saves",qsTr("Worlds")],["mods",qsTr("Mods")],["screenshots",qsTr("Screenshots")],["cache",qsTr("Game cache (not deleted)")]] : []
+                    delegate: Note {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        text: modelData[1] + ": " + view.storageSize(Number(view.storageReport[modelData[0]] || 0))
+                    }
+                }
+                Note { visible: !!view.storageReport.partial; text: qsTr("Estimate is partial: a directory was too large, unavailable, or redirected."); Layout.fillWidth: true }
+                Note {
+                    visible: !view.storageBusy && view.storageReport.saves !== undefined
+                    text: Qt.platform.os !== "windows" ? qsTr("Disk usage is available. Catalogue cleanup is currently supported only on Windows.") : (view.storageReport.candidates || []).length ?
+                              qsTr("Eligible in the shared launcher catalogue cache (more than two days old): %1").arg(
+                                  Array.from(view.storageReport.candidates).map(x => x.name + " (" + view.storageSize(Number(x.bytes)) + ")").join(", ")) :
+                              qsTr("No safely removable catalogue files found. Worlds, mods, screenshots and game cache are never deleted here.")
+                    Layout.fillWidth: true
+                }
+                Button {
+                    visible: (view.storageReport.candidates || []).length > 0
+                    enabled: !view.storageBusy && !libraryModel.readOnly && !view.fixtureRunning
+                    text: view.storageConfirm ? qsTr("Confirm: remove listed catalogue files") : qsTr("Clean stale catalogue cache")
+                    onClicked: {
+                        if (!view.storageConfirm) { view.storageConfirm = true; return }
+                        const ok = libraryModel.cleanPackStorage(view.packId, view.storageReport.candidates)
+                        view.status = ok ? libraryModel.jobNotice : qsTr("Cleanup skipped. Close running games or wait for launcher operations.")
+                        view.refreshStorage()
+                    }
+                }
+            }
             ColumnLayout {
                 visible: view.mode === "curseFiles"
                 Layout.fillWidth: true; spacing: 9

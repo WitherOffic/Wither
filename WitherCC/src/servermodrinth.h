@@ -1,4 +1,5 @@
 #pragma once
+#include "importstage.h"
 #include "servermodrinthoffer.h"
 #include "modpackcatalog.h"
 #include "servermrpack.h"
@@ -61,7 +62,7 @@ inline VanillaPrepare::Result install(const Offer &offer,const QString &dest,con
     if(offer.archive.isEmpty() || !archiveDownload || target.exists() || PackFiles::redirected(target) ||
        !PackFiles::plainDirectoryTree(target.absolutePath()))
         return fail(QStringLiteral("Нужны проверенный выпуск и новая папка сервера."));
-    QTemporaryDir buffer(QDir(target.absolutePath()).filePath(".wither-server-archive-XXXXXX"));
+    ImportStage::Directory buffer(QDir(target.absolutePath()).filePath(".wither-server-archive-XXXXXX"));
     if(!buffer.isValid()) return fail(QStringLiteral("Не удалось создать временную папку."));
     const auto path=buffer.filePath("server.mrpack");
     task.expected=offer.size;task.copied=0;

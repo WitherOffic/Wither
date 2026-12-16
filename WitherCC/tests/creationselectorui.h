@@ -8,7 +8,7 @@ inline int run(QQuickWindow *window) {
     auto activate=[&](const char *name,int i){ auto *o=find(name); return o && QMetaObject::invokeMethod(o,"activated",Q_ARG(int,i)); };
     if(!QMetaObject::invokeMethod(window,"openServerSettings")) return 1;
     auto *entry=find("serverEntryDialog");
-    if(!entry || !QMetaObject::invokeMethod(entry,"showMode",Q_ARG(QVariant,QVariant("create")))) return 2;
+    if(!entry || !QMetaObject::invokeMethod(entry,"showMode",Q_ARG(QString,QStringLiteral("create")))) return 2;
     wait(180);
     if(!find("serverCreateMinecraft") || !entry->property("exactSelection").toBool()) return 3;
     if(!activate("serverCreateLoader",4)) return 4; // Fabric in offline test order

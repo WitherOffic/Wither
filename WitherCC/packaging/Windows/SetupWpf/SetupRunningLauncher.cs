@@ -27,14 +27,17 @@ internal static class SetupRunningLauncher
         }
         ct.ThrowIfCancellationRequested();
 
-        // The managed Qt wrapper owns the mutex; terminating that wrapper does not
-        // close the Qt process or any active game. Never use legacy forced kill on it.
-        if (SetupEngine.IsBridgeImage(FileVersionInfo.GetVersionInfo(launcher)))
-            throw new IOException("Wither ещё работает. Заверши игру или сервер, сохрани настройки и выйди из Wither через трей.");
-
-        EventWaitHandle? request = null;
-        try { request = EventWaitHandle.OpenExisting(LauncherInstallLocation.MaintenanceEvent(installed.Id)); }
-        catch (WaitHandleCannotBeOpenedException) { /* Older launchers do not expose this event. */ }
+        // The bridge owns the mutex. It must remain alive until its verified Qt child exits.
+        bool managedBridge = SetupEngine.IsBridgeImage(FileVersionInfo.GetVersionInfo(launcher));
+        EventWaitHandle? TryOpen(string name)
+        {
+            try { return EventWaitHandle.OpenExisting(name); }
+            catch (WaitHandleCannotBeOpenedException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+        EventWaitHandle? request = managedBridge && allowForce
+            ? TryOpen(@"Local\Wither.Setup.ForceClose." + installed.Id) : null;
+        request ??= TryOpen(LauncherInstallLocation.MaintenanceEvent(installed.Id));
 
         if (request is not null)
         {
@@ -42,7 +45,8 @@ internal static class SetupRunningLauncher
             {
                 // Wither can consume a signal while temporarily busy, so resend at a bounded cadence.
                 // Keep waiting on the original process handle even if the user opens a new Wither.
-                for (int attempt = 0; attempt < 8; attempt++)
+                // A managed force request may close a game and wait for an owned server to save.
+                for (int attempt = 0; attempt < (managedBridge ? (allowForce ? 44 : 12) : 8); attempt++)
                 {
                     ct.ThrowIfCancellationRequested();
                     if (owner.HasExited) return;
@@ -53,6 +57,8 @@ internal static class SetupRunningLauncher
         }
 
         if (owner.HasExited) return;
+        if (managedBridge)
+            throw new IOException("Wither не завершил работу. Установщик не трогал файлы. Сохрани данные и выйди из Wither через трей, затем повтори.");
         if (!allowForce)
             throw new IOException(request is null
                 ? "Этот Wither не поддерживает безопасное закрытие из установщика. Выйди через трей или выбери «Обновить принудительно»."

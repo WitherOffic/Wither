@@ -362,7 +362,10 @@ internal static partial class SetupEngine
                 CheckInstallIntent(InspectInstalled(f), options);
                 // Verify payload and active-server state before sending a shutdown request.
                 SetupPayload.Verify();
-                RequireStoppedServers(f.Data);
+                // An updated managed bridge can stop its own local server gracefully.
+                // InstallLocked rechecks all server receipts before changing any files.
+                if (!options.Force || !IsBridgeImage(FileVersionInfo.GetVersionInfo(Path.Combine(expected.Folder, Exe))))
+                    RequireStoppedServers(f.Data);
                 report?.Report(new(2, "Закрываем установленный Wither…"));
                 SetupRunningLauncher.Close(f, expected, options.Force, () =>
                 {

@@ -219,7 +219,7 @@ ColumnLayout {
                         Image { id: ownFace; objectName: "ownProfileSkin"; anchors.centerIn: parent; width: page.worn["1"]==="founder-frame" ? parent.width*.73 : parent.width; height: width; source: page.selectedSkin?.face || ""; fillMode: Image.PreserveAspectFit; smooth: false; visible: status===Image.Ready }
                         LibraryGlyph { anchors.centerIn: parent; visible: !ownFace.visible; name: "Players"; width: 27; height: 27; ink: page.theme[16] }
                         WorkshopArt { anchors.fill: parent; asset: String(page.portraitFrame) }
-                        RankBadge { logicalEdge: 122; anchors.fill: parent; visible: page.worn["1"]==="founder-frame"; creatorFrame: true; level: 1 }
+                        RankBadge { logicalEdge: 122; anchors.fill: parent; visible: page.worn["1"]==="founder-frame" && !String(page.portraitFrame); creatorFrame: true; level: 1 }
                     }
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 0

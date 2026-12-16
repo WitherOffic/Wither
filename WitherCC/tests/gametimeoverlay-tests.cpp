@@ -2,6 +2,8 @@
 #include <QGuiApplication>
 #include <QDir>
 #include <QDebug>
+#include <QElapsedTimer>
+#include <QThread>
 #include <windows.h>
 
 #define CHECK(test) do { if(!(test)) {qWarning()<<"Overlay check failed:"<<__LINE__<<#test; return 1;} } while(false)
@@ -56,9 +58,38 @@ int main(int argc,char **argv) {
     const auto expected=GameTimeOverlay::placement({pt.x,pt.y,client.right-client.left,client.bottom-client.top},
         int(GetDpiForWindow(h)),"00:00:00");
     CHECK(expected==QRect(actual.left,actual.top,actual.right-actual.left,actual.bottom-actual.top));
+    const auto badgeRect=[&] {
+        RECT r{};
+        GetWindowRect(badge,&r);
+        return QRect(r.left,r.top,r.right-r.left,r.bottom-r.top);
+    };
+    const auto text=[&] {
+        wchar_t title[128]{};
+        GetWindowTextW(badge,title,128);
+        return QString::fromWCharArray(title).section(' ',-1);
+    };
+    const auto waitFor=[&](auto predicate,int timeout) {
+        QElapsedTimer wait;
+        wait.start();
+        while(!predicate() && wait.elapsed()<timeout) {
+            app.processEvents();
+            QThread::msleep(5);
+        }
+        return predicate();
+    };
+    // Inject no foreground or timer refresh: native tracking must beat the 1 s text tick.
+    CHECK(SetWindowPos(h,nullptr,x+91,y+67,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER));
+    CHECK(waitFor([&]{return badgeRect()==expected.translated(91,67);},450));
+    CHECK(waitFor([&]{return text()=="00:00:01";},1600));
+    CHECK(selected->seconds==0); // Display time advanced without changing a receipt.
     selected->seconds=7350;
     overlay.refresh();
     CHECK(IsWindowVisible(badge));
+    CHECK(text()=="02:02:30");
+    selected->seconds=7340; // A stale receipt must not make the display rewind.
+    overlay.refresh();
+    CHECK(text()=="02:02:30");
+    CHECK(waitFor([&]{return text()=="02:02:31";},2200));
     foreground=nullptr;
     overlay.refresh();
     CHECK(!IsWindowVisible(badge));

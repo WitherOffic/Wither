@@ -1,8 +1,12 @@
+#include "managedjava.h"
 #include "vanillaprepare.h"
+#include "offlinelaunch.h"
 #include "fabricprofile.h"
 #include "packreadiness.h"
 #include "witherhttp.h"
 #include <QTemporaryDir>
+#include "importstage.h"
+#include <memory>
 #include <QThreadPool>
 #include <QMutex>
 #include <QLockFile>
@@ -138,6 +142,14 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
     if(raw.isEmpty()) return fail(metadataError);
     const auto v=QJsonDocument::fromJson(raw).object();
     const int java=PackReadiness::javaMajor(v);
+    if(mode==Mode::Client && !source.javaCacheRoot.isEmpty()) {
+        QString javaError;
+        if(ManagedJava::ensure(source.javaHomes,source.javaCacheRoot,java,task,javaError).isEmpty())
+            return task.cancelled()?stopped():fail(javaError);
+        // Download progress starts afresh for Minecraft files, after Java is ready.
+        task.expected=0;
+        task.copied=0;
+    }
     const auto versionPath="versions/"+version+"/"+version;
     QMap<QString,File> files;
     qint64 bytes=0;
@@ -196,11 +208,23 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
             server?FabricProfile::Side::Server:FabricProfile::Side::Client,family);
         if(!fabricProfile) return task.cancelled()?stopped():fail(error);
     }
-    QTemporaryDir stage(QDir(target.absolutePath()).filePath(".vanilla-XXXXXX"));
-    if(!stage.isValid()) return fail(QStringLiteral("Не удалось создать временную папку."));
+    const auto stageTemplate=QDir(target.absolutePath()).filePath(".vanilla-XXXXXX");
+#ifdef Q_OS_WIN
+    // Forge's installer child is contained in the launcher-lifetime job.
+    const bool managedStage=true;
+#else
+    // Forge install extensions may use a child process on POSIX.
+    const bool managedStage=server || !extension;
+#endif
+    const auto trackedStage=managedStage?std::make_unique<ImportStage::Directory>(stageTemplate):nullptr;
+    const auto nativeStage=managedStage?nullptr:std::make_unique<QTemporaryDir>(stageTemplate);
+    const auto stagingValid=managedStage?trackedStage->isValid():nativeStage->isValid();
+    const auto stagePath=managedStage?trackedStage->path():nativeStage->path();
+    const auto stageFile=[&](const QString &relative){return QDir(stagePath).filePath(relative);};
+    if(!stagingValid) return fail(QStringLiteral("Не удалось создать временную папку."));
     task.expected=bytes;
     task.copied=0;
-    const auto base=stage.path();
+    const auto base=stagePath;
     const bool caching=!server && !source.cacheRoot.isEmpty() && ensurePlainChild(source.cacheRoot);
     std::atomic_int cacheHits{0};
     const auto fetch=[&](const File &f,const ContentDownload::Source &download) -> QString {
@@ -262,6 +286,27 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         if(!entry.isEmpty()) remember(shard,entry,path,f,task);
         return {};
     };
+    // Fail a legacy local Play before downloading the asset index, thousands
+    // of assets, libraries, or running any loader installer. Retain this JAR
+    // in the inventory so post-installer integrity checks still include it.
+    QString preflightPath;
+    if(!server && source.preflightOfflineClient) {
+        preflightPath=versionPath+".jar";
+        const auto client=files.value(preflightPath.toCaseFolded());
+        task.downloading=true;
+        const auto error=fetch(client,source.artifact);
+        task.downloading=false;
+        if(task.cancelled()) return stopped();
+        if(!error.isEmpty()) return fail(error);
+        // ZIP inspection reports extracted class bytes through the same meter.
+        // Keep cancellation live but restore download progress before resuming.
+        const auto downloaded=task.copied.load();
+        const bool supported=OfflineLaunch::flags(stageFile(preflightPath),task);
+        task.copied=downloaded;
+        task.expected=bytes;
+        if(task.cancelled()) return stopped();
+        if(!supported) return fail(OfflineLaunch::unsupportedMessage());
+    }
     int indexCount=0;
     if(!server) {
         const auto indexFile=files.take(indexPath.toCaseFolded());
@@ -313,6 +358,7 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
                 while(!task.cancelled() && !failed.load()) {
                     const auto n=next.fetch_add(1);
                     if(n>=queue.size()) break;
+                    if(queue.at(n).path==preflightPath) continue;
                     const auto err=fetch(queue.at(n),download);
                     if(!err.isEmpty()) {
                         QMutexLocker hold(&lock);
@@ -325,6 +371,7 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         pool.waitForDone();
     } else {
         for(const auto &f:queue) {
+            if(f.path==preflightPath) continue;
             fetchError=fetch(f,source.artifact);
             if(!fetchError.isEmpty()) break;
         }
@@ -333,7 +380,7 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
     if(task.cancelled()) return stopped();
     if(!fetchError.isEmpty()) return fail(fetchError);
     const auto save=[&](const QString &path,const QByteArray &data) {
-        const auto full=stage.filePath(path);
+        const auto full=stageFile(path);
         if(!QDir().mkpath(QFileInfo(full).absolutePath())) return false;
         QFile file(full);
         return file.open(QIODevice::WriteOnly|QIODevice::NewOnly) && file.write(data)==data.size() && file.flush();
@@ -358,7 +405,7 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         const auto unchanged=[&](const File &f) {
             return PackReadiness::check(base,f.path,f.bytes,f.hash,budget,task)==PackReadiness::Match;
         };
-        QFile localVersion(stage.filePath(versionPath+".json"));
+        QFile localVersion(stageFile(versionPath+".json"));
         const QFileInfo localInfo(localVersion);
         if(PackFiles::redirected(localInfo) || !PackFiles::plainDirectoryTree(localInfo.absolutePath()) ||
            localInfo.size()!=raw.size() || !localVersion.open(QIODevice::ReadOnly) ||
@@ -379,8 +426,8 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
     if(!task.beginCommit()) return stopped();
     const QFileInfo now(destination);
     if(now.exists() || PackFiles::redirected(now) || !PackFiles::plainDirectoryTree(now.absolutePath()) ||
-       !QDir(now.absolutePath()).rename(QFileInfo(stage.path()).fileName(),now.fileName()))
+       !QDir(now.absolutePath()).rename(QFileInfo(stagePath).fileName(),now.fileName()))
         return fail(QStringLiteral("Папка назначения уже занята или недоступна."));
-    stage.setAutoRemove(false);
+    if(nativeStage) nativeStage->setAutoRemove(false);
     return {{},java,int(files.size())+indexCount+fabricFiles,cacheHits.load()};
 }

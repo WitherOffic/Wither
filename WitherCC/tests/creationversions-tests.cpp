@@ -58,6 +58,28 @@ int fake() {
     });
     quilt.load("Quilt","1.21.1");
     if(!settle(quilt) || !quilt.games().isEmpty() || quilt.notice().isEmpty()) return 8;
+    CreationVersions imports(false,true,nullptr,[](const QUrl &url,qint64,ContentTransfer &)->QByteArray {
+        if(url.host()=="maven.minecraftforge.net") return R"(<metadata><versioning><versions>
+          <version>1.20.1-47.4.0</version><version>1.19.2-43.4.0</version><version>1.12.2-14.23.5.2860</version>
+          <version>1.21-pre1-99.0.0</version></versions></versioning></metadata>)";
+        if(url.host()=="maven.neoforged.net") return R"(<metadata><versioning><versions>
+          <version>21.1.209</version><version>21.0.10-beta</version><version>26.1.0.5-beta</version>
+          <version>26.1.1.2</version><version>26.1.0.0-alpha.2+snapshot-1</version></versions></versioning></metadata>)";
+        return {};
+    });
+    imports.loadForImport("Forge","1.19.2");
+    if(!settle(imports) || imports.game()!="1.19.2" || imports.games()!=QStringList({"1.20.1","1.19.2","1.12.2"}) || !imports.builds().contains("43.4.0") || imports.canInstallBuild("43.4.0")) return 9;
+    // Selecting a listed but unsupported combination must not offer an installer.
+    imports.selectGame("1.20.1");
+    if(!settle(imports) || !imports.canInstallBuild("47.4.0")) return 10;
+    imports.selectGame("1.19.2");
+    if(!settle(imports) || !imports.builds().contains("43.4.0") || imports.canInstallBuild("43.4.0")) return 11;
+    imports.load("Forge","1.19.2");
+    if(!settle(imports) || imports.games().contains("1.19.2")) return 12;
+    imports.loadForImport("NeoForge","26.1");
+    if(!settle(imports) || imports.game()!="26.1" || imports.games()!=QStringList({"26.1.1","26.1","1.21.1","1.21"}) || !imports.builds().contains("26.1.0.5-beta") || imports.canInstallBuild("26.1.0.5-beta")) return 13;
+    imports.selectGame("1.21.1");
+    if(!settle(imports) || imports.builds()!=QStringList({"21.1.209"}) || !imports.canInstallBuild("21.1.209")) return 14;
     return 0;
 }
 int officialSamples(const QString &folder) {

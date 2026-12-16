@@ -94,9 +94,29 @@ inline int checkPackActions(QQuickWindow *window, Library &lib) {
        !world.open(QIODevice::WriteOnly|QIODevice::NewOnly) || world.write("dummy")!=5) return 148;
     world.close();
     if(!open("remove",destroy) || !visible(submit) || !world.exists() || !call(actions,"close") ||
-       !world.exists() || lib.previewPack(destroy).isEmpty() ||
-       !open("remove",destroy) || !visible(submit) || !call(submit,"clicked") || visible(actions) ||
-       QFileInfo::exists(destroyRoot) || !lib.previewPack(destroy).isEmpty()) return 148;
+       !world.exists() || lib.previewPack(destroy).isEmpty()) {
+        std::fputs("Delete cancellation removed files or the catalogue row.\n",stderr);
+        return 148;
+    }
+    if(!open("remove",destroy) || !visible(submit) || !call(submit,"clicked") || !lib.packRemovalBusy()) {
+        std::fprintf(stderr,"Delete did not start: %s\n",qPrintable(lib.jobNotice()));
+        return 148;
+    }
+    for(int i=0;i<200 && (lib.packRemovalBusy() || visible(actions));++i) wait(15);
+    if(lib.packRemovalBusy() || visible(actions) || QFileInfo::exists(destroyRoot) ||
+       !lib.previewPack(destroy).isEmpty() ||
+       !QDir(QFileInfo(destroyRoot).absolutePath()).entryList({".wither-delete-*"},QDir::Dirs|QDir::Hidden).isEmpty()) {
+        std::fprintf(stderr,"Delete did not complete and remove staging: %s\n",qPrintable(lib.jobNotice()));
+        return 148;
+    }
+    {
+        Library afterRemoval;
+        if(!afterRemoval.setOwnedPath(directory.filePath("pack-catalog.json")) ||
+           !afterRemoval.previewPack(destroy).isEmpty()) {
+            std::fputs("Deleted pack reappeared after reopening its owned catalogue.\n",stderr);
+            return 148;
+        }
+    }
     const auto real=lib.addPreviewPack("Local first","1.21.1","Fabric","0.16","",false);
     auto *dialog=window->findChild<QObject *>("packDialog");
     if(real.isEmpty() || !dialog || !QMetaObject::invokeMethod(page,"packSettings",Q_ARG(QString,QStringLiteral("Local first")),

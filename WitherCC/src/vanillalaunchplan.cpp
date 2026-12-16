@@ -6,7 +6,9 @@
 #include "localjava.h"
 #include "javagamepath.h"
 #include <QTemporaryDir>
+#include <QOperatingSystemVersion>
 #include "offlinelaunch.h"
+#include "mojangassetreceipt.h"
 
 namespace {
 constexpr qint64 MiB=1024*1024;
@@ -40,6 +42,16 @@ bool readRules(const QJsonObject &arg,const QString &os,const QString &arch,bool
                 if(it.value().toBool()) matches=false; // Standard play, absent features are false, like WPF.
             }
             if(!matches) continue;
+        }
+        if(rule.value("os").isObject()) {
+            auto select=rule["os"].toObject();
+            if(select.contains("version")) {
+                // Older signed-off Mojang metadata applies this exact NT 10 rule on Windows.
+                // Do not execute arbitrary regular expressions from version metadata.
+                if(select["name"]!="windows" || select.take("version")!=QStringLiteral("^10\\.")) return false;
+                rule["os"]=select;
+                if(os!="windows" || QOperatingSystemVersion::current().majorVersion()!=10) continue;
+            }
         }
         const auto answer=PackReadiness::applicable(QJsonObject{{"rules",QJsonArray{rule}}},os,arch);
         if(answer==PackReadiness::UnknownRule) return false;
@@ -161,10 +173,17 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
     const auto localPath=game.filePath(base+".json");
     QFile local(localPath);
     if(officialMetadata.isEmpty() || officialMetadata.size()>2*MiB || data["id"]!=version ||
-       data["type"]!="release" || data.contains("inheritsFrom") ||
-       !PackFiles::plainDirectoryTree(QFileInfo(localPath).absolutePath()) || PackFiles::redirected(QFileInfo(local)) ||
-       !local.open(QIODevice::ReadOnly) || local.size()!=officialMetadata.size() || local.read(2*MiB+1)!=officialMetadata)
-        return failure(QStringLiteral("Локальная версия Minecraft не совпадает с официальными метаданными."));
+       data["type"]!="release" || data.contains("inheritsFrom"))
+        return failure(QStringLiteral("Недействительное описание версии от Mojang; запуск остановлен."));
+    const QFileInfo installed(localPath);
+    if(!PackFiles::plainDirectoryTree(installed.absolutePath()) || PackFiles::redirected(installed) ||
+       !installed.isFile() || !local.open(QIODevice::ReadOnly))
+        return failure(QStringLiteral("Не удалось безопасно прочитать описание установленной версии Minecraft."));
+    if(local.size()!=officialMetadata.size() || local.read(2*MiB+1)!=officialMetadata) {
+        auto stale=failure(QStringLiteral("Описание установленной версии Minecraft не совпадает с проверенным описанием Mojang. Проверьте файлы игры перед запуском."));
+        stale.damagedManagedFiles=true;
+        return stale;
+    }
     Plan plan;
     plan.javaMajor=PackReadiness::javaMajor(data);
     for(const auto &home:javaHomes) {
@@ -239,12 +258,13 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
     if(!check(base+".jar",data["downloads"].toObject()["client"].toObject()))
         return managedFailure(QStringLiteral("Minecraft JAR отсутствует или повреждён."));
     static const QRegularExpression classicVersion(QStringLiteral(R"(\A1\.(8|9|10|11|12)(\.[0-9]{1,2})?\z)"));
-    const bool classic=!data.contains("arguments") && classicVersion.match(version).hasMatch() &&
+    const bool classic=!data.contains("arguments") && (version=="1.7.10" || classicVersion.match(version).hasMatch()) &&
         !forge && !fabric && plan.mainClass=="net.minecraft.client.main.Main";
-    if(classic && localOnly)
+    const bool classicForge=forge && !forge->classicArguments.isEmpty();
+    if((classic || classicForge) && localOnly)
         return failure(QStringLiteral("Для этого старого клиента пока доступен только запуск с профилем Microsoft."));
     if(localOnly && !OfflineLaunch::flags(game.filePath(base+".jar"),task))
-        return failure(QStringLiteral("Эта версия Minecraft не поддерживает принудительный одиночный режим."));
+        return failure(OfflineLaunch::unsupportedMessage());
     plan.localOnly=localOnly;
     if(fabric) {
         QString error;
@@ -269,7 +289,13 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
         };
         QSet<QString> replaced;
         QStringList merged;
-        if(!forge->id.startsWith(forge->neo?QStringLiteral("neoforge-"):version+"-forge-") || forge->mainClass!="cpw.mods.bootstraplauncher.BootstrapLauncher" ||
+        const bool validProfile=classicForge ?
+            !forge->neo && forge->mainClass=="net.minecraft.launchwrapper.Launch" &&
+            ((version=="1.7.10" && forge->id=="1.7.10-Forge10.13.4.1614-1.7.10") ||
+             (version=="1.12.2" && (forge->id=="1.12.2-forge-14.23.5.2859" || forge->id=="1.12.2-forge-14.23.5.2860"))) :
+            forge->id.startsWith(forge->neo?QStringLiteral("neoforge-"):version+"-forge-") &&
+            forge->mainClass=="cpw.mods.bootstraplauncher.BootstrapLauncher";
+        if(!validProfile ||
            forge->libraries.isEmpty())
             return failure(QStringLiteral("Профиль запуска Forge не подходит к версии игры."));
         for(const auto &rel:forge->libraries) {
@@ -286,9 +312,9 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
         plan.classpath=std::move(merged);
         plan.mainClass=forge->mainClass;
     }
-    // Match WPF: the NeoForm profile inherits the Mojang client. Only the
-    // tested Forge MCP profile omits the original JAR beside its SRG runtime.
-    if(!forge || forge->neo) plan.classpath.append(game.filePath(base+".jar"));
+    // The official client is still checked above and is required to prepare the
+    // patched runtime. Running both JARs exports Minecraft packages twice.
+    if(!forge || classicForge) plan.classpath.append(game.filePath(base+".jar"));
     const auto index=data["assetIndex"].toObject();
     const auto indexId=index["id"].toString();
     QByteArray payload;
@@ -309,10 +335,26 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
             return failure(QStringLiteral("Некорректная запись ресурса."));
         if(hashes.contains(hash)) continue;
         hashes.insert(hash,size);
-        if(!verifyManaged("assets/objects/"+hash.left(2)+"/"+hash,size,hash))
-            return managedFailure(QStringLiteral("Не прошли проверку файлы игровых ресурсов."));
-        ++plan.assets;
     }
+    MojangAssetReceipt::Session assetSession(gameRoot);
+    const auto verifyObjects=[&]() {
+        for(auto it=hashes.cbegin();it!=hashes.cend();++it) {
+            const auto &hash=it.key();
+            const auto size=it.value();
+            const auto fast=assetSession.check(gameRoot,hash,size,budget,task);
+            if(fast) {
+                lastCheck=*fast;
+                if(lastCheck!=PackReadiness::Match) return false;
+            } else if(!verifyManaged("assets/objects/"+hash.left(2)+"/"+hash,size,hash)) return false;
+        }
+        return true;
+    };
+    if(!verifyObjects()) return managedFailure(QStringLiteral("Не прошли проверку файлы игровых ресурсов."));
+    if(assetSession.reused) {
+        qInfo("Minecraft assets: reused %lld/%lld SHA-1 receipts backed by NTFS file identity and change time",
+              static_cast<long long>(assetSession.reused),static_cast<long long>(hashes.size()));
+    }
+    plan.assets=int(hashes.size());
     plan.natives=std::make_shared<QTemporaryDir>(QDir(QFileInfo(gameRoot).absolutePath()).filePath(".natives-XXXXXX"));
     if(!plan.natives->isValid()) return failure(QStringLiteral("Не удалось создать временную папку платформенных библиотек."));
     QSet<QString> names;
@@ -346,15 +388,16 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
     plan.multiplayerQuickPlay=supportsQuickPlay(officialGame,"--quickPlayMultiplayer", "${quickPlayMultiplayer}","is_quick_play_multiplayer");
     plan.singleplayerQuickPlay=supportsQuickPlay(officialGame,"--quickPlaySingleplayer", "${quickPlaySingleplayer}","is_quick_play_singleplayer");
     plan.logQuickPlay=supportsQuickPlay(officialGame,"--quickPlayPath", "${quickPlayPath}","has_quick_plays_support");
-    if(classic) {
-        if(!legacyReleaseArgs(data["minecraftArguments"],plan.game))
+    if(classic || classicForge) {
+        if(classicForge) plan.game=forge->classicArguments;
+        else if(!legacyReleaseArgs(data["minecraftArguments"],plan.game))
             return failure(QStringLiteral("Старый клиент Minecraft содержит неподдерживаемые параметры запуска."));
         plan.jvm={"-Djava.library.path=${natives_directory}","-cp","${classpath}"};
         if(os=="osx") plan.jvm.prepend("-XstartOnFirstThread");
     } else if(!textArgs(args["jvm"],os,arch,plan.jvm) || !textArgs(args["game"],os,arch,plan.game) || plan.game.isEmpty())
         return failure(QStringLiteral("Некорректные или неподдерживаемые параметры запуска."));
     if(fabric) plan.jvm.append(fabric->jvm);
-    if(forge) {
+    if(forge && !classicForge) {
         QStringList jvm, gameArgs;
         if(!textArgs(forge->arguments["jvm"],os,arch,jvm) || !textArgs(forge->arguments["game"],os,arch,gameArgs) ||
            gameArgs.count("--launchTarget")!=1 || gameArgs.value(gameArgs.indexOf("--launchTarget")+1)!="forgeclient" ||
@@ -389,7 +432,7 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
         lastCheck=PackReadiness::Match;
         if(!WorldZip::safeName(id) || !check("assets/log_configs/"+id,row))
             return managedFailure(QStringLiteral("Конфигурация журнала Minecraft не прошла проверку."));
-        const auto logPath=javaPath(game.filePath("assets/log_configs/"+id));
+        const auto logPath=JavaGamePath::loggingFileUri(game.filePath("assets/log_configs/"+id));
         auto argument=log["argument"].toString();
         if(!argument.startsWith("-Dlog4j.configurationFile=") ||
            logPath.isEmpty() || !expand(argument,{{"path",logPath}},{}))
@@ -413,6 +456,7 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
         if(norm=="_JAVA_OPTIONS" || norm=="JAVA_TOOL_OPTIONS" || norm=="JDK_JAVA_OPTIONS" || norm=="CLASSPATH")
             plan.environment.remove(key);
     }
+    JavaGamePath::selectRuntime(plan.environment,plan.javaExecutable);
     if(task.cancelled()) return failure(QStringLiteral("Подготовка запуска остановлена."));
     return plan;
 }

@@ -34,9 +34,14 @@ QString quote(const QString &value) {
     }
     return out+QString(2*backslashes,'\\')+'"';
 }
+bool ordinaryEnvironmentEntry(const QString &key,const QString &value) {
+    return !key.isEmpty() && !key.contains('=') && !key.contains(QChar(0)) && !value.contains(QChar(0));
+}
 bool spawn(const QString &executable,const QStringList &args,const QString &cwd,
            const QProcessEnvironment *environment,HANDLE in,HANDLE out,HANDLE err,DWORD flags,
-           PROCESS_INFORMATION &info) {
+           PROCESS_INFORMATION &info,DWORD *nativeError=nullptr,bool *environmentRejected=nullptr) {
+    if(nativeError) *nativeError=0;
+    if(environmentRejected) *environmentRejected=false;
     if(!QDir::isAbsolutePath(executable) || !PackFiles::plain(executable)) return false;
     QString cmd=quote(QDir::toNativeSeparators(executable));
     for(const auto &arg:args) {
@@ -52,7 +57,11 @@ bool spawn(const QString &executable,const QStringList &args,const QString &cwd,
         });
         for(const auto &key:keys) {
             const auto v=environment->value(key);
-            if(key.isEmpty() || key.contains('=') || key.contains(QChar(0)) || v.contains(QChar(0))) return false;
+            if(!ordinaryEnvironmentEntry(key,v)) {
+                if(nativeError) *nativeError=ERROR_BAD_ENVIRONMENT;
+                if(environmentRejected) *environmentRejected=true;
+                return false;
+            }
             env+=key+'='+v+QChar(0);
         }
         if(env.isEmpty()) return false;
@@ -76,9 +85,11 @@ bool spawn(const QString &executable,const QStringList &args,const QString &cwd,
     si.StartupInfo.cb=sizeof(si);si.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
     si.StartupInfo.hStdInput=in;si.StartupInfo.hStdOutput=out;si.StartupInfo.hStdError=err;
     si.lpAttributeList=attributes;
-    return CreateProcessW(exe.c_str(),reinterpret_cast<wchar_t *>(cmd.data()),nullptr,nullptr,TRUE,
+    const bool created=CreateProcessW(exe.c_str(),reinterpret_cast<wchar_t *>(cmd.data()),nullptr,nullptr,TRUE,
         flags|EXTENDED_STARTUPINFO_PRESENT,environment?env.data():nullptr,cwd.isEmpty()?nullptr:dir.c_str(),
         &si.StartupInfo,&info)!=FALSE;
+    if(!created && nativeError) *nativeError=GetLastError();
+    return created;
 }
 bool writeAll(HANDLE h,QByteArrayView data) {
     while(!data.isEmpty()) {
@@ -115,7 +126,14 @@ bool writeFrame(HANDLE h,QByteArrayView data) {
 }
 QJsonObject object(const DurableClient::Plan &p) {
     QJsonObject environment;
-    for(const auto &key:p.environment.keys()) environment.insert(key,p.environment.value(key));
+    // Qt preserves Windows pseudo-variables such as =C: and =ExitCode from
+    // inherited environments. They are not portable name/value entries, and
+    // the child already receives absolute executable and directory paths.
+    // Normalize only the producer's environment. Keep the worker's wire validation strict.
+    for(const auto &key:p.environment.keys()) {
+        const auto value=p.environment.value(key);
+        if(ordinaryEnvironmentEntry(key,value)) environment.insert(key,value);
+    }
     return {{"root",p.root},{"game",p.gameDirectory},{"exe",p.executable},{"run",p.run},
         {"pack",p.pack},{"key",p.key},{"owner",p.owner},{"args",QJsonArray::fromStringList(p.arguments)},
         {"env",environment},{"bearer",QString::fromLatin1(p.bearer)}};
@@ -208,24 +226,35 @@ int DurableClient::worker() {
     const auto logRoot=QDir(instance).filePath("wither-journals");
     ClientJournal journal;
     if(!QDir().mkpath(logRoot) || !PackFiles::plainDirectoryTree(logRoot) || !journal.open(QDir(logRoot),bearer)) return 3;
+    const auto fail=[&](const char *stage,int code,DWORD nativeError=0) {
+        journal.event(QStringLiteral("Java startup failed: %1 (Windows code %2).").arg(QString::fromLatin1(stage)).arg(nativeError).toUtf8());
+        return code;
+    };
     Handle reader[2],writer[2],gameInput,gameProcess,gameThread,job;
     SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};
     gameInput.h=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&security,OPEN_EXISTING,0,nullptr);
-    if(gameInput.h==INVALID_HANDLE_VALUE || !pipe(reader[0],writer[0],false) || !pipe(reader[1],writer[1],false)) return 3;
+    if(gameInput.h==INVALID_HANDLE_VALUE || !pipe(reader[0],writer[0],false) || !pipe(reader[1],writer[1],false))
+        return fail("stdio-setup",3,GetLastError());
     job.h=CreateJobObjectW(nullptr,nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION policy{};
     policy.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if(!job.h || !SetInformationJobObject(job.h,JobObjectExtendedLimitInformation,&policy,sizeof(policy))) return 3;
+    if(!job.h || !SetInformationJobObject(job.h,JobObjectExtendedLimitInformation,&policy,sizeof(policy)))
+        return fail("job-setup",3,GetLastError());
     PROCESS_INFORMATION i{};
-    if(!spawn(exe,args,game,&env,gameInput.h,writer[0].h,writer[1].h,CREATE_SUSPENDED|CREATE_NO_WINDOW,i)) return 4;
+    DWORD spawnError=0;
+    bool environmentRejected=false;
+    if(!spawn(exe,args,game,&env,gameInput.h,writer[0].h,writer[1].h,CREATE_SUSPENDED|CREATE_NO_WINDOW,i,&spawnError,&environmentRejected))
+        return fail(environmentRejected?"environment-frame":"create-process",4,spawnError);
     gameProcess.h=i.hProcess;gameThread.h=i.hThread;
     bool committed=false;
     const auto rollback=qScopeGuard([&]{if(!committed){TerminateProcess(gameProcess.h,3);WaitForSingleObject(gameProcess.h,3000);}});
     writer[0].reset();writer[1].reset();gameInput.reset();
-    if(!AssignProcessToJobObject(job.h,gameProcess.h)) return 4;
+    if(!AssignProcessToJobObject(job.h,gameProcess.h)) return fail("job-assign",4,GetLastError());
     const auto proof=PlaytimeProof::ProcessWitness::launched(gameProcess.h,exe);
-    if(!proof || !PlaytimeProof::saveReceipt(scope,root["run"].toString(),pack,root["key"].toString(),owner,*proof) ||
-       ResumeThread(gameThread.h)==DWORD(-1)) return 5;
+    if(!proof) return fail("process-identity",5);
+    if(!PlaytimeProof::saveReceipt(scope,root["run"].toString(),pack,root["key"].toString(),owner,*proof))
+        return fail("run-receipt",5);
+    if(ResumeThread(gameThread.h)==DWORD(-1)) return fail("resume-process",5,GetLastError());
     // Flush the redacted journal regardless of whether the window is still alive to read the acknowledgement.
     journal.event("Minecraft process started.");
     if(!writeFrame(reply,journal.path().toUtf8())) return 5;
@@ -256,7 +285,7 @@ int DurableClient::worker() {
     }
     journal.append(0,{},true);
     journal.append(1,{},true);
-    journal.event("Minecraft exit: "+QByteArray::number(status));
+    journal.exit(status,status!=0);
     journal.close();
     return 0;
 }

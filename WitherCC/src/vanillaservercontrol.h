@@ -103,7 +103,11 @@ public:
     Q_INVOKABLE bool selectProfile(const QString &id);
     ServerConsole *console(){return runtime_.console();}
     Q_INVOKABLE bool prepare(const QString &label,const QString &version,const QString &family,const QString &build);
+    Q_INVOKABLE QVariantMap inspectPrism(const QUrl &folder) const;
+    Q_INVOKABLE bool preparePrism(const QUrl &folder,const QString &label,bool unknown,bool config);
     Q_INVOKABLE bool importModrinth(const QUrl &archive);
+    Q_INVOKABLE bool prepareContentZip(const QUrl &archive,const QString &label,const QString &version,const QString &family,const QString &build,bool unknown,bool config,bool trustedKubeJs);
+    Q_INVOKABLE QVariantMap inspectServerPackCreator(const QUrl &folder) const;
     Q_INVOKABLE bool checkModrinthLink(const QString &url);
     Q_INVOKABLE bool importModrinthLink(const QString &url);
     Q_INVOKABLE void clearModrinthLink();

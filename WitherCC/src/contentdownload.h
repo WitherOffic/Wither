@@ -1,6 +1,7 @@
 #pragma once
 #include "contenttransfer.h"
 #include <QFile>
+#include <QFileInfo>
 #include <QUrl>
 #include <functional>
 
@@ -17,6 +18,7 @@ class Sink final : public QIODevice {
     const qint64 capacity;
     const bool rewindEligible;
     const bool countNetwork;
+    qint64 stagingCredit=0;
 public:
     bool failed = false;
     Sink(QFile &file, ContentTransfer &task, qint64 size, bool countNetwork=false) : file(file), task(task), left(size), capacity(size), rewindEligible(file.isWritable() && !file.isSequential() && file.pos()==0 && file.size()==0), countNetwork(countNetwork) {
@@ -32,6 +34,17 @@ public:
         left=capacity;
         return true;
     }
+    QString spoolDirectory() const { return QFileInfo(file.fileName()).absolutePath(); }
+    void creditStagedBytes(qint64 bytes) {
+        stagingCredit+=bytes;
+        task.copied.fetch_add(bytes);
+        if(countNetwork) task.networkBytes.fetch_add(bytes);
+    }
+    void releaseStagingCredit() {
+        task.copied.fetch_sub(stagingCredit);
+        stagingCredit=0;
+    }
+
     bool isSequential() const override { return true; }
     qint64 readData(char *,qint64) override { return -1; }
     qint64 writeData(const char *data,qint64 size) override {
@@ -40,8 +53,10 @@ public:
             return -1;
         }
         left -= size;
-        task.copied.fetch_add(size);
-        if(countNetwork) task.networkBytes.fetch_add(size);
+        const auto pending=qMin(stagingCredit,size);
+        stagingCredit-=pending;
+        task.copied.fetch_add(size-pending);
+        if(countNetwork) task.networkBytes.fetch_add(size-pending);
         return size;
     }
 };

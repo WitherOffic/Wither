@@ -8,59 +8,49 @@ GridView {
     required property var theme
     required property var libraryModel
     property var vanillaClientControl: null
-    property var backgroundArchive: ({})
-    property var backgroundProgress: ({})
-    property double backgroundSampleAt: 0
-    property double backgroundSampleBytes: 0
-    property real backgroundSpeed: 0
-    readonly property bool backgroundArchiveActive: libraryModel.sharedImportBusy && !!backgroundArchive.title
-    function beginBackgroundArchive(details: var) {
-        backgroundArchive = details
-        backgroundSampleAt = 0
-        backgroundSpeed = 0
-        refreshBackgroundArchive()
-    }
-    function refreshBackgroundArchive() {
-        const status = libraryModel.sharedImportStatus()
+    property var backgroundArchives: ({})
+    readonly property bool backgroundArchiveActive: Object.keys(backgroundArchives).length > 0
+    readonly property var backgroundArchive: backgroundArchiveActive ? backgroundArchives[Object.keys(backgroundArchives)[0]] : ({})
+    function beginBackgroundArchive() { refreshBackgroundArchives() }
+    function refreshBackgroundArchives() {
+        const statuses = libraryModel.archiveImportRows()
         const now = Date.now()
-        const bytes = status.networkBytes || 0
-        const elapsed = now - backgroundSampleAt
-        backgroundProgress = status
-        if (!status.downloading || status.cancelling || status.finishing) {
-            backgroundSpeed = 0
-            backgroundSampleAt = 0
-        } else if (backgroundSampleAt && elapsed > 0 && elapsed <= 2000 &&
-                   bytes >= backgroundSampleBytes) {
-            backgroundSpeed = (bytes - backgroundSampleBytes) * 1000 / elapsed
-        } else backgroundSpeed = 0
-        if (status.downloading && !status.cancelling && !status.finishing) {
-            backgroundSampleAt = now
-            backgroundSampleBytes = bytes
+        const next = Object.create(null)
+        for (const status of statuses) {
+            const prior = backgroundArchives[status.key]
+            const bytes = status.networkBytes || 0
+            let speed = 0
+            if (prior && prior.sampling && status.downloading && !status.cancelling &&
+                now > prior.sampledAt && now - prior.sampledAt <= 2000 && bytes >= prior.bytes)
+                speed = (bytes - prior.bytes) * 1000 / (now - prior.sampledAt)
+            const item = {
+                jobKey: status.key, title: status.title,
+                cancelling: !!status.cancelling, finishing: !!status.finishing,
+                fraction: status.fraction || 0, total: status.total || 0,
+                progressLabel: status.label + " / " + status.totalLabel,
+                bytes: bytes, sampledAt: now, sampling: !!status.downloading && !status.cancelling,
+                speed: speed
+            }
+            next[status.key] = item
         }
+        backgroundArchives = next
     }
-    function archiveProgressText(): string {
-        const status = backgroundProgress
-        if (status.cancelling) return "Отменяю импорт…"
-        if (status.finishing) return "Сохраняю сборку…"
-        const phase = status.downloading ? "Скачиваю файлы" : status.verifying ? "Проверяю файлы" :
-            status.total > 0 ? "Распаковываю файлы" : "Проверяю архив…"
-        const remaining = status.total > 0 ? ": " + status.label + " из " + status.totalLabel : ""
-        const speed = status.downloading && backgroundSpeed > 0 ? " · " +
-            Number(backgroundSpeed / (backgroundSpeed >= 1048576 ? 1048576 : 1024)).toLocaleString(Qt.locale(),"f",1) +
-            (backgroundSpeed >= 1048576 ? " МиБ/с" : " КиБ/с") : ""
-        return phase + remaining + speed
+    function archiveProgressText(status): string {
+        if (status.cancelling) return qsTr("Отмена")
+        if (status.finishing) return qsTr("Сохраняем сборку")
+        if (!(status.total > 0)) return qsTr("Готовим сборку")
+        return status.progressLabel + (status.speed > 0 ? " / " +
+            Number(status.speed / (status.speed >= 1048576 ? 1048576 : 1024)).toLocaleString(Qt.locale(),"f",1) +
+            (status.speed >= 1048576 ? qsTr(" MiB/s") : qsTr(" KiB/s")) : "")
     }
     Timer {
         interval: 300; repeat: true
         running: page.visible && page.edition === 0 && page.backgroundArchiveActive
-        onTriggered: page.refreshBackgroundArchive()
+        onTriggered: page.refreshBackgroundArchives()
     }
     Connections {
         target: page.libraryModel
-        function onSharedImportChanged() {
-            if (!page.libraryModel.sharedImportBusy) page.backgroundArchive = ({})
-            else if (page.backgroundArchiveActive) page.refreshBackgroundArchive()
-        }
+        function onSharedImportChanged() { page.refreshBackgroundArchives() }
     }
     property bool microsoftProfileReady: false
     property bool offlineProfileReady: false
@@ -106,7 +96,7 @@ GridView {
     function localAction(id: string): string {
         const missing = requiredArchiveFiles(id)
         if (missing) return missing
-        if (canInstallVanilla(id)) return "vanillaPrepare"
+        if (canInstallVanilla(id)) return (microsoftProfileReady || offlineProfileReady) ? "vanillaLaunch" : "vanillaPrepare"
         return preparedVanilla(id) ? "vanillaLaunch" : "readiness"
     }
     function activatePrimaryPack(id: string): bool {
@@ -114,7 +104,7 @@ GridView {
         if (!id || row.id !== id || row.stage || libraryModel.readOnly || libraryModel.fixtureMode ||
                 !vanillaClientControl || activeVanilla(id) || runningVanilla(id) ||
                 vanillaClientControl.busy || vanillaClientControl.runningId !== "") return false
-        if (offlineProfileReady && preparedVanilla(id)) localLaunchFeedbackId = id
+        if (offlineProfileReady && (preparedVanilla(id) || canInstallVanilla(id))) localLaunchFeedbackId = id
         packAction(localAction(id),id)
         return true
     }
@@ -139,7 +129,8 @@ GridView {
     signal openRequested()
     signal packSettings(string name, string minecraft, string loader, int memory, string id)
     signal previewAction(string title, string kind)
-    signal archiveDropped(url file)
+    signal archiveDropped(var files)
+    signal modsDropped(string id,var files)
     signal packAction(string kind, string id)
     property var windowsEditionStatus: null
     readonly property string editionState: windowsEditionStatus?.state || ""
@@ -300,6 +291,7 @@ GridView {
         MenuItem { enabled: !page.libraryModel.readOnly; text: page.libraryModel.fixtureMode ? "Восстановить" : "Резервные копии"; onTriggered: page.packAction("restore",page.selectedKey) }
         MenuSeparator {}
         MenuItem { enabled: !page.libraryModel.readOnly; text: "Клонировать сборку"; onTriggered: page.packAction("clone",page.selectedKey) }
+        MenuItem { objectName: "clientDiskUsage"; text: qsTr("Disk usage and cache"); onTriggered: page.packAction("storage",page.selectedKey) }
         MenuItem { objectName: "clientComparePacks"; enabled: !page.libraryModel.readOnly; text: "Сравнить сборки"; onTriggered: page.packAction("compare",page.selectedKey) }
         MenuSeparator {}
         MenuItem { enabled: !page.libraryModel.readOnly; text: "Удалить сборку…"; onTriggered: page.packAction("remove",page.selectedKey) }
@@ -339,20 +331,85 @@ GridView {
     interactive: !packMenu.visible
     boundsBehavior: Flickable.StopAtBounds
     model: edition === 0 ? page.libraryModel : null
-    cellWidth: (cardSpace + 10) / columns
+    // Keep the viewport pitch independent of status labels, overlays and scrollbar visibility.
+    cellWidth: Math.max(1, Math.floor((cardSpace + 10) / columns))
     cellHeight: 237
     ScrollBar.vertical: ScrollBar { width: 12; padding: 5; visible: size < 1; contentItem: Rectangle { implicitWidth: 2; radius: 1; color: page.theme[15]; opacity: parent.active ? .95 : .8 } }
-    function canDropPack(file) { return (!archiveDropGuard || archiveDropGuard()) && (libraryModel.fixtureMode ? !!libraryModel.previewArchiveName(file,false) : !libraryModel.sharedImportBusy && !libraryModel.archiveInspectBusy && (libraryModel.isPackManifest(file) || libraryModel.isLocalPackArchive(file))) }
+
+    property string modDragTarget: ""
+    function selectedModDropTarget(): string {
+        if (!page.visible || page.edition !== 0 || !page.selectedKey || page.libraryModel.fixtureMode ||
+            page.libraryModel.readOnly || page.libraryModel.contentImportBusy ||
+            (page.archiveDropGuard && !page.archiveDropGuard())) return ""
+        const row = page.libraryModel.previewPack(page.selectedKey)
+        if (!row.id || row.stage ||
+            page.vanillaClientControl?.activeId === row.id || page.vanillaClientControl?.runningId === row.id) return ""
+        return row.id
+    }
+    function isOnlyLocalModBatch(files): bool {
+        if (!files || files.length < 1 || files.length > 64) return false
+        for (const file of files) {
+            const uri = String(file)
+            if (!/^file:\/\/\/[^?#]+$/i.test(uri)) return false
+            let name
+            try { name = decodeURIComponent(uri.substring(uri.lastIndexOf("/") + 1)) } catch (_) { return false }
+            if (!/\.jar$/i.test(name) || /[/\\\x00-\x1f]/.test(name)) return false
+        }
+        return true
+    }
+    function canDropPack(file) { return (!archiveDropGuard || archiveDropGuard()) && (libraryModel.fixtureMode ? !!libraryModel.previewArchiveName(file,false) : (libraryModel.isPackManifest(file) || libraryModel.isLocalPackArchive(file) || libraryModel.isLocalPackFolder(file))) }
+    function canDropPacks(files): bool {
+        if (files.length < 1) return false
+        for (let i = 0; i < files.length; ++i) if (canDropPack(files[i])) return true
+        return false
+    }
+    Label {
+        id: skippedDropLabel
+        property int count: 0
+        parent: page.archiveDropHost || page
+        anchors.left: parent.left; anchors.bottom: parent.bottom
+        anchors.leftMargin: 14; anchors.bottomMargin: 14
+        padding: 9; z: 49; visible: count > 0
+        text: "Не добавлены файлы неподдерживаемого типа: " + count
+        color: page.theme[14]
+        background: Rectangle { radius: 8; color: page.theme[3]; border.color: page.theme[5] }
+        Timer { id: skippedDropTimer; interval: 6000; onTriggered: skippedDropLabel.count=0 }
+    }
     DropArea {
         id: archiveDropZone
+        objectName: "libraryArchiveDropArea"
         parent: page.archiveDropHost || page
         anchors.fill: parent
         enabled: page.archiveDropEnabled && (page.archiveDropHost || (page.visible && page.edition === 0)) && !page.libraryModel.readOnly
-        onEntered: drag => { drag.accepted = drag.hasUrls && (drag.supportedActions & Qt.CopyAction) && drag.urls.length === 1 && page.canDropPack(drag.urls[0]) }
+
+        onEntered: drag => {
+            page.modDragTarget = ""
+            if (!drag.hasUrls || !(drag.supportedActions & Qt.CopyAction)) { drag.accepted = false; return }
+            if (page.isOnlyLocalModBatch(drag.urls)) {
+                page.modDragTarget = page.selectedModDropTarget()
+                drag.accepted = !!page.modDragTarget
+            } else drag.accepted = page.canDropPacks(drag.urls)
+        }
+        onExited: page.modDragTarget = ""
         onDropped: drop => {
-            if (drop.hasUrls && (drop.supportedActions & Qt.CopyAction) && drop.urls.length === 1 && page.canDropPack(drop.urls[0])) {
+            const target = page.modDragTarget
+            page.modDragTarget = ""
+            if (target) {
+                if (drop.hasUrls && (drop.supportedActions & Qt.CopyAction) &&
+                    target === page.selectedModDropTarget() && page.isOnlyLocalModBatch(drop.urls)) {
+                    drop.accept(Qt.CopyAction)
+                    page.modsDropped(target, Array.from(drop.urls))
+                }
+                return
+            }
+            if (drop.hasUrls && (drop.supportedActions & Qt.CopyAction) && page.canDropPacks(drop.urls)) {
                 drop.accept(Qt.CopyAction)
-                page.archiveDropped(drop.urls[0])
+                const files = []
+                for (let i = 0; i < drop.urls.length; ++i)
+                    if (page.canDropPack(drop.urls[i])) files.push(drop.urls[i])
+                skippedDropLabel.count = drop.urls.length - files.length
+                if (skippedDropLabel.count) skippedDropTimer.restart()
+                page.archiveDropped(files)
             }
         }
     }
@@ -385,12 +442,13 @@ GridView {
                 LibraryGlyph { name: "TrayDownload"; ink: page.theme[16]; Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: 27; Layout.preferredHeight: 27 }
                 Label {
                     Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-                    text: "Отпусти файл, чтобы установить сборку"
+                    text: page.modDragTarget ? "Отпустите JAR-файл, чтобы добавить мод" : "Отпусти файлы, чтобы добавить сборки"
                     color: page.theme[14]; font.pixelSize: 17; font.bold: true
                 }
                 Label {
                     Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-                    text: "Сначала проверим архив и покажем параметры импорта."
+                    textFormat: Text.PlainText
+                    text: page.modDragTarget ? "Сборка: " + (page.libraryModel.previewPack(page.modDragTarget).name || "") : "Архивы встанут в очередь. Версии загрузчиков подберутся, если их можно определить."
                     color: page.theme[15]; font.pixelSize: 12
                 }
             }
@@ -762,9 +820,11 @@ GridView {
                                     page.edition === 1 && ["launching","running"].includes(page.editionState) ? page.editionStateText : "Проверить установку") : !page.libraryModel.fixtureMode ? (page.runningVanilla(page.selected.id || "") ? "Игра запущена" :
                                     page.activeVanilla(page.selected.id || "") ? "Подготовка…" :
                                     page.requiredArchiveFiles(page.selected.id || "") ? "Недостающие файлы" :
+                                    page.canInstallVanilla(page.selected.id || "") && (page.microsoftProfileReady || page.offlineProfileReady) ? qsTr("Играть") :
                                     page.canInstallVanilla(page.selected.id || "") ? (page.preparationErrorText ? "Повторить подготовку" : "Скачать сборку") :
                                     page.preparedVanilla(page.selected.id || "") ? page.launchText(page.selected.id || "") : "Проверить файлы игры") : page.selected.prepared ? "Запустить" : "Скачать сборку"
-                                glyph: page.edition === 0 && page.preparedVanilla(page.selected.id || "") ? (page.microsoftProfileReady || page.offlineProfileReady ? "Play" : "Windows")
+                                glyph: page.edition === 0 && (page.preparedVanilla(page.selected.id || "") ||
+                                    (page.canInstallVanilla(page.selected.id || "") && (page.microsoftProfileReady || page.offlineProfileReady))) ? (page.microsoftProfileReady || page.offlineProfileReady ? "Play" : "Windows")
                                     : page.edition === 0 && page.selected.prepared ? "Play" : page.edition === 1 && ["installed","launching","running"].includes(page.editionState) ? "Play" : page.canInstallHorizon ? "TrayDownload" : page.edition !== 0 ? "Refresh" : "TrayDownload"
                                 highlightedAction: true; implicitHeight: 36; implicitWidth: Math.max(naturalWidth, page.edition !== 0 ? 175 : page.selected.prepared ? 110 : 208); onClicked: {
                                     if (page.edition === 0 && page.selected.id && !page.libraryModel.fixtureMode) page.activatePrimaryPack(page.selected.id)
@@ -807,7 +867,7 @@ GridView {
                             }
                             Action {
                                 objectName: "libraryOfflineEntry"
-                                visible: page.edition === 0 && !page.libraryModel.fixtureMode && !page.microsoftProfileReady && !page.offlineProfileReady && page.preparedVanilla(page.selected.id || "")
+                                visible: page.edition === 0 && !page.libraryModel.fixtureMode && !page.microsoftProfileReady && !page.offlineProfileReady && (page.preparedVanilla(page.selected.id || "") || page.canInstallVanilla(page.selected.id || ""))
                                 enabled: !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
                                 text: "Играть локально"; glyph: "Play"
                                 onClicked: {
@@ -1001,27 +1061,6 @@ GridView {
                     }
                 }
             }
-            LibraryCard {
-                objectName: "libraryBackgroundArchive"
-                visible: page.edition === 0 && page.backgroundArchiveActive
-                Layout.preferredWidth: Math.max(0,page.cellWidth - 10)
-                Layout.preferredHeight: page.cellHeight - 10
-                theme: page.theme; motion: page.motion; winter: page.winter
-                title: page.backgroundArchive.title || ""
-                minecraft: page.backgroundArchive.game || ""
-                loader: page.backgroundArchive.loader || ""
-                loaderVersion: page.backgroundArchive.build || ""
-                provider: page.backgroundArchive.provider || ""
-                cover: ""; prepared: false; playedSeconds: 0; selected: false
-                jobStage: page.backgroundProgress.cancelling ? 3 : 2
-                coverProgress: true
-                jobProgress: Math.floor((page.backgroundProgress.fraction || 0) * 100)
-                jobBadge: page.backgroundProgress.total > 0 ? jobProgress + "%" : "Импорт"
-                jobText: page.archiveProgressText()
-                allowJobCancel: !page.backgroundProgress.finishing && !page.backgroundProgress.cancelling
-                cancelJobLabel: "Отменить импорт " + title
-                onCancelJob: page.libraryModel.cancelSharedImport()
-            }
             Rectangle {
                 objectName: "libraryEmpty"
                 visible: page.edition === 0 && ((!page.libraryModel.count && !page.backgroundArchiveActive) || page.libraryModel.error.length > 0)
@@ -1104,6 +1143,10 @@ GridView {
         required property int packJobProgress
         required property string packJobText
         required property string packJobBadge
+        required property string packImportKey
+        readonly property bool importing: packImportKey !== ""
+        readonly property bool localInstallReady: !importing && page.canInstallVanilla(packId)
+        readonly property var importState: importing ? (page.backgroundArchives[packImportKey] || ({})) : ({})
         width: page.cellWidth; height: page.cellHeight
         LibraryCard {
             anchors.fill: parent
@@ -1111,28 +1154,39 @@ GridView {
             anchors.rightMargin: 10-page.inset
             anchors.bottomMargin: 10
             theme: page.theme; motion: page.motion; winter: page.winter
+            objectName: cell.importing ? "libraryBackgroundArchive" : "libraryPackCard"
             title: cell.packName; minecraft: cell.minecraft
             loader: cell.loader; loaderVersion: cell.loaderVersion
             provider: cell.provider; cover: cell.packCover; prepared: cell.packPrepared; playedSeconds: cell.packPlayed
-            jobStage: page.activeVanilla(cell.packId) ? 2 : cell.packJobStage
-            coverProgress: page.activeVanilla(cell.packId) ? !!page.vanillaClientControl?.preparing : cell.packJobStage === 2
-            jobProgress: page.activeVanilla(cell.packId) ? Math.round(page.vanillaClientControl.fraction*100) : cell.packJobProgress
-            jobText: page.activeVanilla(cell.packId) ? page.vanillaClientControl.notice : cell.packJobText
-            jobBadge: page.activeVanilla(cell.packId) ? jobProgress + "%" : cell.packJobBadge
-            checkLocal: !page.libraryModel.fixtureMode
+            jobStage: cell.importing ? (cell.importState.cancelling ? 3 : 2) :
+                page.activeVanilla(cell.packId) ? 2 : cell.packJobStage
+            coverProgress: cell.importing ? true : page.activeVanilla(cell.packId) ? !!page.vanillaClientControl?.preparing : cell.packJobStage === 2
+            jobProgress: cell.importing ? Math.floor((cell.importState.fraction || 0) * 100) : page.activeVanilla(cell.packId) ? Math.round(page.vanillaClientControl.fraction*100) : cell.packJobProgress
+            jobText: cell.importing ? page.archiveProgressText(cell.importState) :
+                page.activeVanilla(cell.packId) ? page.vanillaClientControl.notice : cell.packJobText
+            jobBadge: cell.importing ? (cell.importState.total > 0 ? jobProgress + "%" : "") :
+                page.activeVanilla(cell.packId) ? jobProgress + "%" : cell.packJobBadge
+            checkLocal: !cell.importing && !page.libraryModel.fixtureMode
             missingArchiveFiles: checkLocal && !!page.requiredArchiveFiles(cell.packId)
-            installLocal: page.canInstallVanilla(cell.packId)
+            installLocal: cell.localInstallReady
             playLocal: page.preparedVanilla(cell.packId)
+            prepareAndPlayLocal: (page.microsoftProfileReady || page.offlineProfileReady) && cell.localInstallReady
             gameRunning: page.runningVanilla(cell.packId)
             clientBlocked: !!page.vanillaClientControl && (page.vanillaClientControl.busy || page.vanillaClientControl.runningId !== "")
-            onPrepare: { page.choosePack(cell.packId); if (page.libraryModel.fixtureMode) page.libraryModel.preparePreview(cell.packId); else page.activatePrimaryPack(cell.packId) }
-            onCancelJob: page.activeVanilla(cell.packId) ? page.vanillaClientControl.cancel() : page.libraryModel.cancelPreview(cell.packId)
-            selected: page.selectedKey === cell.packId
-            onChoose: page.choosePack(cell.packId)
-            onSettings: { page.choosePack(cell.packId); page.packSettings(cell.packName,cell.minecraft,cell.loader,Number(cell.memoryMiB),cell.packId) }
-            onOpenMenu: anchor => page.openPackMenu(cell.packId,anchor)
-            onPackAction: kind => page.packAction(kind,cell.packId)
-            onAction: (title,kind) => page.previewAction(title,kind)
+            onPrepare: { if (cell.importing) return; page.choosePack(cell.packId); if (page.libraryModel.fixtureMode) page.libraryModel.preparePreview(cell.packId); else page.activatePrimaryPack(cell.packId) }
+            allowJobCancel: !cell.importing || (!cell.importState.finishing && !cell.importState.cancelling)
+            cancelJobLabel: cell.importing ? qsTr("Отменить импорт") + " " + title : qsTr("Отменить") + " " + title
+            onCancelJob: {
+                if (cell.importing) page.libraryModel.cancelArchiveImport(cell.packImportKey)
+                else if (page.activeVanilla(cell.packId)) page.vanillaClientControl.cancel()
+                else page.libraryModel.cancelPreview(cell.packId)
+            }
+            selected: !cell.importing && page.selectedKey === cell.packId
+            onChoose: { if (!cell.importing) page.choosePack(cell.packId) }
+            onSettings: { if (cell.importing) return; page.choosePack(cell.packId); page.packSettings(cell.packName,cell.minecraft,cell.loader,Number(cell.memoryMiB),cell.packId) }
+            onOpenMenu: anchor => { if (!cell.importing) page.openPackMenu(cell.packId,anchor) }
+            onPackAction: kind => { if (!cell.importing) page.packAction(kind,cell.packId) }
+            onAction: (title,kind) => { if (!cell.importing) page.previewAction(title,kind) }
         }
     }
 }

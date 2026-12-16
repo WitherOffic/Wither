@@ -32,6 +32,39 @@ struct Entry {
 };
 struct Layout { QVector<Entry> entries; QString prefix; qint64 payloadBytes=0; };
 
+inline QString archiveName(const QByteArray &raw,quint16 flags,quint8 creator,bool compatibility) {
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    QString name=decoder.decode(raw);
+    const bool windowsLegacy=compatibility && !(flags&0x0800) && (creator==0 || creator==10);
+    // Each ZIP name is complete. A buffered UTF-8 suffix or stripped BOM must not rename it.
+    if(decoder.hasError() || name.toUtf8()!=raw) {
+        if(!windowsLegacy || raw.startsWith(QByteArray::fromHex("efbbbf"))) return {};
+        // Windows DOS-Cyrillic exports lack the UTF-8 flag. Restrict fallback to ASCII and
+        // CP866 Russian letters, not arbitrary 8-bit names or locale-dependent conversions.
+        name.clear();
+        for(const auto byte:raw) {
+            const auto code=quint8(byte);
+            if(code<=0x7f) name.append(QChar(ushort(code)));
+            else if(code>=0x80 && code<=0xaf) name.append(QChar(ushort(0x410+code-0x80)));
+            else if(code>=0xe0 && code<=0xef) name.append(QChar(ushort(0x440+code-0xe0)));
+            else if(code==0xf0 || code==0xf1) name.append(QChar(ushort(code==0xf0?0x401:0x451)));
+            else return {};
+        }
+    }
+    if(windowsLegacy && name.contains(QChar(0x15))) {
+        // Old DOS writers use 0x15 for the Minecraft section glyph in a resource-pack title.
+        // Never translate this control in a directory name or in executable/content paths.
+        const auto parts=name.split('/');
+        if((parts.size()!=2 && parts.size()!=3) || parts.at(parts.size()-2)!="resourcepacks" ||
+           !parts.constLast().endsWith(".zip",Qt::CaseInsensitive) ||
+           parts.mid(0,parts.size()-1).join('/').contains(QChar(0x15))) return {};
+        for(qsizetype i=0;i<name.size();++i) if(name.at(i)==QChar(0x15)) {
+            if(i+1==name.size() || !QStringLiteral("0123456789abcdefklmnor").contains(name.at(i+1).toLower())) return {};
+            name[i]=QChar(0x00a7);
+        }
+    }
+    return name;
+}
 inline bool inspect(QFile &file,Layout &out,const ContentTransfer &transfer,bool requireWorld=true) {
     if(file.size()<22 || file.size()>FileLimit) return false;
     const auto tailBase=qMax<qint64>(0,file.size()-65557);
@@ -62,10 +95,8 @@ inline bool inspect(QFile &file,Layout &out,const ContentTransfer &transfer,bool
         if(n==0 || n>960 || next>records.size()) return false;
         Entry e;
         e.rawName=records.mid(pos+46,n);
-        QStringDecoder decoder(QStringDecoder::Utf8);
-        e.path=decoder.decode(e.rawName);
-        // Each ZIP name is complete. A buffered UTF-8 suffix or stripped BOM must not rename it.
-        if(decoder.hasError() || e.path.toUtf8()!=e.rawName) return false;
+        e.path=archiveName(e.rawName,read16(records,pos+8),quint8(records.at(pos+5)),!requireWorld);
+        if(e.path.isEmpty()) return false;
         e.directory=e.path.endsWith('/');
         if(e.directory) e.path.chop(1);
         const auto parts=e.path.split('/');

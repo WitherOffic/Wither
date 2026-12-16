@@ -1,6 +1,7 @@
 #pragma once
 #include "packcontentfiles.h"
 #include <QSysInfo>
+#include "macappabi.h"
 #ifdef Q_OS_MACOS
 #include <sys/sysctl.h>
 #endif
@@ -77,10 +78,19 @@ inline QString canonicalArch(const QString &name) {
     if(name=="arm64" || name=="aarch64") return "arm64";
     return {};
 }
-// The launcher updater uses its build architecture. Game artifacts instead
-// follow the hardware on macOS, including when Wither itself runs in Rosetta.
+// Game artifacts normally follow macOS hardware. A proven translated Intel
+// launcher keeps Java and natives together in the Intel ABI.
 inline QString gameArchitectureForHost(const QString &build,bool mac,bool armHardware,bool translated) {
-    return mac && (armHardware || translated) ? QStringLiteral("arm64") : canonicalArch(build);
+    return MacAppAbi::useArm(canonicalArch(build),mac,armHardware,translated) ? QStringLiteral("arm64") : canonicalArch(build);
+}
+inline bool macProcessTranslated() {
+#ifdef Q_OS_MACOS
+    int value=0;
+    size_t bytes=sizeof(value);
+    return sysctlbyname("sysctl.proc_translated",&value,&bytes,nullptr,0)==0 && bytes==sizeof(value) && value==1;
+#else
+    return false;
+#endif
 }
 inline QString gameArchitecture() {
     const auto build=QSysInfo::buildCpuArchitecture();
@@ -90,7 +100,7 @@ inline QString gameArchitecture() {
         size_t bytes=sizeof(value);
         return sysctlbyname(name,&value,&bytes,nullptr,0)==0 && bytes==sizeof(value) && value==1;
     };
-    static const bool translated=flag("sysctl.proc_translated");
+    static const bool translated=macProcessTranslated();
     static const bool armHardware=flag("hw.optional.arm64");
     return gameArchitectureForHost(build,true,armHardware,translated);
 #else

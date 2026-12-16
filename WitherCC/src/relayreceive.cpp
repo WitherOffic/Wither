@@ -157,7 +157,7 @@ PackShareImport::Prepared RelayReceive::preparePack(const RelayCode::Ticket &cod
     const QStorageInfo disk(root);
     if(disk.isValid() && disk.isReady() && disk.bytesAvailable()>=0 && disk.bytesAvailable()<code.bytes+64LL*1024*1024)
         return fail(QStringLiteral("Недостаточно места для архива."));
-    QTemporaryDir downloadStage(QDir(root).filePath(".wither-receive-XXXXXX"));
+    ImportStage::Directory downloadStage(QDir(root).filePath(".wither-receive-XXXXXX"));
     if(!downloadStage.isValid()) return fail(QStringLiteral("Не удалось создать временную папку."));
     const auto path=downloadStage.filePath("archive.zip");
     QFile output(path);

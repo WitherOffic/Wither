@@ -1,5 +1,6 @@
 #pragma once
 #include "logprivacy.h"
+#include "clientcrashadvice.h"
 #include <QByteArrayView>
 #include <QDir>
 #include <QFile>
@@ -14,15 +15,20 @@ public:
         if(!file_.open(QIODevice::WriteOnly|QIODevice::NewOnly)) return false;
         bearer_=bearer;
         written_=0;
+        diagnosis_=ClientCrashAdvice::Kind::None;
         for(auto &channel: channels_) channel={};
         return true;
     }
     QString path() const { return file_.fileName(); }
-    void event(QByteArray line) {
+    void event(QByteArray line,bool diagnosisEvent=false) {
         if(!file_.isOpen() || written_>=fileLimit_) return;
+        if(!diagnosisEvent && line.trimmed().startsWith("Wither crash diagnosis: ")) return;
         if(!bearer_.isEmpty()) line.replace(bearer_,"[REDACTED]");
         line=LogPrivacy::redact(QString::fromUtf8(line)).toUtf8();
-        line.replace('\0','?');line.append('\n');
+        line.replace('\0','?');
+        // Classify only the already redacted line, then discard its diagnostic text.
+        if(const auto kind=ClientCrashAdvice::classify(line); kind!=ClientCrashAdvice::Kind::None) diagnosis_=kind;
+        line.append('\n');
         if(line.size()>fileLimit_-written_) return;
         const auto count=file_.write(line);
         if(count>0) written_+=count;
@@ -50,6 +56,11 @@ public:
             channel={};
         }
     }
+    ClientCrashAdvice::Kind exit(int code,bool failed) {
+        if(failed && diagnosis_!=ClientCrashAdvice::Kind::None) event(ClientCrashAdvice::marker(diagnosis_),true);
+        event("Minecraft exit: "+QByteArray::number(code));
+        return failed ? diagnosis_ : ClientCrashAdvice::Kind::None;
+    }
     void close() {
         file_.close();
         bearer_.fill('\0');
@@ -65,4 +76,5 @@ private:
     QByteArray bearer_;
     Channel channels_[2];
     qint64 written_=0;
+    ClientCrashAdvice::Kind diagnosis_=ClientCrashAdvice::Kind::None;
 };

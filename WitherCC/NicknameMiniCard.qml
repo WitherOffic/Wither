@@ -24,7 +24,7 @@ Rectangle {
     readonly property string frameArt: art("frame",1)
     function art(kind: string, slot: int): string {
         const id=preview?.cosmetics?.[kind]
-        return id ? (Cosmetics.items.find(item => item.id===id && item.slot===slot)?.art || "") : ""
+        return id ? (Cosmetics.artwork(id,slot)) : ""
     }
     implicitHeight: Math.max(100,body.implicitHeight+(requestCard ? 26 : 24)+extraHeight)
     radius: 11; border.color: requestCard ? theme[7] : theme[5]; color: theme[3]; clip: true

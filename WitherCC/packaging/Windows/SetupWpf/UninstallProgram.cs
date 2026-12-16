@@ -36,7 +36,7 @@ namespace WitherMaintenance
             if (args.Length == 1 && args[0] == "--preview-uninstall-danger") return Preview(true);
             if (args.Length == 2 && args[0] == "--preview-layout-test") return PreviewLayoutTest(args[1]);
             if (args.Length == 3 && args[0] == "--close-fixture" && args[1].Length == 32)
-                return CloseFixture(args[1], args[2] == "graceful");
+                return CloseFixture(args[1], args[2]);
             try
             {
                 return args.Length == 1 && args[0] == "--self-test" ? SelfTest() : Run(args);
@@ -73,20 +73,20 @@ namespace WitherMaintenance
             {
                 if (!Same(current, original)) return 2;
                 var dataPaths = DataPaths(target, LocalWitherRoot());
-                var choice = ConfirmUninstall(string.Join("\n", dataPaths));
-                if (choice == DialogResult.Cancel) return 0;
-                bool purge = choice == DialogResult.Yes;
-                if (purge && !ConfirmDataRemoval(string.Join("\n", dataPaths))) return 0;
+                if (!ConfirmUninstall(string.Join("\n", dataPaths))) return 0;
+                string temp = OutsideWorkingDirectory(target, dataPaths);
+                Environment.CurrentDirectory = temp;
                 if (!CloseLauncher(exe, id)) return 0;
-                if (purge) foreach (string dataPath in dataPaths) PlanManagedData(dataPath);
+                foreach (string dataPath in dataPaths) PlanManagedData(dataPath);
                 AssertNotRunning(exe);
-                string copy = Path.Combine(Path.GetTempPath(), "Wither-Uninstall-" + Guid.NewGuid().ToString("N") + ".exe");
+                string copy = Path.Combine(temp, "Wither-Uninstall-" + Guid.NewGuid().ToString("N") + ".exe");
                 File.Copy(current, copy, false);
                 string nonce = Guid.NewGuid().ToString("N");
                 using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\Wither.Uninstall.Ready." + nonce))
                 {
                     var p = new ProcessStartInfo(copy, "--remove " + id + " " + Process.GetCurrentProcess().Id +
-                        (purge ? " purge " : " keep ") + nonce);
+                        " purge " + nonce);
+                    p.WorkingDirectory = temp;
                     p.UseShellExecute = false;
                     p.CreateNoWindow = true;
                     using (var child = Process.Start(p))
@@ -97,7 +97,7 @@ namespace WitherMaintenance
             }
             int pid;
             Guid readyId;
-            if (args.Length != 5 || (args[3] != "keep" && args[3] != "purge") || !Guid.TryParseExact(args[4], "N", out readyId) ||
+            if (args.Length != 5 || args[3] != "purge" || !Guid.TryParseExact(args[4], "N", out readyId) ||
                 args[0] != "--remove" || args[1] != id || !int.TryParse(args[2], out pid) || pid <= 0 ||
                 !Same(Path.GetDirectoryName(current), Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar)) ||
                 !Path.GetFileName(current).StartsWith("Wither-Uninstall-", StringComparison.Ordinal)) return 2;
@@ -115,7 +115,7 @@ namespace WitherMaintenance
             }
             catch (ArgumentException) { return 2; }
             catch (WaitHandleCannotBeOpenedException) { return 2; }
-            bool removeData = args[3] == "purge";
+            Environment.CurrentDirectory = OutsideWorkingDirectory(target, DataPaths(target, LocalWitherRoot()));
             var quarantined = new List<KeyValuePair<string,string>>();
             // The updater and remover must not touch the same install concurrently.
             using (var transaction = new Mutex(false, @"Local\Wither.Setup." + Environment.UserName))
@@ -149,15 +149,12 @@ namespace WitherMaintenance
                             var cached = PlanQtCache(cache);
                             try
                             {
-                                if (removeData)
+                                var paths = DataPaths(target, localRoot);
+                                foreach (string path in paths) PlanManagedData(path);
+                                foreach (string path in paths)
                                 {
-                                    var paths = DataPaths(target, localRoot);
-                                    foreach (string path in paths) PlanManagedData(path);
-                                    foreach (string path in paths)
-                                    {
-                                        string staged = StageManagedData(path);
-                                        if (staged != null) quarantined.Add(new KeyValuePair<string,string>(path,staged));
-                                    }
+                                    string staged = StageManagedData(path);
+                                    if (staged != null) quarantined.Add(new KeyValuePair<string,string>(path,staged));
                                 }
                                 RemoveInstalledProgram(target, exe, cache, cached);
                             }
@@ -189,9 +186,9 @@ namespace WitherMaintenance
                                 catch (Exception ex)
                                 { throw new IOException("Приложение удалено, но Windows мешает удалить данные:\n" + entry.Value + "\n\n" + ex.Message, ex); }
                             }
-                            RejectLinks(target);
-                            if (Directory.Exists(target) && Directory.GetFileSystemEntries(target).Length==0)
-                                Directory.Delete(target,false);
+                            if (!Same(target, localRoot)) DeleteEmptyOwnedFolder(localRoot);
+                            RemoveProgramDirectory(target, marker, id, current);
+                            Registry.CurrentUser.DeleteSubKey(Key, false);
                         }
                         finally { launcher.ReleaseMutex(); }
                     }
@@ -199,9 +196,7 @@ namespace WitherMaintenance
                 finally { transaction.ReleaseMutex(); }
             }
             MoveFileEx(current, null, 4); // Best-effort temporary stub cleanup at reboot.
-            string outcome = removeData
-                ? "Приложение, ярлыки и локальная папка данных Wither удалены. Minecraft вне Wither и облачные данные не затронуты."
-                : "Приложение и ярлыки удалены. Сборки, миры и настройки сохранены на этом ПК.";
+            string outcome = "Приложение, ярлыки и локальные данные Wither удалены безвозвратно.";
             if (Directory.Exists(target))
                 outcome += "\n\nПапка установки не пуста: неизвестные или ещё занятые файлы оставлены на месте.\n" + target;
             string remainingCache = Path.Combine(LocalWitherRoot(), "QtRuntime");
@@ -211,6 +206,21 @@ namespace WitherMaintenance
             return 0;
         }
 
+
+        static string OutsideWorkingDirectory(string target, List<string> dataPaths)
+        {
+            string temp = Path.GetFullPath(Path.GetTempPath());
+            RejectLinks(temp);
+            var forbidden = new List<string>(dataPaths) { target, LocalWitherRoot() };
+            foreach (var root in forbidden)
+            {
+                string prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                if (temp.TrimEnd(Path.DirectorySeparatorChar).Equals(root.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase) ||
+                    temp.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Временная папка Windows находится в каталоге Wither. Удаление не начато.");
+            }
+            return temp;
+        }
 
         static string LocalWitherRoot()
         {
@@ -243,29 +253,19 @@ namespace WitherMaintenance
             }
         }
 
-        static DialogResult ConfirmUninstall(string data, Action<Form> fixture = null, float fixtureScale = 0)
+        static bool ConfirmUninstall(string data, Action<Form> fixture = null, float fixtureScale = 0)
         {
-            return Dialog("УДАЛЕНИЕ • WITHER", "Удалить Wither?",
-                "По умолчанию удаляются только приложение и ярлыки. Игровые сборки, миры и настройки останутся на этом ПК.",
-                "Удалить приложение", "Удалить также сборки, миры и настройки", true, fixture, fixtureScale);
-        }
-
-        static bool ConfirmDataRemoval(string data, Action<Form> fixture = null, float fixtureScale = 0)
-        {
-            return Dialog("УДАЛЕНИЕ ЛОКАЛЬНЫХ ДАННЫХ", "Удалить всё с этого ПК?",
-                "Будут безвозвратно удалены приложение, все данные установленного Wither, включая сборки, миры, настройки и резервные копии.\n\n" +
+            return Dialog("ПОЛНОЕ УДАЛЕНИЕ • WITHER", "Удалить Wither полностью?",
+                "Лаунчер закроется. Его сборки, миры, настройки и локальные резервные копии будут удалены безвозвратно.\n\n" +
                 data + "\n\nДругие установки Minecraft, переносные копии и облачные данные не затрагиваются.",
-                "Удалить приложение и данные", null, true, fixture, fixtureScale) == DialogResult.OK;
+                "Удалить Wither", null, true, fixture, fixtureScale) == DialogResult.OK;
         }
-
 
         static int Preview(bool dangerous)
         {
-            if (dangerous) ConfirmDataRemoval(@"C:\Users\Player\AppData\Local\Wither\data");
-            else ConfirmUninstall("");
+            ConfirmUninstall(@"C:\Users\Player\AppData\Local\Wither\data");
             return 0;
         }
-
         // Fixture renders the same modal presentation without invoking Run/registry/data.
         static int PreviewLayoutTest(string folder)
         {
@@ -284,7 +284,7 @@ namespace WitherMaintenance
                             var remove = form.Controls["Primary"] as Button;
                             var more = form.Controls["Danger"] as Button;
                             var close = form.Controls["Close"] as Button;
-                            if (cancel == null || remove == null || close == null || (danger == (more != null)) ||
+                            if (cancel == null || remove == null || close == null || more != null ||
                                 form.AcceptButton != cancel || form.CancelButton != cancel ||
                                 cancel.TabIndex != 0 || !cancel.TabStop || !remove.TabStop || close.AccessibleName != "Закрыть" ||
                                 form.ClientSize.Width < (int)(570 * factor) || cancel.Top != remove.Top ||
@@ -315,7 +315,7 @@ namespace WitherMaintenance
                             form.Close();
                         }
                     };
-                    if (danger) ConfirmDataRemoval(@"C:\Users\Player\AppData\Local\Wither\data", inspect, factor);
+                    if (danger) ConfirmUninstall(@"C:\Users\Player\AppData\Local\Wither\data", inspect, factor);
                     else ConfirmUninstall("", inspect, factor);
                     if (!completed) return danger ? 6 : 5;
                 }
@@ -572,7 +572,10 @@ namespace WitherMaintenance
         static bool CloseLauncher(string exe, string id, Func<bool> testForce = null, int gracefulMilliseconds = 3000)
         {
             if (!AnyOwnedLauncher(exe)) return true;
-            // Coincides with LauncherInstallLocation.MaintenanceEvent; works for minimized and tray-only instances.
+            // Explicit full-removal confirmation is required before this method is called.
+            if (testForce == null && TrySignal(id, true))
+                return WaitForLauncherExit(exe, 45000) || ReportLauncherBusy();
+            // The installed 0.40.2 launcher only implements the ordinary close event.
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 if (!TryRequestExit(id))
@@ -582,14 +585,7 @@ namespace WitherMaintenance
                                 try { process.CloseMainWindow(); } catch (InvalidOperationException) { }
                 if (WaitForLauncherExit(exe, gracefulMilliseconds)) return true;
             }
-            if (testForce == null)
-            {
-                Dialog("УДАЛЕНИЕ ПРИОСТАНОВЛЕНО", "Wither ещё открыт",
-                    "Закрой Wither через меню в трее и повтори. Если Wither занят, закончи операцию или останови игру штатно. " +
-                    "Ни лаунчер, ни Minecraft, ни сервер принудительно не закрывались. Файлы не изменены.",
-                    "Понятно", null, false);
-                return false;
-            }
+            if (testForce == null) return ReportLauncherBusy();
             if (!testForce()) return false;
             // Force is exercised only against an isolated manufactured fixture, never a real install.
             foreach (var process in Process.GetProcessesByName("Wither"))
@@ -607,11 +603,21 @@ namespace WitherMaintenance
             return true;
         }
 
-        static bool TryRequestExit(string id)
+        static bool ReportLauncherBusy()
+        {
+            Dialog("УДАЛЕНИЕ ПРИОСТАНОВЛЕНО", "Wither ещё открыт",
+                "Wither не завершил работу. Закрой игру или сервер, если они ещё работают, и повтори. Удаление файлов не началось.",
+                "Понятно", null, false);
+            return false;
+        }
+
+        static bool TryRequestExit(string id) { return TrySignal(id, false); }
+
+        static bool TrySignal(string id, bool full)
         {
             try
             {
-                using (var signal = EventWaitHandle.OpenExisting(@"Local\Wither.Setup.Close." + id))
+                using (var signal = EventWaitHandle.OpenExisting((full ? @"Local\Wither.Setup.ForceClose." : @"Local\Wither.Setup.Close.") + id))
                     return signal.Set();
             }
             catch (WaitHandleCannotBeOpenedException) { return false; }
@@ -796,6 +802,7 @@ namespace WitherMaintenance
             AssertNotRunning(exe);
             // Verify that Windows actually permits deleting the binary before disturbing shortcuts
             // and registration. If this fails, the user can close the launcher and retry unchanged.
+            RemoveMaintenanceFiles(target);
             RemoveLauncherBinary(target);
             RemoveQtCache(cache,cached);
             DeleteLink(Environment.SpecialFolder.Programs, exe);
@@ -820,12 +827,64 @@ namespace WitherMaintenance
             using (var command = Registry.CurrentUser.OpenSubKey(protocol + @"\shell\open\command"))
                 ownsProtocol = string.Equals(command == null ? null : command.GetValue(null) as string, expected, StringComparison.OrdinalIgnoreCase);
             if (ownsProtocol) Registry.CurrentUser.DeleteSubKeyTree(protocol, false);
-            RemoveMaintenanceFiles(target);
-            Registry.CurrentUser.DeleteSubKey(Key, false);
-            if (Directory.Exists(target) && Directory.GetFileSystemEntries(target).Length == 0)
-                Directory.Delete(target, false);
         }
 
+        static void RetryFileOperation(Action work)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try { work(); return; }
+                catch (IOException ex)
+                {
+                    var error = ex.HResult & 0xFFFF;
+                    if (attempt >= 7 || (error != 16 && error != 32 && error != 33)) throw;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt >= 7) throw;
+                }
+                Thread.Sleep(150 * (attempt + 1));
+            }
+        }
+
+        static void DeleteEmptyOwnedFolder(string folder)
+        {
+            RetryFileOperation(delegate
+            {
+                RejectLinks(folder);
+                if (Directory.Exists(folder) && Directory.GetFileSystemEntries(folder).Length == 0)
+                    Directory.Delete(folder, false);
+            });
+        }
+
+        static void RemoveProgramDirectory(string target, string marker, string id, string copy)
+        {
+            ValidateReceipt(marker, id);
+            string original = Path.Combine(target, Name);
+            try
+            {
+                RetryFileOperation(delegate { RejectLinks(original); File.Delete(original); });
+                RetryFileOperation(delegate { RejectLinks(marker); File.Delete(marker); });
+                DeleteEmptyOwnedFolder(target);
+            }
+            catch
+            {
+                // Keep a retry possible while a foreign process holds the directory open.
+                RejectLinks(marker);
+                RejectLinks(original);
+                if (Directory.Exists(target))
+                {
+                    if (!File.Exists(marker))
+                    {
+                        using (var stream = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (var text = new StreamWriter(stream, new UTF8Encoding(false)))
+                            text.Write("Wither.Install.v1:" + id);
+                    }
+                    if (!File.Exists(original)) File.Copy(copy, original, false);
+                }
+                throw;
+            }
+        }
         static void ValidateReceipt(string marker, string id)
         {
             RejectLinks(marker);
@@ -838,7 +897,7 @@ namespace WitherMaintenance
         {
             foreach (string file in new[] { MainExe, Name, Receipt })
                 RejectLinks(Path.Combine(target, file));
-            File.Delete(Path.Combine(target, MainExe));
+            RetryFileOperation(delegate { string path = Path.Combine(target, MainExe); RejectLinks(path); File.Delete(path); });
         }
 
         static void RemoveMaintenanceFiles(string target)
@@ -847,11 +906,11 @@ namespace WitherMaintenance
                 RejectLinks(Path.Combine(target, file));
             for (int attempt = 0; attempt < 4; attempt++)
             {
-                if (!DeleteOnlyOwnedUpdateLeftovers(target)) break;
+                if (!DeleteOnlyOwnedUpdateLeftovers(target)) return;
                 if (attempt < 3) Thread.Sleep(350);
             }
-            File.Delete(Path.Combine(target, Name));
-            File.Delete(Path.Combine(target, Receipt));
+            throw new IOException("Windows удерживает файлы обновления Wither. Закрой обновление и повтори.");
+
         }
 
         static int SelfTest()
@@ -887,8 +946,10 @@ namespace WitherMaintenance
             RemoveLauncherBinary(program);
             using (var locked = File.Open(Path.Combine(pending, "worker.exe"), FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                RemoveMaintenanceFiles(program);
-                if (Directory.Exists(owned) ||
+                bool blocked = false;
+                try { RemoveMaintenanceFiles(program); }
+                catch (IOException) { blocked = true; }
+                if (!blocked || Directory.Exists(owned) ||
                     !File.Exists(Path.Combine(pending, "target.name")) ||
                     !File.Exists(Path.Combine(foreign, "worker.exe"))) return 1;
             }
@@ -898,11 +959,11 @@ namespace WitherMaintenance
             File.Delete(Path.Combine(foreign, "target.name"));
             File.Delete(Path.Combine(foreign, "update.log"));
             Directory.Delete(foreign, false);
-            if (File.Exists(Path.Combine(program, MainExe)) || File.Exists(Path.Combine(program, Name)) ||
-                File.Exists(Path.Combine(program, Receipt)) ||
+            if (File.Exists(Path.Combine(program, MainExe)) || !File.Exists(Path.Combine(program, Name)) ||
+                !File.Exists(Path.Combine(program, Receipt)) ||
                 File.ReadAllText(Path.Combine(data, "world.dat")) != "world" ||
                 File.ReadAllText(Path.Combine(program, "notes.txt")) != "preserve") return 1;
-            // Exercise keep (above), busy worlds and optional purge using only the fixture.
+            // Exercise busy worlds and full removal using only the fixture.
             string save = Path.Combine(data, "game", "instances", "fixture", "game", "saves", "world");
             Directory.CreateDirectory(save);
             string sessionLock = Path.Combine(save, "session.lock");
@@ -923,9 +984,17 @@ namespace WitherMaintenance
             DeleteStagedData(staged);
             if (Directory.Exists(staged) || File.ReadAllText(Path.Combine(program, "notes.txt")) != "preserve") return 1;
             if (!SelfTestQtCache(root, program)) return 1;
-            if (!SelfTestClose(root, program)) return 1;
+            if (!SelfTestClose(root, program) || !SelfTestDirectoryRetry(root)) return 1;
+            // Exercise the final install-tree cleanup while preserving unknown files.
+            var receipt = Path.Combine(program, Receipt);
+            var installId = Guid.NewGuid().ToString("N");
+            File.WriteAllText(receipt, "Wither.Install.v1:" + installId);
+            RemoveProgramDirectory(program, receipt, installId, Assembly.GetExecutingAssembly().Location);
+            if (File.Exists(Path.Combine(program, Name)) || File.Exists(receipt) ||
+                File.ReadAllText(Path.Combine(program, "notes.txt")) != "preserve") return 1;
             File.Delete(Path.Combine(program, "notes.txt"));
-            Directory.Delete(program, false);
+            DeleteEmptyOwnedFolder(program);
+            if (Directory.Exists(program)) return 1;
             Directory.Delete(root, false);
             return 0;
         }
@@ -967,7 +1036,7 @@ namespace WitherMaintenance
                 File.Exists(Path.Combine(cache,CacheLock))) return false;
             foreach(string path in paths)
                 if (File.ReadAllText(Path.Combine(path,"world.dat"))!="preserve") return false;
-            // Delete only the manufactured test folders after proving default retention.
+            // Delete only the manufactured test folders after proving foreign folders were preserved.
             DeleteStagedData(foreign);
             RemoveQtCache(cache,PlanQtCache(cache));
             if (Directory.Exists(cache)) return false;
@@ -992,10 +1061,12 @@ namespace WitherMaintenance
             var id = Guid.NewGuid().ToString("N");
             var forceId = Guid.NewGuid().ToString("N");
             var decoyId = Guid.NewGuid().ToString("N");
+            var fullId = Guid.NewGuid().ToString("N");
             // Pre-create readiness events so the child cannot finish signalling before we open them.
             using (var ready = FixtureReady(id))
             using (var forceReady = FixtureReady(forceId))
             using (var decoyReady = FixtureReady(decoyId))
+            using (var fullReady = FixtureReady(fullId))
             using (var decoy = StartCloseFixture(decoyPath, decoyId, false))
             using (var graceful = StartCloseFixture(exact, id, true))
             {
@@ -1004,6 +1075,15 @@ namespace WitherMaintenance
                     if (!ready.WaitOne(6000) || !decoyReady.WaitOne(6000)) return false;
                     if (!CloseLauncher(exact, id, delegate { return false; }, 750) ||
                         !graceful.WaitForExit(2000) || decoy.HasExited) return false;
+                    using (var full = StartCloseFixture(exact, fullId, "full"))
+                    {
+                        try
+                        {
+                            if (!fullReady.WaitOne(6000) || !CloseLauncher(exact, fullId) ||
+                                !full.WaitForExit(2000) || decoy.HasExited) return false;
+                        }
+                        finally { StopFixture(full); }
+                    }
                     using (var stubborn = StartCloseFixture(exact, forceId, false))
                     {
                         try
@@ -1029,23 +1109,59 @@ namespace WitherMaintenance
         }
 
         static Process StartCloseFixture(string path, string id, bool graceful)
+        { return StartCloseFixture(path, id, graceful ? "graceful" : "stubborn"); }
+
+        static Process StartCloseFixture(string path, string id, string mode)
         {
-            return Process.Start(new ProcessStartInfo(path, "--close-fixture " + id + (graceful ? " graceful" : " stubborn"))
+            return Process.Start(new ProcessStartInfo(path, "--close-fixture " + id + " " + mode)
             { UseShellExecute = false, CreateNoWindow = true });
         }
 
         static EventWaitHandle FixtureReady(string id)
         { return new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\Wither.Uninstall.FixtureReady." + id); }
 
-        static int CloseFixture(string id, bool graceful)
+        static int CloseFixture(string id, string mode)
         {
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Wither.Setup.Close." + id))
             using (var ready = FixtureReady(id))
+            using (var force = mode == "full" ? new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Wither.Setup.ForceClose." + id) : null)
             {
                 ready.Set();
-                if (graceful) signal.WaitOne(20000);
+                if (force != null) force.WaitOne(20000);
+                else if (mode == "graceful") signal.WaitOne(20000);
                 else Thread.Sleep(20000);
                 return 0;
+            }
+        }
+
+        static bool SelfTestDirectoryRetry(string root)
+        {
+            string target = Path.Combine(root, "cwd-blocker");
+            Directory.CreateDirectory(target);
+            var id = Guid.NewGuid().ToString("N");
+            using (var ready = FixtureReady(id))
+            using (var other = Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
+                "--close-fixture " + id + " graceful")
+            { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = target }))
+            {
+                try
+                {
+                    if (!ready.WaitOne(6000)) return false;
+                    bool blocked = false;
+                    try { Directory.Delete(target, false); }
+                    catch (IOException) { blocked = true; }
+                    catch (UnauthorizedAccessException) { blocked = true; }
+                    if (!blocked || !Directory.Exists(target)) return false;
+                    using (var signal = EventWaitHandle.OpenExisting(@"Local\Wither.Setup.Close." + id))
+                    {
+                        var release = new Thread(delegate() { Thread.Sleep(500); signal.Set(); });
+                        release.Start();
+                        try { DeleteEmptyOwnedFolder(target); }
+                        finally { release.Join(); }
+                    }
+                    return !Directory.Exists(target) && other.WaitForExit(2000);
+                }
+                finally { StopFixture(other); }
             }
         }
 
@@ -1085,7 +1201,7 @@ namespace WitherMaintenance
                 if (entries.Length == 0)
                 {
                     try { Directory.Delete(dir, false); } catch (IOException) { retry = true; }
-                    catch (UnauthorizedAccessException) { }
+                    catch (UnauthorizedAccessException) { retry = true; }
                     continue;
                 }
                 string proof = Path.Combine(dir, "target.name");
@@ -1099,18 +1215,18 @@ namespace WitherMaintenance
                     if ((File.GetAttributes(worker) & FileAttributes.ReparsePoint) != 0) continue;
                     try { using (File.Open(worker, FileMode.Open, FileAccess.Read, FileShare.None)) { } }
                     catch (IOException) { retry = true; continue; }
-                    catch (UnauthorizedAccessException) { continue; }
+                    catch (UnauthorizedAccessException) { retry = true; continue; }
                     try { File.Delete(worker); }
                     catch (IOException) { retry = true; continue; }
-                    catch (UnauthorizedAccessException) { continue; }
+                    catch (UnauthorizedAccessException) { retry = true; continue; }
                 }
                 foreach (string file in new[] { "incoming.exe", "previous.exe", "release.json", "update.log",
                     "apply", "abort", "worker.ready", "app.ready", "installed" })
                 {
                     string p = Path.Combine(dir, file);
                     try { if (File.Exists(p) && (File.GetAttributes(p) & FileAttributes.ReparsePoint) == 0) File.Delete(p); }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
+                    catch (IOException) { retry = true; }
+                    catch (UnauthorizedAccessException) { retry = true; }
                 }
                 try
                 {
@@ -1122,8 +1238,8 @@ namespace WitherMaintenance
                         Directory.Delete(dir, false);
                     }
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                catch (IOException) { retry = true; }
+                catch (UnauthorizedAccessException) { retry = true; }
             }
             return retry;
         }

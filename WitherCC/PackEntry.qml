@@ -16,8 +16,10 @@ Dialog {
     readonly property var ramPresets: [512,2048,4096,8192,16384,32768]
     property int userRamMiB: 0
     readonly property int selectedRamMiB: Math.max(512,Math.min(ramLimit,
-        userRamMiB || preferredRam || (selectedLoader === "Vanilla" ? 2048 : 4096)))
-    function memoryLabel(value: int): string { return value % 1024 === 0 ? value/1024 + " GB" : value + " MB" }
+        userRamMiB || preferredRam || ((stage === "memory" ? (rawArchive ? rawLoader : archivePreview.loader || inspectedManifest.loader) : selectedLoader) === "Vanilla" ? 2048 : 4096)))
+    function memoryLabel(value: int): string {
+        return value % 1024 === 0 ? value/1024 + (english ? " GB" : " ГБ") : value + (english ? " MB" : " МБ")
+    }
     function ramPosition(mib: int): real {
         for(let i=1;i<ramPresets.length;++i)
             if(mib<=ramPresets[i]) return (i-1)*100+100*(mib-ramPresets[i-1])/(ramPresets[i]-ramPresets[i-1])
@@ -35,16 +37,58 @@ Dialog {
     property var inspectedManifest: ({})
     property url manifestFile: ""
     property bool sharedZip: false
+    property bool folderImport: false
+    property bool automaticDrop: false
+    property bool automaticSubmitAttempted: false
     property var archivePreview: ({})
     property string rawGame: ""
     property string rawLoader: ""
     property string rawBuild: ""
     readonly property var rawLoaders: ["Vanilla", "Fabric", "Quilt", "Forge", "NeoForge"]
-    readonly property bool rawArchive: sharedZip && !!archivePreview.fingerprint && archivePreview.format === "LocalZip"
+    readonly property bool rawArchive: sharedZip && !!archivePreview.fingerprint && ["LocalZip","ModsZip","LocalFolderManual"].includes(archivePreview.format)
+    readonly property var rawLoaderOptions: archivePreview.format === "ModsZip" ? rawLoaders.slice(1) : rawLoaders
+    readonly property bool rawRequestMatches: rawArchive && !!rawLoader && !!versionCatalog && versionCatalog.loader === rawLoader
+    readonly property bool rawVersionsBusy: rawRequestMatches && versionCatalog.busy
+    readonly property var rawGames: rawRequestMatches ? Array.from(versionCatalog.games || []) : []
+    readonly property var rawBuilds: rawRequestMatches && !rawVersionsBusy && !!rawGame && versionCatalog.game === rawGame
+        ? Array.from(versionCatalog.builds || []) : []
+    readonly property bool rawBuildInstallable: rawBuilds.includes(rawBuild) && versionCatalog.canInstallBuild(rawBuild)
+    readonly property string rawVersionNotice: rawVersionsBusy ? (english ? "Loading versions..." : "Загружаю версии…") :
+        rawBuild && rawBuilds.includes(rawBuild) && !rawBuildInstallable
+            ? (english ? "This loader version is official, but Wither cannot install it yet." : "Эта версия загрузчика есть в официальном каталоге, но Wither пока не умеет её устанавливать.") :
+        rawRequestMatches ? (versionCatalog.notice || (rawGame && rawLoader !== "Vanilla" && !rawBuilds.length
+            ? (english ? "No supported loader versions for this Minecraft release." : "Для этой версии Minecraft нет поддерживаемых версий загрузчика.") : "")) : ""
     readonly property bool rawArchiveReady: rawArchive && !friendZipOnly && !curseOnly && !modrinthFileOnly &&
-        /^[0-9][A-Za-z0-9.+_-]{0,59}$/.test(rawGame.trim()) && rawLoaders.includes(rawLoader) &&
-        (rawLoader === "Vanilla" || /^[0-9][A-Za-z0-9.+_-]{0,59}$/.test(rawBuild.trim()))
-    onArchivePreviewChanged: { rawGame = ""; rawLoader = ""; rawBuild = "" }
+        !rawVersionsBusy && rawLoaderOptions.includes(rawLoader) && rawGames.includes(rawGame) &&
+        versionCatalog.game === rawGame && (rawLoader === "Vanilla" || rawBuildInstallable)
+    function clearRawVersions() {
+        if (rawLoader && versionCatalog) versionCatalog.cancel()
+        rawGame = ""; rawLoader = ""; rawBuild = ""
+    }
+    function chooseRawLoader(index: int) {
+        const picked = rawLoaderOptions[index] || ""
+        if (!picked || !versionCatalog || !rawArchive) return
+        const preferred = rawGame
+        rawGame = ""; rawBuild = ""; rawLoader = picked
+        versionCatalog.loadForImport(picked, preferred)
+    }
+    function chooseRawGame(index: int) {
+        const picked = rawGames[index] || ""
+        if (!picked || !rawRequestMatches) return
+        rawBuild = ""; rawGame = picked
+        versionCatalog.selectGame(picked)
+    }
+    function retryRawVersions() {
+        if (!rawRequestMatches) return
+        rawBuild = ""
+        versionCatalog.retry()
+    }
+    onArchivePreviewChanged: clearRawVersions()
+    // A filename can prompt a role choice, but never proves the pack type.
+    readonly property bool serverNamedArchive: /(^|[ ._(-])(?:серверка|сервер|serverpack|server)(?=$|[ ._)-])/i.test(archiveTitle)
+    readonly property bool serverArchiveRoute: stage === "file" && !libraryModel.fixtureMode && sharedZip && !folderImport &&
+        !friendZipOnly && !curseOnly && !modrinthFileOnly && !inspectingArchive && !zipImporting &&
+        libraryModel.isSharedZip(manifestFile) && (rawArchive || serverNamedArchive || notice.startsWith("Это серверный архив."))
     property bool mrpackDownloadAvailable: false
     property bool friendZipOnly: false
     function openFriendZip() {
@@ -55,15 +99,36 @@ Dialog {
         picker.open()
     }
     readonly property bool downloadsMrpack: mrpackDownloadAvailable && !libraryModel.fixtureMode && sharedZip && archivePreview.format === "Modrinth" && archivePreview.pending > 0
+    readonly property bool droppedOfficialModrinth: automaticDrop && !friendZipOnly &&
+        downloadsMrpack && archivePreview.officialModrinthDownloads === true
     readonly property bool inspectingArchive: libraryModel.archiveInspectBusy
+    // React to the settled preview and busy flags, not to a transient callback
+    // or string representation of a local URL. The C++ worker still pins the
+    // original file by its preview fingerprint before it downloads anything.
+    readonly property bool automaticSubmitReady: automaticDrop && !automaticSubmitAttempted &&
+        visible && stage === "file" && !libraryModel.fixtureMode && !libraryModel.readOnly &&
+        !friendZipOnly && !zipImporting && !inspectingArchive && !catalogBusy && !notice &&
+        (sharedZip ? !!archivePreview.fingerprint && !rawArchive && !serverNamedArchive &&
+            (archivePreview.format !== "Modrinth" || !archivePreview.pending || droppedOfficialModrinth)
+            : !!inspectedManifest.fingerprint && !!packName.trim())
+    Timer {
+        interval: 100
+        running: view.automaticSubmitReady
+        onTriggered: {
+            if (!view.automaticSubmitReady) return
+            view.automaticSubmitAttempted = true
+            view.beginMemoryReview()
+        }
+    }
     onClosed: {
         if(inspectingArchive) libraryModel.cancelArchiveInspection()
+        clearRawVersions()
         searchDelay.stop(); libraryModel.clearLiveModpack(); catalogBusy=false
         if (!libraryModel.fixtureMode && versionCatalog) versionCatalog.cancel()
     }
     property var zipProgress: ({})
     property bool backgroundingArchive: false
-    readonly property bool zipImporting: libraryModel.sharedImportBusy
+    readonly property bool zipImporting: false
     function syncZip() { zipProgress = libraryModel.sharedImportStatus() }
     Timer { interval: 180; repeat: true; running: view.visible && view.zipImporting; onTriggered: view.syncZip() }
     Connections {
@@ -73,6 +138,7 @@ Dialog {
             view.archivePreview = data
             view.notice = error
             if (data.name) view.packName = data.name
+
         }
         function onSharedImportChanged() { view.syncZip() }
         function onLiveModpacksFinished(result) {
@@ -96,12 +162,7 @@ Dialog {
             view.confirmed=false; view.packName=result.name
             if (view.stage === "source") view.stage="release"
         }
-        function onSharedImportFinished(id,message) {
-            if (view.backgroundingArchive || !view.visible || (!view.catalogImport && (view.stage !== "file" || !view.sharedZip))) return
-            view.catalogImport=false
-            view.notice = message
-            if (id) { view.close(); view.added(id) }
-        }
+
     }
     property string packName: ""
     property string linkText: ""
@@ -208,15 +269,19 @@ Dialog {
     Timer { id: searchDelay; interval: 300; onTriggered: view.loadCatalog(0) }
     readonly property string titleLabel: ({
         source:"Добавить сборку", create:"Создать сборку", file:friendZipOnly?"Импорт сборки друга":curseOnly?"Импорт CurseForge":"Импорт сборки",
+        memory:english ? "Minecraft memory" : "Оперативная память",
         catalogue:"Каталог Modrinth", release:"Выбрать версию Modrinth"
     })[stage] || "Добавить сборку"
     signal added(string id)
     signal backgroundArchiveStarted(var details)
+    signal serverArchiveRequested(url archive)
     function showEntry() {
         if (zipImporting || inspectingArchive) return
-        friendZipOnly = false; sharedZip = false; archivePreview = ({})
+        friendZipOnly = false; sharedZip = false; folderImport = false; archivePreview = ({})
         searchDelay.stop(); libraryModel.clearLiveModpack(); catalogRows=[]; liveProject=null
         catalogBusy=false; catalogImport=false; backgroundingArchive=false; catalogNext=false; catalogPage=0
+        automaticDrop = false
+        automaticSubmitAttempted = false
         stage = "source"; notice = ""; packName = ""; linkText = ""; archiveTitle = ""
         searchText = ""; chosenSlug = ""; gameIndex = 0; loaderIndex = 0; buildIndex = testVersions ? 0 : -1
         requestedGame = ""; gameFilter = ""; userRamMiB=0
@@ -238,6 +303,7 @@ Dialog {
     }
     function showArchive(curse: bool) { if (zipImporting || inspectingArchive) return; sharedZip = false; archivePreview = ({}); curseOnly = curse; modrinthFileOnly = false; archiveTitle = ""; inspectedManifest = ({}); manifestFile = ""; confirmed = false; notice = ""; stage = "file" }
     function pickArchive(file: url): bool {
+        folderImport = false
         if (zipImporting || inspectingArchive) return false
         archivePreview = ({})
         confirmed = false
@@ -266,6 +332,7 @@ Dialog {
             archiveTitle = inspectedManifest.name || ""
             packName = archiveTitle
             notice = archiveTitle ? "" : libraryModel.jobNotice
+
             return !!archiveTitle
         }
         const name = libraryModel.previewArchiveName(file,curseOnly)
@@ -324,19 +391,42 @@ Dialog {
         if (!slug) { notice = "Введите ссылку HTTPS на сборку: modrinth.com/modpack/…"; return }
         selectProject(slug)
     }
+    readonly property bool archiveSubmitReady: !libraryModel.fixtureMode && (sharedZip
+        ? !!archivePreview.fingerprint && (!rawArchive || rawArchiveReady) &&
+            (!((downloadsMrpack && !droppedOfficialModrinth) || friendZipOnly) || confirmed)
+        : !!inspectedManifest.fingerprint && !!packName.trim())
+    function beginMemoryReview() {
+        if (stage !== "file" || !archiveSubmitReady || zipImporting || inspectingArchive || catalogBusy) return
+        // Cancel pending automatic submission before showing the review.
+        automaticSubmitAttempted = true
+        userRamMiB = 0
+        notice = ""
+        stage = "memory"
+    }
     function submit() {
         if(zipImporting || inspectingArchive || catalogBusy) return
-        if(libraryModel.readOnly || (!libraryModel.fixtureMode && !["create","file","release"].includes(stage))) return
+        if(libraryModel.readOnly || (!libraryModel.fixtureMode && !["create","file","memory","release"].includes(stage))) return
+        const importingFile = stage === "file" || stage === "memory"
+        const importMemory = stage === "memory" ? selectedRamMiB : 4096
+        if (stage === "memory" && !archiveSubmitReady) return
         let id = ""
         if (stage === "create" && createAvailable) {
             id = libraryModel.createPackWithMemory(packName,selectedGame,selectedLoader,selectedBuild,selectedRamMiB,autoPrepare)
-        } else if (stage === "file" && !libraryModel.fixtureMode && sharedZip && archivePreview.fingerprint) {
-            if ((downloadsMrpack || friendZipOnly) && !confirmed) return
+        } else if (importingFile && !libraryModel.fixtureMode && sharedZip && archivePreview.fingerprint) {
+            if (((downloadsMrpack && !droppedOfficialModrinth) || friendZipOnly) && !confirmed) return
             if (rawArchive && !rawArchiveReady) return
-            const accepted = rawArchive
+            const accepted = folderImport
+                ? libraryModel.importLocalPackFolder(manifestFile,packName,archivePreview.fingerprint,
+                    rawArchive ? rawGame.trim() : archivePreview.game,
+                    rawArchive ? rawLoader : archivePreview.loader,
+                    rawArchive ? (rawLoader === "Vanilla" ? "" : rawBuild.trim()) : archivePreview.build,
+                    importMemory)
+                : rawArchive
                 ? libraryModel.importInspectedRawArchive(manifestFile,packName,archivePreview.fingerprint,
-                                                        rawGame.trim(),rawLoader,rawLoader === "Vanilla" ? "" : rawBuild.trim())
-                : libraryModel.importInspectedArchive(manifestFile,packName,curseOnly,archivePreview.fingerprint)
+                                                        rawGame.trim(),rawLoader,rawLoader === "Vanilla" ? "" : rawBuild.trim(),importMemory)
+                : droppedOfficialModrinth && !confirmed && !friendZipOnly
+                    ? libraryModel.importOfficialModrinthDrop(manifestFile,packName,archivePreview.fingerprint,importMemory)
+                    : libraryModel.importInspectedArchive(manifestFile,packName,curseOnly,archivePreview.fingerprint,importMemory)
             notice = accepted ? "" : libraryModel.jobNotice
             if (accepted) {
                 backgroundingArchive=true
@@ -350,8 +440,8 @@ Dialog {
                 close()
             } else syncZip()
             return
-        } else if (stage === "file" && !libraryModel.fixtureMode && inspectedManifest.fingerprint) {
-            id = libraryModel.importManifest(manifestFile,inspectedManifest.fingerprint,packName)
+        } else if (importingFile && !libraryModel.fixtureMode && inspectedManifest.fingerprint) {
+            id = libraryModel.importManifest(manifestFile,inspectedManifest.fingerprint,packName,importMemory)
         } else if (stage === "file" && archiveTitle && confirmed) {
             // Fixed preview environment; no archive metadata is read here.
             id = libraryModel.addPreviewPack(archiveTitle,"1.21.1",curseOnly?"NeoForge":"Fabric","",
@@ -362,7 +452,8 @@ Dialog {
             if(liveCatalog) {
                 catalogImport=libraryModel.installLiveModpack(release.id,packName)
                 notice=catalogImport ? "" : libraryModel.jobNotice
-                syncZip(); return
+                if(catalogImport) { backgroundArchiveStarted({}); close() }
+                return
             }
             if(!libraryModel.fixtureMode) return
             id = libraryModel.addPreviewPack(chosen.name,release.game,release.loader,release.build,"Modrinth",true)
@@ -372,6 +463,7 @@ Dialog {
         added(id)
     }
     function goBack() {
+        if (stage === "memory") { notice = ""; stage = "file"; return }
         notice = ""; confirmed = false
         if (stage === "release") { stage = releaseBack; return }
         if(liveCatalog) { searchDelay.stop(); libraryModel.clearLiveModpack(); catalogBusy=false; liveProject=null }
@@ -382,14 +474,14 @@ Dialog {
     modal: true
     focus: true
     closePolicy: zipImporting ? Popup.NoAutoClose : Popup.CloseOnEscape
-    width: Math.min(stage === "catalogue" ? 1160 : stage === "source" ? 520 : 590, parent ? parent.width-28 : 520)
-    height: Math.min(stage === "source" ? (linkPanel.visible ? 568 : 435) : stage === "catalogue" ? 922 : stage === "create" ? createForm.implicitHeight+179 : 465, parent ? parent.height-(stage==="create"?0:24) : 787)
+    width: Math.min(stage === "catalogue" ? 1160 : stage === "source" ? 520 : (stage === "file" || stage === "memory") ? 740 : 590, parent ? parent.width-28 : 520)
+    height: Math.min(stage === "source" ? (linkPanel.visible ? 568 : 435) : stage === "catalogue" ? 922 : stage === "create" ? createForm.implicitHeight+memoryCard.implicitHeight+221 : stage === "file" ? Math.max(390,archiveForm.implicitHeight+154) : stage === "memory" ? Math.max(330,memoryCard.implicitHeight+166) : 465, parent ? parent.height-(stage==="create"?0:24) : 787)
     x: parent ? Math.round((parent.width - width)/2) : 0
     y: parent ? Math.round((parent.height - height)/2) : 0
     leftPadding: 18; rightPadding: 18; topPadding: 9; bottomPadding: 13
     background: Rectangle { radius: 15; color: view.theme[10]; border.color: view.theme[6] }
     header: Item {
-        implicitHeight: 102
+        implicitHeight: (view.stage === "file" || view.stage === "memory") ? 69 : 102
         Rectangle {
             x: 18; y: 16; width: 40; height: 40
             radius: 10; color: view.theme[12]; border.color: view.theme[5]
@@ -398,7 +490,7 @@ Dialog {
         WitherDisplayTitle {
             color: view.theme[14]
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-            anchors.leftMargin: 18; anchors.rightMargin: 18; anchors.topMargin: 70
+            anchors.leftMargin: (view.stage === "file" || view.stage === "memory") ? 68 : 18; anchors.rightMargin: (view.stage === "file" || view.stage === "memory") ? 58 : 18; anchors.topMargin: (view.stage === "file" || view.stage === "memory") ? 22 : 70
             text: view.titleLabel; font.pixelSize: 21; maximumLineCount: 2; elide: Text.ElideRight
         }
         Action { anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 12; text: "×"; Accessible.name: "Закрыть"; flatRail: true; enabled: !view.zipImporting; onClicked: view.close() }
@@ -420,15 +512,15 @@ Dialog {
         Action {
             objectName: "packEntrySubmit"
             Layout.rightMargin: 12
-            visible: (view.stage === "source" && linkPanel.visible) || ["create","file","release","catalogue"].includes(view.stage)
+            visible: (view.stage === "source" && linkPanel.visible) || ["create","file","memory","release","catalogue"].includes(view.stage)
             text: view.stage === "source" ? "Найти сборку" : view.stage === "create" ? "Создать" :
-                view.stage === "catalogue" ? "Установить версию" : view.stage === "release" ? "Установить" : view.curseOnly && libraryModel.fixtureMode ? "Продолжить" : "Импортировать"
+                view.stage === "memory" ? (view.english ? "Confirm" : "Подтвердить") : view.stage === "catalogue" ? "Установить версию" : view.stage === "release" ? "Установить" : view.curseOnly && libraryModel.fixtureMode ? "Продолжить" : "Импортировать"
             enabled: !view.zipImporting && !view.inspectingArchive && !view.catalogBusy && (view.stage === "source" ? !!view.linkText.trim() : view.stage === "create" ? view.createAvailable :
                 view.stage === "catalogue" ? !view.catalogueStale && !!view.chosen?.versions?.[view.releaseIndex] :
-                view.stage === "file" && !libraryModel.fixtureMode ? (view.sharedZip ? !!view.archivePreview.fingerprint && (!view.rawArchive || view.rawArchiveReady) && (!(view.downloadsMrpack || view.friendZipOnly) || view.confirmed) : !!view.inspectedManifest.fingerprint && !!view.packName.trim()) :
+                (view.stage === "file" || view.stage === "memory") && !libraryModel.fixtureMode ? view.archiveSubmitReady :
                 view.confirmed && (view.stage === "file" ? !!view.archiveTitle : !!view.chosen))
             highlightedAction: true
-            onClicked: view.stage === "source" ? view.findLink() : view.stage === "catalogue" ? view.reviewCatalogueRelease() : view.submit()
+            onClicked: view.stage === "source" ? view.findLink() : view.stage === "catalogue" ? view.reviewCatalogueRelease() : (view.stage === "file" && !libraryModel.fixtureMode) ? view.beginMemoryReview() : view.submit()
         }
         }
     }
@@ -437,8 +529,26 @@ Dialog {
         objectName: "packEntryArchivePicker"
         title: view.friendZipOnly ? "Открыть ZIP сборки друга" : view.curseOnly ? "Открыть ZIP CurseForge" : view.modrinthFileOnly ? "Открыть .mrpack Modrinth" : "Открыть сборку"
         nameFilters: view.friendZipOnly ? ["ZIP (*.zip)"] : view.curseOnly ? ["Архив CurseForge (*.zip)"] : view.modrinthFileOnly ? ["Пакет Modrinth (*.mrpack)"] : ["Сборки (*.zip *.mrpack *.with *.withmine.json)"]
-        onAccepted: view.pickArchive(selectedFile)
+        onAccepted: { view.automaticDrop = false; view.pickArchive(selectedFile) }
         onRejected: if (view.friendZipOnly && !view.archiveTitle) view.close()
+    }
+    function pickFolder(folder: url) {
+        if(zipImporting || inspectingArchive || libraryModel.fixtureMode || libraryModel.readOnly) return
+        showArchive(false)
+        automaticDrop = false
+        folderImport = true
+        sharedZip = true
+        manifestFile = folder
+        archivePreview = libraryModel.previewLocalPackFolder(folder)
+        archiveTitle = archivePreview.name || ""
+        packName = archiveTitle
+        notice = archiveTitle ? "" : qsTr("Не удалось открыть выбранную папку сборки.")
+    }
+    FolderDialog {
+        id: folderPicker
+        objectName: "packEntryFolderPicker"
+        title: qsTr("Выбрать папку сборки Minecraft")
+        onAccepted: view.pickFolder(selectedFolder)
     }
     component Heading: Label { color: view.theme[14]; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
     component Note: Label { color: view.theme[15]; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12 }
@@ -479,6 +589,8 @@ Dialog {
     }
     contentItem: ScrollView {
         id: scroll
+        objectName: "packEntryScroll"
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         contentWidth: availableWidth
         clip: true
         ColumnLayout {
@@ -498,6 +610,12 @@ Dialog {
                 Tile {
                     objectName: "packEntryLocal"; text: "Открыть файл"; glyph: "Folder"
                     detail: libraryModel.fixtureMode ? "Импортируй ZIP, MRPACK или манифест Wither с компьютера." : "ZIP Wither или CurseForge, .mrpack Modrinth, манифест .with."; onClicked: view.showArchive(false)
+                }
+                Tile {
+                    objectName: "packEntryLocalFolder"; visible: !libraryModel.fixtureMode && !libraryModel.readOnly
+                    text: qsTr("Выбрать папку"); glyph: "Folder"
+                    detail: qsTr("Папка .minecraft или сборка Prism. Исходная папка не изменится.")
+                    onClicked: folderPicker.open()
                 }
                 GridLayout {
                     Layout.fillWidth: true; columns: scroll.availableWidth < 380 ? 1 : 2
@@ -649,94 +767,98 @@ Dialog {
                     visible: !view.testVersions && !!view.versionCatalog && !view.versionsBusy && !!view.versionCatalog.notice
                     onClicked: view.retryVersions()
                 }
-                Rectangle {
-                    objectName: "packEntryMemoryCard"
-                    Layout.fillWidth: true; Layout.topMargin: 27; Layout.bottomMargin: 10
-                    implicitHeight: ramCardBody.implicitHeight+26
-                    radius: 16; color: view.theme[3]; border.color: view.theme[5]
-                    ColumnLayout {
-                        id: ramCardBody
-                        anchors.fill: parent; anchors.margins: 13; spacing: 7
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Note { text: view.english ? "Memory for Minecraft" : "Память при запуске"; color: view.theme[14]; font.pixelSize: 13; font.weight: Font.DemiBold }
-                            Label {
-                                objectName: "packEntryMemoryValue"
-                                text: view.memoryLabel(view.selectedRamMiB)
-                                color: view.theme[16]; font.pixelSize: 17; font.bold: true
-                            }
+            }
+            Rectangle {
+                id: memoryCard
+                objectName: "packEntryMemoryCard"
+                visible: view.stage === "create" || view.stage === "memory"
+                Layout.fillWidth: true; Layout.topMargin: view.stage === "create" ? 27 : 2; Layout.bottomMargin: 10
+                implicitHeight: ramCardBody.implicitHeight+26
+                radius: 16; color: view.theme[3]; border.color: view.theme[5]
+                ColumnLayout {
+                    id: ramCardBody
+                    anchors.fill: parent; anchors.margins: 13; spacing: 7
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Note { text: view.english ? "Memory for Minecraft" : "Память при запуске"; color: view.theme[14]; font.pixelSize: 13; font.weight: Font.DemiBold }
+                        Label {
+                            objectName: "packEntryMemoryValue"
+                            text: view.memoryLabel(view.selectedRamMiB)
+                            color: view.theme[16]; font.pixelSize: 17; font.bold: true
                         }
-                        GridLayout {
-                            Layout.fillWidth: true; rowSpacing: 4; columnSpacing: 4; columns: width >= 500 ? 6 : width >= 248 ? 3 : width >= 164 ? 2 : 1
-                            Repeater {
-                                model: view.ramPresets
-                                delegate: Action {
-                                    id: preset
-                                    required property int index
-                                    required property int modelData
-                                    objectName: "packEntryRamPreset" + index
-                                    readonly property string caption: (view.english ?
-                                        ["Life support","Just enough","Office PC","Gaming\nlaptop","Gaming PC","Flagship"] :
-                                        ["На последнем\nболте","Дедов комп","Ноутбук","Рабочая\nлошадка","Обычный ПК","Супер-ПК"])[index]
-                                    text: view.memoryLabel(modelData)
-                                    selected: view.selectedRamMiB === modelData
-                                    enabled: modelData <= view.ramLimit
-                                    Accessible.name: text + " / " + caption.replace("\n"," ")
-                                    Layout.fillWidth: true; Layout.preferredWidth: 80; Layout.minimumWidth: 0
-                                    Layout.preferredHeight: 89; padding: 3; leftPadding: 3; rightPadding: 3
-                                    background: Rectangle {
-                                        radius: 10
-                                        color: preset.selected ? view.theme[13] : preset.hovered && preset.enabled ? view.theme[12] : "transparent"
-                                        border.color: preset.selected ? view.theme[6] : preset.activeFocus ? view.theme[16] : "transparent"
-                                    }
-                                    contentItem: ColumnLayout {
-                                        spacing: 1; opacity: preset.enabled ? 1 : 0.46
-                                        Image {
-                                            Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: Math.min(51,Math.max(1,preset.width-8)); Layout.preferredHeight: 40
-                                            source: "assets/pack/ram-" + preset.index + ".png"; fillMode: Image.PreserveAspectFit; smooth: false
-                                        }
-                                        Label { text: preset.text; Layout.alignment: Qt.AlignHCenter; font.pixelSize: 12; font.bold: true; color: view.theme[14] }
-                                        Text {
-                                            objectName: "packEntryRamPresetCaption" + preset.index; text: preset.caption; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: 26
-                                            horizontalAlignment: Text.AlignHCenter; maximumLineCount: 2; wrapMode: Text.NoWrap; elide: preset.index === 0 ? Text.ElideNone : Text.ElideRight
-                                            font.pixelSize: 10; font.weight: Font.DemiBold; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 8
-                                            color: view.theme[16]
-                                        }
-                                    }
-                                    onClicked: view.selectRam(modelData)
-                                }
-                            }
-                        }
-                        Slider {
-                            id: ramSlider; objectName: "packEntryRamSlider"
-                            Layout.fillWidth: true; Layout.leftMargin: 15; Layout.rightMargin: 15
-                            padding: 5; implicitHeight: 23
-                            Accessible.name: view.english ? "Minecraft memory limit" : "Память при запуске Minecraft"
-                            from: 0; to: view.ramPosition(view.ramLimit); stepSize: 5
-                            enabled: view.ramLimit > 512
-                            value: view.ramPosition(view.selectedRamMiB)
-                            background: Rectangle {
-                                x: ramSlider.leftPadding; y: (ramSlider.height-height)/2
-                                width: ramSlider.availableWidth; height: 6; radius: 3; color: view.theme[7]
-                            }
-                            handle: Rectangle {
-                                x: ramSlider.leftPadding + ramSlider.visualPosition*(ramSlider.availableWidth-width); y: (ramSlider.height-height)/2
-                                width: 14; height: 14; radius: 4; color: view.theme[16]; border.color: view.theme[14]
-                            }
-                            onMoved: view.selectRamPosition(value)
-                        }
-                        Note { text: view.english ? "You can change this later in modpack settings." : "Можно изменить позже в настройках сборки."; color: view.theme[16] }
                     }
+                    GridLayout {
+                        Layout.fillWidth: true; rowSpacing: 4; columnSpacing: 4; columns: width >= 500 ? 6 : width >= 248 ? 3 : width >= 164 ? 2 : 1
+                        Repeater {
+                            model: view.ramPresets
+                            delegate: Action {
+                                id: preset
+                                required property int index
+                                required property int modelData
+                                objectName: "packEntryRamPreset" + index
+                                readonly property string caption: (view.english ?
+                                    ["Life support","Just enough","Office PC","Gaming\nlaptop","Gaming PC","Flagship"] :
+                                    ["На последнем\nболте","Дедов комп","Ноутбук","Рабочая\nлошадка","Обычный ПК","Супер-ПК"])[index]
+                                text: view.memoryLabel(modelData)
+                                selected: view.selectedRamMiB === modelData
+                                enabled: modelData <= view.ramLimit
+                                Accessible.name: text + " / " + caption.replace("\n"," ")
+                                Layout.fillWidth: true; Layout.preferredWidth: 80; Layout.minimumWidth: 0
+                                Layout.preferredHeight: Math.max(89, contentItem.implicitHeight + topPadding + bottomPadding); padding: 3; leftPadding: 3; rightPadding: 3
+                                background: Rectangle {
+                                    radius: 10
+                                    color: preset.selected ? view.theme[13] : preset.hovered && preset.enabled ? view.theme[12] : "transparent"
+                                    border.color: preset.selected ? view.theme[6] : preset.activeFocus ? view.theme[16] : "transparent"
+                                }
+                                contentItem: ColumnLayout {
+                                    spacing: 1; opacity: preset.enabled ? 1 : 0.46
+                                    Image {
+                                        Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: Math.min(51,Math.max(1,preset.width-8)); Layout.preferredHeight: 40
+                                        source: "assets/pack/ram-" + preset.index + ".png"; fillMode: Image.PreserveAspectFit; smooth: false
+                                    }
+                                    Label { text: preset.text; Layout.alignment: Qt.AlignHCenter; font.pixelSize: 12; font.bold: true; color: view.theme[14] }
+                                    Text {
+                                        objectName: "packEntryRamPresetCaption" + preset.index; text: preset.caption; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: Math.max(26, implicitHeight)
+                                        horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; elide: Text.ElideNone; textFormat: Text.PlainText
+                                        font.pixelSize: 10; font.weight: Font.DemiBold
+                                        color: view.theme[16]
+                                    }
+                                }
+                                onClicked: view.selectRam(modelData)
+                            }
+                        }
+                    }
+                    Slider {
+                        id: ramSlider; objectName: "packEntryRamSlider"
+                        Layout.fillWidth: true; Layout.leftMargin: 15; Layout.rightMargin: 15
+                        padding: 5; implicitHeight: 23
+                        Accessible.name: view.english ? "Minecraft memory limit" : "Память при запуске Minecraft"
+                        from: 0; to: view.ramPosition(view.ramLimit); stepSize: 5
+                        enabled: view.ramLimit > 512
+                        value: view.ramPosition(view.selectedRamMiB)
+                        background: Rectangle {
+                            x: ramSlider.leftPadding; y: (ramSlider.height-height)/2
+                            width: ramSlider.availableWidth; height: 6; radius: 3; color: view.theme[7]
+                        }
+                        handle: Rectangle {
+                            x: ramSlider.leftPadding + ramSlider.visualPosition*(ramSlider.availableWidth-width); y: (ramSlider.height-height)/2
+                            width: 14; height: 14; radius: 4; color: view.theme[16]; border.color: view.theme[14]
+                        }
+                        onMoved: view.selectRamPosition(value)
+                    }
+                    Note { text: view.english ? "You can change this later in modpack settings." : "Можно изменить позже в настройках сборки."; color: view.theme[16] }
                 }
             }
             ColumnLayout {
+                id: archiveForm
+                objectName: "packEntryArchiveForm"
                 visible: view.stage === "file"
                 Layout.fillWidth: true; spacing: 9
                 Note { text: !libraryModel.fixtureMode ? (view.mrpackDownloadAvailable ? "Выбери локальный архив или манифест. Для .mrpack Wither скачает обязательные клиентские файлы после подтверждения." : "Выбери локальный архив или манифест. Импортируются вложенные файлы.") : view.curseOnly ? "Выбери ZIP, скачанный с CurseForge. Онлайн-каталог CurseForge здесь не используется."
                                           : "Выбери ZIP, MRPACK или манифест Wither. Версию берёт манифест, а не поля формы." }
                 Tile {
                     text: view.archiveTitle || "Выбрать файл"
-                    detail: !libraryModel.fixtureMode ? (view.sharedZip ? (view.inspectingArchive ? "Проверяем архив…" : (view.rawArchive ? (view.english ? "ZIP without a manifest" : "ZIP без манифеста") : view.archivePreview.format) || "Локальный архив") : view.archiveTitle ? "Minecraft " + view.inspectedManifest.game + "   ·   " + view.inspectedManifest.loader + (view.inspectedManifest.build ? " " + view.inspectedManifest.build : "") : view.curseOnly ? ".zip CurseForge" : view.modrinthFileOnly ? ".mrpack Modrinth" : ".zip, .mrpack или .with") : view.archiveTitle ? "Выбран локальный файл. Нажми, чтобы заменить." : "Файл только выбирается, не открывается и не распаковывается."
+                    detail: !libraryModel.fixtureMode ? (view.sharedZip ? (view.inspectingArchive ? "Проверяем архив…" : (view.rawArchive ? (view.english ? "ZIP without a manifest" : "ZIP без манифеста") : (view.archivePreview.format === "DetectedMods" ? (view.english ? "Detected from mod metadata" : "Определено по метаданным модов") : view.archivePreview.format === "VersionProfile" ? (view.english ? "Launcher profile" : "Профиль из архива") : view.archivePreview.format)) || "Локальный архив") : view.archiveTitle ? "Minecraft " + view.inspectedManifest.game + "   ·   " + view.inspectedManifest.loader + (view.inspectedManifest.build ? " " + view.inspectedManifest.build : "") : view.curseOnly ? ".zip CurseForge" : view.modrinthFileOnly ? ".mrpack Modrinth" : ".zip, .mrpack или .with") : view.archiveTitle ? "Выбран локальный файл. Нажми, чтобы заменить." : "Файл только выбирается, не открывается и не распаковывается."
                     glyph: "Folder"; enabled: !view.zipImporting && !view.inspectingArchive; onClicked: picker.open()
                 }
                 Note { objectName: "archivePreviewDetails"; visible: view.sharedZip && !!view.archivePreview.fingerprint
@@ -750,31 +872,86 @@ Dialog {
                     Layout.fillWidth: true; spacing: 5
                     Note {
                         text: view.english
-                            ? "This ZIP does not declare a Minecraft version or loader. Enter the versions required by the modpack."
-                            : "В ZIP не указаны версии. Выбери Minecraft и загрузчик, которые нужны этой сборке."
+                            ? "Choose the versions required by the modpack."
+                            : "Выбери версии, которые указаны в описании сборки."
                     }
-                    Note { text: view.english ? "Minecraft version" : "Версия Minecraft" }
-                    Field {
-                        objectName: "packEntryRawGame"; Accessible.name: view.english ? "Minecraft version" : "Версия Minecraft"
-                        enabled: !view.zipImporting; maximumLength: 60; placeholderText: "1.21.1"
-                        text: view.rawGame; onTextEdited: view.rawGame = text
+                    Note {
+                        objectName: "packEntryRawArchiveMetadataWarning"
+                        color: "#ff8996"
+                        wrapMode: Text.Wrap
+                        text: view.english
+                            ? "The archive does not specify the game version or loader. Choose them manually."
+                            : "В архиве нет метаданных о версии Minecraft и загрузчике. Выбери их вручную."
                     }
-                    Note { text: view.english ? "Loader" : "Загрузчик" }
-                    WpfSettingsChoice {
-                        objectName: "packEntryRawLoader"; Accessible.name: view.english ? "Loader" : "Загрузчик"
-                        theme: view.theme; Layout.fillWidth: true; implicitHeight: 34; enabled: !view.zipImporting
-                        model: view.rawLoaders; currentIndex: view.rawLoaders.indexOf(view.rawLoader)
-                        displayText: currentIndex < 0 ? (view.english ? "Choose a loader" : "Выбери загрузчик") : currentText
-                        onActivated: index => { view.rawLoader = view.rawLoaders[index]; view.rawBuild = "" }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: scroll.availableWidth >= 500 ? 3 : scroll.availableWidth >= 350 ? 2 : 1
+                        columnSpacing: 10; rowSpacing: 6
+                        ColumnLayout {
+                            Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 3
+                            Note { text: view.english ? "Loader" : "Загрузчик" }
+                            WpfSettingsChoice {
+                                objectName: "packEntryRawLoader"; Accessible.name: view.english ? "Loader" : "Загрузчик"
+                                theme: view.theme; Layout.fillWidth: true; implicitHeight: 34; enabled: !view.zipImporting
+                                model: view.rawLoaderOptions; currentIndex: view.rawLoaderOptions.indexOf(view.rawLoader)
+                                displayText: currentIndex < 0 ? (view.english ? "Choose a loader" : "Выбрать") : currentText
+                                onActivated: index => view.chooseRawLoader(index)
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 3
+                            Note { text: "Minecraft" }
+                            WpfSettingsChoice {
+                                objectName: "packEntryRawGame"; Accessible.name: view.english ? "Minecraft version" : "Версия Minecraft"
+                                theme: view.theme; Layout.fillWidth: true; implicitHeight: 34
+                                enabled: !view.zipImporting && view.rawGames.length > 0
+                                model: view.rawGames; currentIndex: view.rawGames.indexOf(view.rawGame)
+                                displayText: currentIndex < 0 ? (view.english ? "Choose a version" : "Выбрать") : currentText
+                                onActivated: index => view.chooseRawGame(index)
+                            }
+                        }
+                        ColumnLayout {
+                            visible: !!view.rawLoader && view.rawLoader !== "Vanilla"
+                            Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 3
+                            Note { text: view.english ? "Exact loader version" : "Версия загрузчика" }
+                            WpfSettingsChoice {
+                                objectName: "packEntryRawBuild"; Accessible.name: view.english ? "Exact loader version" : "Версия загрузчика"
+                                theme: view.theme; Layout.fillWidth: true; implicitHeight: 34
+                                enabled: !view.zipImporting && view.rawBuilds.length > 0
+                                model: view.rawBuilds; currentIndex: view.rawBuilds.indexOf(view.rawBuild)
+                                displayText: currentIndex < 0 ? (view.english ? "Choose a version" : "Выбрать") : currentText
+                                onActivated: index => view.rawBuild = view.rawBuilds[index] || ""
+                            }
+                        }
                     }
-                    Note { visible: !!view.rawLoader && view.rawLoader !== "Vanilla"; text: view.english ? "Exact loader version" : "Точная версия загрузчика" }
-                    Field {
-                        visible: !!view.rawLoader && view.rawLoader !== "Vanilla"
-                        objectName: "packEntryRawBuild"; Accessible.name: view.english ? "Exact loader version" : "Точная версия загрузчика"
-                        enabled: !view.zipImporting; maximumLength: 60
-                        text: view.rawBuild; onTextEdited: view.rawBuild = text
+                    RowLayout {
+                        visible: view.rawVersionsBusy || !!view.rawVersionNotice
+                        Layout.fillWidth: true
+                        Note { text: view.rawVersionNotice }
+                        Action {
+                            visible: !view.rawVersionsBusy && !!view.rawVersionNotice && !!view.rawLoader && !view.rawBuild
+                            text: view.english ? "Retry" : "Повторить"
+                            onClicked: view.retryRawVersions()
+                        }
                     }
-                    Note { text: view.english ? "Only use archives from sources you trust." : "Импортируй архивы только из источников, которым доверяешь." }
+                }
+                Action {
+                    visible: view.serverArchiveRoute
+                    objectName: "packEntryImportAsServer"
+                    Layout.alignment: Qt.AlignLeft
+                    text: view.english ? "Import as a server" : "Импортировать как сервер"
+                    onClicked: {
+                        if (!view.serverArchiveRoute) return
+                        const chosen = view.manifestFile
+                        view.close()
+                        view.serverArchiveRequested(chosen)
+                    }
+                }
+                Note {
+                    visible: view.serverArchiveRoute && view.serverNamedArchive &&
+                             !view.notice.startsWith("Это серверный архив.")
+                    text: view.english ? "The name suggests a server pack. Choose where to import it."
+                        : "По названию это может быть серверная сборка. Выбери, куда её импортировать."
                 }
                 Note {
                     visible: view.rawArchive && view.friendZipOnly
@@ -800,7 +977,7 @@ Dialog {
                     }
                 }
                 WitherCheck { theme: view.theme;
-                    objectName: "packEntryArchiveTrust"; visible: ((libraryModel.fixtureMode || view.friendZipOnly) && !!view.archiveTitle) || view.downloadsMrpack
+                    objectName: "packEntryArchiveTrust"; visible: ((libraryModel.fixtureMode || view.friendZipOnly) && !!view.archiveTitle) || (view.downloadsMrpack && !view.droppedOfficialModrinth)
                     text: view.friendZipOnly ? "Понимаю риск и согласен продолжить" : view.downloadsMrpack ? "Доверяю архиву и разрешаю скачать файлы" : "Доверяю источнику сборки"
                     enabled: !view.zipImporting; palette.windowText: view.theme[14]
                     checked: view.confirmed; onToggled: view.confirmed = checked

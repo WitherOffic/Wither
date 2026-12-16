@@ -5,6 +5,7 @@ Button {
     id: b
     required property var theme
     property bool highlightedAction: false
+    property bool wrapCaption: false
     property string wpfGlyph: ""
     property bool softDanger: false
     readonly property color labelInk: softDanger ? (Qt.colorEqual(theme[16],"#00695E") ? "#8b2735" : "#f6bec3") :
@@ -16,7 +17,7 @@ Button {
     property bool gameStyle: false
     // Opt in for WPF GamePrimary controls with a uniform disabled treatment.
     property bool gamePrimaryStyle: false
-    implicitHeight: 34
+    implicitHeight: b.wrapCaption && b.wpfGlyph === "" ? Math.max(34, contentItem.implicitHeight + topPadding + bottomPadding) : 34
     leftPadding: 13
     rightPadding: 13
     hoverEnabled: true
@@ -46,7 +47,9 @@ Button {
             opacity: b.enabled ? 1 : .65
             verticalAlignment: Text.AlignVCenter
             horizontalAlignment: b.leadingText ? Text.AlignLeft : Text.AlignHCenter
-            elide: Text.ElideRight
+            objectName: "witherPlainButtonCaption"
+            wrapMode: b.wrapCaption ? Text.Wrap : Text.NoWrap
+            elide: b.wrapCaption ? Text.ElideNone : Text.ElideRight
         }
     }
     Component {

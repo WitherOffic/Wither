@@ -100,7 +100,7 @@ if($ExpectedExecutableHash -and (Get-WitherEmbeddedLauncherDigest $portable) -cn
     throw 'The Portable executable does not embed the audited EXE.'
 }
 function Invoke-PackageTest([string]$Executable,[string]$Test){
-    $proc=Start-Process -FilePath $Executable -ArgumentList $Test -WindowStyle Hidden -PassThru -Environment @{QT_QPA_PLATFORM='windows';QT_QPA_PLATFORM_PLUGIN_PATH=$null;QT_QUICK_BACKEND=$null;QT_PLUGIN_PATH=$null}
+    $proc=Start-Process -FilePath $Executable -ArgumentList $Test -WindowStyle Hidden -PassThru -Environment @{QT_QPA_PLATFORM='windows';QT_QPA_PLATFORM_PLUGIN_PATH=$null;QT_QUICK_BACKEND='software';QT_PLUGIN_PATH=$null}
     if(!$proc.WaitForExit(90000)){Stop-Process -Id $proc.Id; throw "Тайм-аут $Test для $Executable"}
     if($proc.ExitCode){
         $log=Join-Path ([IO.Path]::GetTempPath()) 'WitherPreview-PackageError.txt'

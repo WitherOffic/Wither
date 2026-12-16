@@ -1,6 +1,7 @@
 #pragma once
 #include "packexternalimport.h"
 #include "jarfixture.h"
+#include "officialclientmetadata.h"
 #include <cstdio>
 
 namespace ImportMatrix {
@@ -24,6 +25,113 @@ inline QByteArray zip(const QList<QPair<QByteArray,QByteArray>> &entries,bool ba
     put32(body,dir.size());put32(body,offset);put16(body,0);
     return body;
 }
+inline int versionProfileFixtures(const QString &root) {
+    const auto test=[&](const QString &title,const QList<QPair<QByteArray,QByteArray>> &entries,
+                        const QString &format,const LocalPackArchive::Selection &expected,
+                        const QString &payload,const LocalPackArchive::Selection &manual={}) {
+        const auto path=QDir(root).filePath(title+".zip");
+        if(!JarFixture::put(path,zip(entries,false))) return false;
+        ContentTransfer meter;
+        const auto preview=PackExternalImport::read(root,path,{}, {},meter,0,true);
+        if(!preview.error.isEmpty() || preview.format!=format || preview.fingerprint.isEmpty() || preview.embedded!=1)
+            return false;
+        if(format=="VersionProfile" && (preview.game!=expected.game || preview.loader!=expected.loader ||
+                                        preview.build!=expected.build)) return false;
+        ContentTransfer extract;
+        const auto result=PackExternalImport::read(root,path,{}, {},extract,0,false,preview.fingerprint,{},manual);
+        return result.error.isEmpty() && result.stage && result.game==expected.game && result.loader==expected.loader &&
+            result.build==expected.build &&
+            JarFixture::readFile(result.stage->filePath("instance/game/"+payload))=="jar" &&
+            !QFileInfo::exists(result.stage->filePath("instance/game/versions"));
+    };
+    const QList<QStringList> pinned{{"1.18.2","Fabric","net.fabricmc:fabric-loader","0.13.3","0.13.3"},
+        {"1.20.1","Quilt","org.quiltmc:quilt-loader","0.28.1","0.28.1"},
+        {"1.20.1","Forge","net.minecraftforge:forge","1.20.1-47.4.13","1.20.1-47.4.13"},
+        {"1.21.1","NeoForge","net.neoforged:neoforge","21.1.168","21.1.168"}};
+    for(const auto &row:pinned) {
+        const auto &game=row[0];
+        const auto name=row[1].toLower()+"-pinned";
+        const QByteArray versionPath="wrapper/.minecraft/versions/"+name.toUtf8()+"/"+name.toUtf8()+".json";
+        const auto json=QJsonDocument(QJsonObject{{"id",name},{"inheritsFrom",game},{"mainClass","must.not.be.used"},
+            {"libraries",QJsonArray{QJsonObject{{"name",row[2]+":"+row[3]},{"url","https://invalid.invalid/"}}}}}).toJson();
+        if(!test(name,{{versionPath,json},{"wrapper/.minecraft/mods/mod.jar","jar"}},
+                 "VersionProfile",{game,row[1],row[4]},"mods/mod.jar")) return 44;
+    }
+    const LocalPackArchive::Selection mods{"26.1","Fabric","0.19.3"};
+    if(!test("bare-mods",{{"mod.jar","jar"},{"README.txt","notes"}},"ModsZip",mods,"mods/mod.jar",mods)) return 45;
+    const auto path=QDir(root).filePath("bare-mods.zip");
+    ContentTransfer inspect,rejected;
+    const auto preview=PackExternalImport::read(root,path,{}, {},inspect,0,true);
+    if(PackExternalImport::read(root,path,{}, {},rejected,0,false,preview.fingerprint,{},{"26.1","Vanilla",{}}).error.isEmpty())
+        return 46;
+    if(!test("wrapped-forge",{{"wrapper/Client/mods/mod.jar","jar"},
+                 {"wrapper/Installer/forge-1.12.2-14.23.5.2860-installer.jar","never-execute-this"}},
+            "VersionProfile",{"1.12.2","Forge","1.12.2-14.23.5.2860"},"mods/mod.jar")) return 47;
+    const auto server=QDir(root).filePath("wrapped-server.zip");
+    if(!JarFixture::put(server,zip({{"wrapper/mods/a.jar","fixture"},
+        {"wrapper/run.bat","ignored"},{"wrapper/user_jvm_args.txt","ignored"},
+        {"wrapper/libraries/net/minecraftforge/forge/1.20.1-47.4.13/win_args.txt","ignored"}},false))) return 56;
+    ContentTransfer serverPreview;
+    const auto serverResult=PackExternalImport::read(root,server,{}, {},serverPreview,0,true);
+    if(!serverResult.error.contains(QStringLiteral("серверный архив")) || serverResult.stage) return 57;
+    const auto deep=QDir(root).filePath("ambiguous-deep.zip");
+    if(!JarFixture::put(deep,zip({{"wrapper/One/mods/one.jar","a"},{"wrapper/Two/mods/two.jar","b"}},false))) return 48;
+    ContentTransfer ambiguous;
+    if(PackExternalImport::read(root,deep,{}, {},ambiguous,0,true).error.isEmpty()) return 49;
+    const auto runtime=QDir(root).filePath("metadata-runtime");
+    const auto file=QDir(runtime).filePath("versions/26.2/26.2.json");
+    const QByteArray stale=R"({"id":"26.2","type":"release","changed":true})",
+        official=R"({"id":"26.2","type":"release","changed":false})";
+    if(!QDir().mkpath(QFileInfo(file).absolutePath()) || !JarFixture::put(file,stale)) return 50;
+    ContentTransfer metadata;
+    if(OfficialClientMetadata::restore(runtime,"26.2",official,metadata)!=OfficialClientMetadata::Repair::Restored ||
+       JarFixture::readFile(file)!=official ||
+       OfficialClientMetadata::restore(runtime,"26.2",official,metadata)!=OfficialClientMetadata::Repair::NoChange ||
+       OfficialClientMetadata::restore(runtime,"26.2",R"({"id":"1.0","type":"release"})",metadata)
+           !=OfficialClientMetadata::Repair::Unavailable || JarFixture::readFile(file)!=official) return 51;
+    metadata.cancel();
+    if(OfficialClientMetadata::restore(runtime,"26.2",stale,metadata)!=OfficialClientMetadata::Repair::Unavailable ||
+       JarFixture::readFile(file)!=official) return 52;
+    // Removing the extra checkbox for a local drop must not extend trust
+    // to other mirrors, signed-in URLs, or external invitations.
+    const std::array<QStringList,5> linkLists{
+        QStringList{"https://cdn.modrinth.com/data/Pack0001/versions/Ver00001/mod.jar"},
+        QStringList{"https://cdn.modrinth.com/data/Pack0001/versions/1.1.1%2B1.17/mod.jar",
+                    "https://github.com/example/releases/download/one/mod.jar"},
+        QStringList{"https://cdn.modrinth.com/data/Pack0001/versions/Ver00001/mod.jar?token=redacted"},
+        QStringList{"https://cdn.modrinth.com/data/Pack0001/versions/mc1.19.1-1.1.1/mod.jar"},
+        QStringList{"https://cdn.modrinth.com/data/Pack0001/versions/Ver00001/mixed%2Fmod.jar"}
+    };
+    for(int i=0;i<int(linkLists.size());++i) {
+        const auto pkg=QDir(root).filePath("mirror-policy-"+QString::number(i)+".mrpack");
+        QJsonArray urls;
+        for(const auto &url:linkLists[i]) urls.append(url);
+        const QByteArray requiredData(64,char('a'+i));
+        const auto item=QJsonObject{{"path","mods/remote.jar"},{"fileSize",64},
+            {"hashes",QJsonObject{{"sha512",QString::fromLatin1(QCryptographicHash::hash(requiredData,QCryptographicHash::Sha512).toHex())}}},{"downloads",urls}};
+        const auto index=QJsonDocument(QJsonObject{{"formatVersion",1},{"game","minecraft"},{"versionId","1"},
+            {"name","CDN fixture"},{"dependencies",QJsonObject{{"minecraft","1.20.1"},{"fabric-loader","0.17.0"}}},
+            {"files",QJsonArray{item}}}).toJson();
+        if(!JarFixture::put(pkg,zip({{"modrinth.index.json",index}},false))) return 53;
+        ContentTransfer probe;
+        const auto result=PackExternalImport::read(root,pkg,{}, {},probe,1,true);
+        const bool authorized=i==0 || i==1 || i==3;
+        if(!result.error.isEmpty() || result.pending!=1 || result.officialModrinthDownloads!=authorized) return 54;
+        int seen=0;
+        const ContentDownload::Source stub=[&](const QUrl &url,qint64 bytes,QIODevice &sink,ContentTransfer &) {
+            ++seen;
+            return MrpackFiles::officialArtifact(url) && bytes==requiredData.size() &&
+                sink.write(requiredData)==requiredData.size();
+        };
+        ContentTransfer stage;
+        const auto downloaded=PackExternalImport::read(root,pkg,{}, {},stage,1,false,result.fingerprint,stub,{},{},true);
+        if(!authorized ? (downloaded.error.isEmpty() || seen!=0) : (!downloaded.error.isEmpty() || seen!=1 || !downloaded.stage)) {
+            std::fprintf(stderr,"mirror case %d: calls=%d allowed=%d stage=%d error=%s\n",i,seen,int(result.officialModrinthDownloads),int(bool(downloaded.stage)),qUtf8Printable(downloaded.error));
+            return 55;
+        }
+    }
+    return 0;
+}
 inline int run(const QString &reportPath={}) {
     const QList<Loader> loaders={
         {"Vanilla",{},{},{},{{"1.8.9",{}},{"1.12.2",{}},{"1.16.5",{}},{"1.18.2",{}},{"1.20.1",{}},{"1.21.1",{}},{"1.21.11",{}},{"26.2",{}}}},
@@ -38,6 +146,7 @@ inline int run(const QString &reportPath={}) {
     if(!tmp.isValid()) return 40;
     const auto root=QFileInfo(tmp.path()).canonicalFilePath();
     if(root.isEmpty()) return 41;
+    if(const int outcome=versionProfileFixtures(root)) return outcome;
     QByteArray report="id\tloader\tminecraft\tloader_version\tformat\tscenario\tresult\n";
     int total=0,passed=0,stageAccepted=0,stageRejected=0;
     for(const auto &loader:loaders) {

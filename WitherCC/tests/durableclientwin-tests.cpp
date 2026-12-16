@@ -26,6 +26,10 @@ int main(int argc,char **argv) {
     if(args.value(1)=="--private-client-worker") return DurableClient::worker();
     if(args.value(1)=="--game-fixture") {
         if(args.value(2)!=QString::fromLatin1(bearer) || args.value(3)!="a b\" c\\") return 10;
+        const auto actual=QProcessEnvironment::systemEnvironment();
+        if(actual.value("WITHER_QA_VISIBLE")!="normal=value" || actual.contains("=C:") ||
+           actual.contains("=ExitCode") || actual.contains("=::") || actual.contains("FOO=BAR") ||
+           actual.contains("WITHER_QA_NUL")) return 24;
         std::fputs("marker before\n",stdout);std::fflush(stdout);
         for(int i=0;i<500 && !QFile::exists("release-fixture");++i) QThread::msleep(20);
         if(!QFile::exists("release-fixture")) return 11;
@@ -42,6 +46,13 @@ int main(int argc,char **argv) {
         const auto scope=args.value(2);
         DurableClient::Plan p{scope,game(scope),self,run,pack,key,owner,
             {"--game-fixture",QString::fromLatin1(bearer),"a b\" c\\"},QProcessEnvironment::systemEnvironment(),bearer};
+        // Exercise the real launcher-to-worker path with shell metadata and normal variables.
+        p.environment.insert("=C:","C:\\Windows");
+        p.environment.insert("=ExitCode","00000001");
+        p.environment.insert("=::","::\\");
+        p.environment.insert("FOO=BAR","invalid-name");
+        p.environment.insert("WITHER_QA_NUL",QString("invalid")+QChar(0)+QString("value"));
+        p.environment.insert("WITHER_QA_VISIBLE","normal=value");
         if(args.value(3)=="--invalid-scope") p.gameDirectory=scope;
         const auto workerExe=args.value(4,self);
         const auto receipt=DurableClient::launch(workerExe,p);

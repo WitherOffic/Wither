@@ -159,10 +159,13 @@ Result install(PackModGraph::Ticket ticket, Scope current, const Download &downl
         return PackFiles::plainDirectoryTree(path);
     };
     const auto instances = QDir(root).filePath("instances");
-    const auto instance = QDir(instances).filePath(current.pack);
+    // Use the same ownership-checked path as review and recovery. Modern instances
+    // live in named folders; a UUID-only lock path silently rejects installs.
+    const auto instance = PackFiles::instancePath(root,current.pack);
+    if (instance.isEmpty()) return {"path"};
     if (ticket->instancePresent) {
-        if (PackFiles::ensureFolder(root,current.pack,false).isEmpty()) return {"path"};
-    } else if (!ensure(instances) || !ensure(instance)) return {"path"};
+        if (PackFiles::ensureFolder(root,current.pack,false)!=instance) return {"path"};
+    } else if (instance!=QDir(instances).filePath(current.pack) || !ensure(instances) || !ensure(instance)) return {"path"};
     const auto restorePath = instance+"/.withercc-restore.lock";
     const auto contentPath = instance+"/.withercc-content.lock";
     QLockFile restore(restorePath), content(contentPath);
