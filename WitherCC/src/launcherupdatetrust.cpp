@@ -113,7 +113,7 @@ bool signatureValid(const QByteArray &payload,const QByteArray &der,const QByteA
 #endif
 }
 
-Result check(const QByteArray &manifest,const Policy &policy) {
+static Result checkKind(const QByteArray &manifest,const Policy &policy,bool installer) {
     if(!configured(policy) || manifest.isEmpty() || manifest.size()>maxManifest) return {};
     const auto envelope=QJsonDocument::fromJson(manifest).object();
     if(envelope.size()!=2) return {};
@@ -129,10 +129,32 @@ Result check(const QByteArray &manifest,const Policy &policy) {
     const auto size=body.value("Size").toInteger(-1);
     const auto hex=body.value("Sha256").toString();
     static const QRegularExpression digest(QStringLiteral(R"(\A[0-9a-fA-F]{64}\z)"));
+    const bool target=installer ?
+        policy.platform==QStringLiteral("windows-x64") && policy.package==QStringLiteral("full-installer-exe") &&
+        policy.feed.path()==QStringLiteral("/updates/windows-x64/stable.json") && !policy.feed.hasQuery() &&
+        url==policy.feed.resolved(QUrl(remoteText+QStringLiteral("/WitherInstaller.exe"))) && !url.hasQuery() :
+        policy.package!=QStringLiteral("full-installer-exe") && url.path().endsWith(QStringLiteral(".zip"),Qt::CaseInsensitive);
     if(remote.isNull() || size<128 || size>maxPackage || !digest.match(hex).hasMatch() ||
-       !safeHttps(url) || !sameOrigin(url,policy.feed) || !url.path().endsWith(QStringLiteral(".zip"),Qt::CaseInsensitive)) return {};
+       !safeHttps(url) || !sameOrigin(url,policy.feed) || !target) return {};
+    if(policy.requireImmutableLinuxAsset &&
+       (policy.platform!=QStringLiteral("linux-x64") || policy.package!=QStringLiteral("portable-zip") ||
+        policy.feed.toEncoded()!=QByteArrayLiteral("https://witherlauncher.top/updates/linux-x64/stable.json") ||
+        urlText!=QStringLiteral("https://witherlauncher.top/updates/linux-x64/Wither-%1-linux-x64-update.zip").arg(remoteText))) return {};
     if(QVersionNumber::compare(remote,version(policy.currentVersion))<=0) return {Status::Current,{}};
     return {Status::Available,{remoteText,url,size,QByteArray::fromHex(hex.toLatin1())}};
+}
+
+Result check(const QByteArray &manifest,const Policy &policy) {
+    return checkKind(manifest,policy,false);
+}
+
+Result checkWindowsInstaller(const QByteArray &manifest,const Policy &policy) {
+#ifdef Q_OS_WIN
+    return checkKind(manifest,policy,true);
+#else
+    Q_UNUSED(manifest);Q_UNUSED(policy);
+    return {};
+#endif
 }
 
 bool verifyPackage(QIODevice &file,const Release &release) {

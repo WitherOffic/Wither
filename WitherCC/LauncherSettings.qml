@@ -347,18 +347,26 @@ Item {
                 visible: !!text
                 text: {
                     const state=settings.updateCheck?.state
-                    if (state===1) return settings.words("Подписанный канал обновлений не настроен для этой сборки.","This build has no signed Wither update feed.")
-                    if (state===2) return settings.words("Проверяется подпись обновления…","Checking the signed update…")
+                    if (settings.updateCheck?.opensReleasePage === true) {
+                        if (state===2) return settings.words("Проверяем релизы на GitHub…","Checking GitHub releases…")
+                        if (state===4) return settings.words("Версия %1 доступна. Зелёная стрелка откроет её страницу на GitHub.","Version %1 is available. The green arrow opens its GitHub release page.").arg(settings.updateCheck.availableVersion)
+                        if (state===5) return settings.words("Не удалось найти подходящее обновление на GitHub.","Could not find a matching update on GitHub.")
+                    }
+                    if (state===1) return settings.words("Обновление из лаунчера недоступно для этой сборки.","In-app updates are not available for this build.")
+                    if (state===2) return settings.words("Проверяется наличие новой версии…","Checking for a newer version…")
                     if (state===3) return settings.words("Текущая версия не старее опубликованной.","This build is up to date.")
+                    if (state===4 && !settings.updateCheck.stagingSupported) return settings.words(
+                        "Эту установку нельзя обновить из Wither. Скачай новый выпуск с официального сайта.",
+                        "This installation cannot update itself. Download the new release from the official website.")
                     if (state===4) return settings.words("Версия %1 проверена. Для загрузки нажми зелёную стрелку вверху.","Version %1 is verified. Click the green arrow to download.").arg(settings.updateCheck.availableVersion)
                     if (state===5) return settings.words("Обновление не подтверждено. Ничего не установлено.","The update could not be verified. Nothing was installed.")
                     if (state===6) return settings.words("Проверяется контрольная сумма ZIP…","Checking the ZIP checksum…")
                     if (state===7) return settings.words("Размер и контрольная сумма ZIP совпадают. Ничего не установлено.","The ZIP size and checksum match. Nothing was installed.")
-                    if (state===8) return settings.words("ZIP не совпадает с подписанными данными.","The ZIP does not match the signed release.")
+                    if (state===8) return settings.words("Размер или контрольная сумма пакета не совпадает.","The package size or checksum does not match.")
                     if (state===9) return settings.words("Обновление распаковывается в отдельную папку…","Unpacking the update to a separate folder…")
                     if (state===10) return settings.words("Обновление подготовлено во временной папке. Текущий лаунчер не изменён.","The update is ready in a temporary folder. Your launcher has not changed.")
                     if (state===11) return settings.words("Пакет отклонён. Временные файлы удалены.","The package was rejected. Temporary files were cleared.")
-                    if (state===13) return settings.words("Скачивается подписанный пакет Wither…","Downloading the signed Wither package…")
+                    if (state===13) return settings.words("Скачивается обновление Wither…","Downloading the Wither update…")
                     if (state===14) return settings.words("Загрузка не удалась. Текущий Wither не изменён.","Download failed. Your Wither has not changed.")
                     if (state===12) return settings.words("Распаковка отменена. Текущий лаунчер не изменён.","Unpacking cancelled. Your launcher has not changed.")
                     return ""

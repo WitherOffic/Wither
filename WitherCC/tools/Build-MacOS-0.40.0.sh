@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
-# Build the exact 0.40.0 working tree on a native macOS host. No upload or Developer ID signing.
+# Build Wither on native macOS. No uploading or Developer ID signing.
 set -euo pipefail
 umask 022
-usage() { printf '%s\n' 'Usage: WITHER_OPENSSL_ROOT=/absolute/approved/static-openssl-3 bash tools/Build-MacOS-0.40.0.sh arm64|x86_64 /path/to/Qt/macos /existing/output [--finder-dmg]'; }
+usage() { printf '%s\n' 'Usage: WITHER_OPENSSL_ROOT=/absolute/approved/static-openssl-3 bash tools/Build-MacOS-0.40.0.sh arm64|x86_64 /path/to/Qt/macos /existing/output [--finder-dmg|--prepare-for-signing]'; }
 if [[ ${1:-} == --help ]]; then usage; exit 0; fi
-if [[ $# != 3 && ( $# != 4 || ${4:-} != --finder-dmg ) ]]; then usage >&2; exit 2; fi
+if [[ $# != 3 && ( $# != 4 || ( ${4:-} != --finder-dmg && ${4:-} != --prepare-for-signing ) ) ]]; then
+  usage >&2; exit 2
+fi
+# The macOS launcher opens the matching release page; it never installs from the app.
+case "${WITHER_REQUIRE_MAC_UPDATER:-OFF}" in
+  0|OFF|FALSE|NO|off|false|no) ;;
+  *) echo "Native macOS updater retired; Wither opens GitHub releases instead." >&2; exit 2 ;;
+esac
+if [[ -n ${WITHER_MAC_UPDATE_FEED:-} || -n ${WITHER_MAC_UPDATE_ED25519:-} || -n ${WITHER_SPARKLE_ARCHIVE:-} ]]; then
+  echo "Remove obsolete native macOS updater inputs." >&2; exit 2
+fi
 arch=$1
 release_version=${WITHER_RELEASE_VERSION:-0.40.0}
 [[ "$release_version" =~ ^(0|[1-9][0-9]{0,3})[.](0|[1-9][0-9]{0,3})[.](0|[1-9][0-9]{0,3})$ ]] || { echo "Invalid WITHER_RELEASE_VERSION" >&2; exit 2; }
@@ -27,12 +37,12 @@ crypto_archive="$crypto_root/lib/libcrypto.a"
 work=$(mktemp -d "$output/wither-$release_version-macos-$suffix.XXXXXXXX")
 printf 'Working files and logs: %s\n' "$work"
 cmake -S "$src" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$qt" -DCMAKE_OSX_ARCHITECTURES="$arch" \
+  -DCMAKE_PREFIX_PATH="$qt" -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
   -DOPENSSL_ROOT_DIR="$crypto_root" -DOPENSSL_USE_STATIC_LIBS=TRUE \
   -DOPENSSL_INCLUDE_DIR="$crypto_root/include" -DOPENSSL_CRYPTO_LIBRARY="$crypto_archive" \
   -DBUILD_TESTING=ON -DWITHER_CC_RELEASE_VERSION="$release_version" 2>&1 | tee "$work/configure.log"
-cmake --build "$work/build" --parallel "${JOBS:-4}" --target Wither launcher-update-tests 2>&1 | tee "$work/build.log"
-ctest --test-dir "$work/build" -R '^launcher-signed-update$' --no-tests=error --output-on-failure \
+cmake --build "$work/build" --parallel "${JOBS:-4}" --target Wither launcher-update-tests github-release-link-tests 2>&1 | tee "$work/build.log"
+ctest --test-dir "$work/build" -R '^(launcher-signed-update|github-release-link-policy)$' --no-tests=error --output-on-failure \
   2>&1 | tee "$work/update-trust.log"
 app="$work/build/Wither.app"
 binary="$app/Contents/MacOS/Wither"
@@ -50,6 +60,16 @@ for key in CFBundleVersion CFBundleShortVersionString; do
     /usr/bin/plutil -insert "$key" -string "$release_version" "$plist"
   fi
 done
+if [[ ${4:-} == --prepare-for-signing ]]; then
+  printf 'Prepared bundle, NOT for distribution: %s\n' "$APP"
+  printf '%s\n' 'Developer ID signing, notarization, verification, and release packaging are separate steps.'
+  exit 0
+fi
+# Do not replace an existing Developer ID signature even in a local build.
+signature=$(/usr/bin/codesign -dv --verbose=4 "$APP" 2>&1 || :)
+if /usr/bin/grep -q '^Authority=Developer ID Application:' <<< "$signature"; then
+  echo "Refusing to overwrite an existing Developer ID signature." >&2; exit 1
+fi
 # Local ad-hoc signing only (in particular Apple Silicon requires signed executable pages).
 # The bundle contains only this build and dependencies staged by the chosen Qt SDK.
 /usr/bin/codesign --force --deep --sign - "$APP"

@@ -90,6 +90,14 @@ inline int runOwnedUpdateUi(QGuiApplication &app,QObject *root,LauncherUpdateChe
     auto *arrow=root->findChild<QObject *>("launcherHeaderUpdateArrow");
     const auto shown=[&]{return arrow && arrow->property("visible").toBool() && arrow->property("enabled").toBool();};
     service.check();
+    if(scenario=="older" || scenario=="same" || scenario=="bad-signature") {
+        const auto expected=scenario=="bad-signature"?5:3;
+        if(!wait([&]{return service.state()==3 || service.state()==4 || service.state()==5;}) ||
+           service.state()!=expected || shown() || transport.manifests!=1 || transport.packages ||
+           transport.rejected || !OwnedUpdateUi::rejectedBeforeInstall(owner)) return 193;
+        std::puts("PASS stale, equal or wrongly signed offer did not expose a click or download.");
+        return 0;
+    }
     if(!wait(shown) || service.state()!=4 || transport.manifests!=1 || transport.packages) return 182;
     auto *chat=root->findChild<QObject *>("friendsState");
     const auto draft=[&](const QString &text){
@@ -97,6 +105,14 @@ inline int runOwnedUpdateUi(QGuiApplication &app,QObject *root,LauncherUpdateChe
     };
     if((scenario=="draft" || scenario=="blocked") && (!draft("unsent fixture") || native.restartBlock()!=Service::RestartBlock::Draft)) return 183;
     const auto revision=service.offerRevision();
+    if(scenario=="bad-asset") {
+        if(!QMetaObject::invokeMethod(arrow,"clicked") ||
+           !wait([&]{return service.state()==10 || service.state()==11 || service.state()==14 || service.state()==8;}) ||
+           service.state()==10 || transport.packages!=1 || transport.rejected ||
+           !OwnedUpdateUi::rejectedBeforeInstall(owner)) return 194;
+        std::puts("PASS correctly signed envelope with tampered ZIP bytes was refused.");
+        return 0;
+    }
     // QQuickWindow synthetic pointer events are not delivered reliably by the offscreen platform.
     // Activate the real QML button signal, not the C++ download method.
     if(!QMetaObject::invokeMethod(arrow,"clicked") ||

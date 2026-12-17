@@ -13,6 +13,7 @@ struct Policy {
     QByteArray publicKey;
     QUrl feed;
     QString platform,package,currentVersion;
+    bool requireImmutableLinuxAsset=false;
 };
 
 struct Release {
@@ -32,5 +33,7 @@ bool supported();
 bool configured(const Policy &policy);
 bool signatureValid(const QByteArray &payload,const QByteArray &der,const QByteArray &spki);
 Result check(const QByteArray &manifest,const Policy &policy);
+// Explicit opt-in; regular signed ZIP updates never accept an executable.
+Result checkWindowsInstaller(const QByteArray &manifest,const Policy &policy);
 bool verifyPackage(QIODevice &localFile,const Release &release);
 }

@@ -460,6 +460,10 @@ internal static partial class SetupEngine
                 File.Replace(Path.Combine(stage, Exe), main, Path.Combine(stage, "old-launcher"));
                 File.Replace(Path.Combine(stage, RemoveExe), remove, Path.Combine(stage, "old-uninstaller"));
                 registered.SetValue("DisplayVersion", SetupPayload.Version.ToString(3));
+                // A previously registered launcher without a slot can enroll
+                // after this ordinary manual replacement. Existing slots are
+                // refused without touching the prior ownership receipt.
+                _ = SetupRetailUpdateEnrollment.EnrollFreshInstall(f,target,id,SetupPayload.Version.ToString(3));
                 Complete("Wither обновлён");
                 return new(main, false);
             }
@@ -507,6 +511,15 @@ internal static partial class SetupEngine
             if (desktopStage is not null) wroteDesktop = PublishLink(desktopStage, desktopLink, main);
             wroteRegistration = true;
             Register(f, target, id, options.DesktopShortcut || OwnedLink(desktopLink, main));
+            // Only a new normal installation may reserve its approved update scope.
+            // Disabled or refused enrollment never prevents manual install.
+            // A fresh normal install may also reserve an owned slot.
+            if (!updating && source is null && reinstallBackup is null)
+                _=SetupRetailUpdateEnrollment.EnrollFreshInstall(f,target,id,SetupPayload.Version.ToString(3));
+#if WITHER_UPDATE_SLOT_PROVISIONING
+            if (!updating && source is null)
+                SetupUpdateSlot.TryReserve(f,target,id,SetupPayload.Version.ToString(3),SetupPayload.Hashes().Launcher);
+#endif
             if (reinstallBackup is not null && TryClearReinstallBackup(reinstallBackup))
                 reinstallBackup = null;
             Complete("Wither готов");

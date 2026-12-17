@@ -72,6 +72,46 @@ protected:
 int main(int argc,char **argv) {
     QCoreApplication app(argc,argv);
     const auto args=app.arguments();
+#ifdef Q_OS_WIN
+    if(args.size()==5 && args[1]=="--windows-media") {
+        const auto read=[](const QString &path){QFile f(path);return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray{};};
+        Transport mock;
+        mock.expected=QUrl("https://wither-update.test/updates/windows-x64/stable.json");
+        const auto manifest=read(args[3]), asset=read(args[2]);
+        mock.next={200,manifest,{}};
+        LauncherUpdateTrust::Policy policy{read(args[4]),mock.expected,"windows-x64","full-installer-exe","0.40.2"};
+        LauncherUpdateCheck svc(policy,mock);
+        using Block=LauncherUpdateCheck::RestartBlock;
+        using Result=LauncherUpdateCheck::HandoffResult;
+        auto allow=Block::Game;
+        svc.bindRestartGate([&allow]{return allow;});
+        const auto wait=[&](int state){
+            QEventLoop loop;
+            QObject::connect(&svc,&LauncherUpdateCheck::changed,&loop,[&]{
+                if(svc.state()==state || svc.state()==8 || svc.state()==14 || svc.state()==5) loop.quit();
+            });
+            QTimer::singleShot(30000,&loop,&QEventLoop::quit);
+            if(svc.state()!=state) loop.exec();
+            return svc.state()==state;
+        };
+        svc.check();
+        if(!wait(4) || !svc.hasVerifiedOffer())return 70;
+        const auto rev=svc.offerRevision();
+        mock.expected=LauncherUpdateTrust::checkWindowsInstaller(manifest,policy).release.url;
+        mock.next={200,asset,{}};
+        if(!svc.beginOnlineUpdate(rev) || !wait(10))return 71;
+        if(svc.takeOnlineHandoff(rev).result!=Result::NotAuthorized ||
+           svc.takeWindowsInstallerHandoff(rev-1).result!=Result::NotAuthorized)return 72;
+        const auto refused=svc.takeWindowsInstallerHandoff(rev);
+        if(refused.result!=Result::Blocked || refused.block!=Block::Game || refused.media)return 73;
+        allow=Block::None;
+        const auto grant=svc.takeWindowsInstallerHandoff(rev);
+        if(grant.result!=Result::Ready || !grant.media || !grant.download || grant.signedManifest!=manifest ||
+           svc.takeWindowsInstallerHandoff(rev).result!=Result::NotAuthorized || !mock.valid || mock.requests!=2)return 74;
+        std::puts("PASS: verified Windows installer held after click; stale, blocked and duplicate handoff refused; nothing executed");
+        return 0;
+    }
+#endif
     const bool handoff=args.size()==9 && args[1]=="--stage-and-upgrade";
     const bool onlineHandoff=args.size()==9 && args[1]=="--online-and-upgrade";
     const bool online=onlineHandoff || (args.size()==5 && args[1]=="--online");

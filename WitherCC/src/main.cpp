@@ -10,8 +10,14 @@
 #include <QCryptographicHash>
 #include <QIcon>
 #include "launcherupdateconfig.h"
-#ifdef WITHER_MAC_SPARKLE
-#include "maclauncherupdate.h"
+#if WITHER_LINUX_GITHUB_UPDATER
+#include "githubupdatetransport.h"
+#endif
+#ifdef WITHER_WINDOWS_GITHUB_UPDATER
+#include "windowsgithubactivation.h"
+#endif
+#ifdef Q_OS_MACOS
+#include "githubreleasecheck.h"
 #endif
 #include "settingsbridge.h"
 #include "footerapi.h"
@@ -132,6 +138,11 @@
 #if defined(Q_OS_WIN) && defined(WITHER_SETUP_CLOSE_LAB)
 #include "../tests/setupcloseprobe.h"
 #endif
+#ifdef Q_OS_LINUX
+#include "linuxlauncherupdate.h"
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#endif
 #ifdef WITHER_UPDATE_READINESS_LAB
 #include "../tests/updatereadinessprobe.h"
 #include "../tests/updateprofileprobe.h"
@@ -150,6 +161,39 @@ int main(int argc, char **argv) {
     if(argc==2 && QByteArrayView(argv[1])=="--private-client-worker") {
         QCoreApplication worker(argc,argv);
         return DurableClient::worker();
+    }
+#endif
+#ifdef Q_OS_LINUX
+    if(argc==2 && QByteArrayView(argv[1])=="--linux-production-update-config") {
+#if WITHER_LINUX_GITHUB_UPDATER
+        std::fputs("Wither Linux GitHub updater https://api.github.com/repos/WitherOffic/Wither/releases/latest\n",stdout);
+        return 0;
+#elif WITHER_REQUIRE_LINUX_UPDATER
+        const LauncherUpdateTrust::Policy production{
+            QByteArray::fromHex(WITHER_CC_UPDATE_KEY_HEX),QUrl(QString::fromLatin1(WITHER_CC_UPDATE_FEED),QUrl::StrictMode),
+            QStringLiteral("linux-x64"),QStringLiteral("portable-zip"),QString::fromLatin1(WITHER_CC_VERSION),true};
+        if(!LauncherUpdateTrust::configured(production)) return 1;
+        std::fputs("Wither Linux production updater " WITHER_CC_UPDATE_FEED "\n",stdout);
+        return 0;
+#else
+        return 1;
+#endif
+    }
+#if WITHER_LINUX_GITHUB_UPDATER
+    if(argc==3 && QByteArrayView(argv[1])=="--linux-github-update-worker") {
+        QCoreApplication worker(argc,argv);
+        const auto running=QStringLiteral(WITHER_CC_VERSION);
+        return LinuxLauncherUpdate::workerGitHub(worker.arguments().at(2),running,[running]{
+            return GitHubUpdate::fetchLatestForWorker(running,QStringLiteral("linux-x64"),
+                                                       QStringLiteral("Wither-linux-x64-update.zip"));
+        });
+    }
+#endif
+    if(argc==3 && QByteArrayView(argv[1])=="--linux-update-worker") {
+        QCoreApplication worker(argc,argv);
+        return LinuxLauncherUpdate::worker(worker.arguments().at(2),
+            {QByteArray::fromHex(WITHER_CC_UPDATE_KEY_HEX),QUrl(QString::fromLatin1(WITHER_CC_UPDATE_FEED),QUrl::StrictMode),
+             QStringLiteral("linux-x64"),QStringLiteral("portable-zip"),QStringLiteral(WITHER_CC_VERSION),bool(WITHER_REQUIRE_LINUX_UPDATER)});
     }
 #endif
     QGuiApplication app(argc, argv);
@@ -178,6 +222,12 @@ int main(int argc, char **argv) {
     args.addHelpOption();
     args.addVersionOption();
     args.addOption({"portable-data","Keep all preview data in this absolute folder","path"});
+#ifdef WITHER_WINDOWS_GITHUB_UPDATER
+    args.addOption({"wither-owned-github-update","Use the authenticated installed launcher update channel"});
+#endif
+#ifdef Q_OS_LINUX
+    args.addOption({"linux-update-boot-ticket","Confirm the local update reached the launcher", "path"});
+#endif
 #ifdef WITHER_OWNED_REAL_PACK_QA
     args.addOption({"owned-real-pack-qa","Run exactly one opted-in isolated real-pack QA attempt"});
     args.addOption({"qa-import-only","Stop after opted-in isolated archive import; never start Java"});
@@ -402,7 +452,7 @@ int main(int argc, char **argv) {
     if(args.isSet("owned-update-ui-lab")) {
         const auto opts=args.optionNames();
         if(!portable || opts.size()!=2 || !args.positionalArguments().isEmpty() ||
-           !QStringList{"normal","draft","tamper","blocked","crash"}.contains(ownedUpdateScenario)) return 168;
+           !QStringList{"normal","draft","tamper","blocked","crash","older","same","bad-signature","bad-asset"}.contains(ownedUpdateScenario)) return 168;
         const QFileInfo data(QDir::cleanPath(portableRoot));
         ownedUpdateRoot=WitherRecovery::openCurrentRuntime();
         if(!ownedUpdateRoot.pin || ownedUpdateRoot.publicSpki.size()!=91 ||
@@ -519,7 +569,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<QLockFile> launcherLock;
     const auto options=args.optionNames();
     if(args.positionalArguments().isEmpty() && (maintenanceSession || std::all_of(options.cbegin(),options.cend(),[](const auto &name){
-        return name=="portable-data" || name=="local-smoke" || name=="discord-link" || name=="legacy-migration-frame" || name=="wpf-import-home" || name=="wpf-import-ui-test";
+        return name=="portable-data" || name=="local-smoke" || name=="linux-update-boot-ticket" || name=="wither-owned-github-update" || name=="discord-link" || name=="legacy-migration-frame" || name=="wpf-import-home" || name=="wpf-import-ui-test";
     }))) {
         if(!WitherScope::ensureDirectory(scope.root) || !scope.settingsAllowed()) {
             std::fputs("Wither data directory is unavailable.\n",stderr);
@@ -1337,6 +1387,17 @@ int main(int argc, char **argv) {
         }
     }
 #endif
+#ifdef Q_OS_LINUX
+    const auto linuxUpdateRuntime=interactive && !localSmoke && !profileLab && launcherLock && launcherLock->isLocked()
+        ? LinuxLauncherUpdate::ownedRuntime(QCoreApplication::applicationFilePath(),QStringLiteral(WITHER_CC_VERSION),scope.root)
+        : QString{};
+    settingsBridge.launcherUpdates()->setLocalActivationAllowed(!linuxUpdateRuntime.isEmpty());
+#if WITHER_LINUX_GITHUB_UPDATER
+    if(!linuxUpdateRuntime.isEmpty())
+        settingsBridge.launcherUpdates()->useGitHubZipUpdates(QStringLiteral(WITHER_CC_VERSION),
+            QStringLiteral("linux-x64"),QStringLiteral("Wither-linux-x64-update.zip"));
+#endif
+#endif
     engine.loadFromModule("Wither", "Main");
     if(interactive && !localSmoke && !profileLab && settingsBridge.launcherUpdates()->configured()) {
         auto *updates=settingsBridge.launcherUpdates();
@@ -1425,6 +1486,120 @@ int main(int argc, char **argv) {
         return Block::None;
     };
     updateService->bindRestartGate(restartGate);
+#ifdef WITHER_WINDOWS_GITHUB_UPDATER
+    struct WindowsGitHubContext {
+        WitherInstalledUpdate::Slot slot;
+        StableBootstrapUpdatePipe::Peer peer;
+        std::shared_ptr<WindowsGitHubActivation::Prepared> pending;
+        bool preparing=false;
+    };
+    auto winGitHub=std::make_shared<WindowsGitHubContext>();
+    if(interactive && !localSmoke && !profileLab && portable && args.isSet("wither-owned-github-update") &&
+       launcherLock && launcherLock->isLocked()) {
+        winGitHub->slot=WindowsGitHubActivation::ownedSlot(scope.root);
+        if(winGitHub->slot)
+            winGitHub->peer=StableBootstrapUpdatePipe::Peer::accept(QDir(winGitHub->slot.installHome).filePath("Wither.exe"),
+                                                                 winGitHub->slot.installId.toLower());
+        if(winGitHub->peer && updateService->useGitHubWindowsInstallerUpdates()) {
+            const QPointer<QQuickWindow> window=qobject_cast<QQuickWindow *>(updateRoot.data());
+            QObject::connect(updateService,&LauncherUpdateCheck::changed,&app,[&,window,winGitHub] {
+                using Block=LauncherUpdateCheck::RestartBlock;
+                if(!window || winGitHub->preparing || winGitHub->pending ||
+                   updateService->state()!=10 || restartGate()!=Block::None) return;
+                const auto rev=updateService->offerRevision();
+                winGitHub->preparing=true;
+                auto offer=updateService->takeWindowsInstallerHandoff(rev);
+                if(offer.result!=LauncherUpdateCheck::HandoffResult::Ready || !offer.github) {
+                    winGitHub->preparing=false;return;
+                }
+                using Result=std::shared_ptr<WindowsGitHubActivation::Prepared>;
+                auto *prepare=new QFutureWatcher<Result>(&app);
+                QObject::connect(prepare,&QFutureWatcher<Result>::finished,&app,[&,window,winGitHub,prepare]{
+                    auto staged=prepare->result();
+                    prepare->deleteLater();
+                    winGitHub->preparing=false;
+                    if(!staged || !window || restartGate()!=Block::None) {
+                        updateService->resetFailedHandoff();return;
+                    }
+                    const bool before=app.quitOnLastWindowClosed();
+                    app.setQuitOnLastWindowClosed(false);
+                    if(!window->close() || window->isVisible()) {
+                        app.setQuitOnLastWindowClosed(before);
+                        updateService->resetFailedHandoff();return;
+                    }
+                    if(!staged->promote()) {
+                        window->show();app.setQuitOnLastWindowClosed(before);
+                        updateService->resetFailedHandoff();return;
+                    }
+                    winGitHub->pending=std::move(staged);
+                    app.exit(0);
+                });
+                prepare->setFuture(QtConcurrent::run([slot=winGitHub->slot,offer=std::move(offer)]() mutable {
+                    return WindowsGitHubActivation::prepare(slot,std::move(offer));
+                }));
+            });
+            QTimer::singleShot(400,updateService,&LauncherUpdateCheck::check);
+        }
+    }
+#endif
+#ifdef Q_OS_LINUX
+    auto *linuxWindow=qobject_cast<QQuickWindow *>(updateRoot.data());
+    if(!linuxUpdateRuntime.isEmpty() && linuxWindow) {
+        const auto ticket=args.value("linux-update-boot-ticket");
+        if(!ticket.isEmpty()) {
+            // A loaded QML root does not mean the new process can render a frame.
+            QObject::connect(linuxWindow,&QQuickWindow::frameSwapped,&app,[ticket,linuxUpdateRuntime]{
+                if(!LinuxLauncherUpdate::bootReady(ticket,linuxUpdateRuntime,QStringLiteral(WITHER_CC_VERSION)))
+                    QCoreApplication::exit(172);
+            },Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+            linuxWindow->requestUpdate();
+        }
+        auto *poller=new QTimer(&app);
+        struct LinuxActivation { quint32 seen=0; bool starting=false; QElapsedTimer age; QString ticket; };
+        auto activation=std::make_shared<LinuxActivation>();
+        poller->setInterval(200);
+        const auto restart=portable ? QStringList{"--portable-data",scope.root} : QStringList{};
+        QObject::connect(poller,&QTimer::timeout,&app,[&,poller,activation,restart,window=QPointer<QQuickWindow>(linuxWindow)]{
+            using Block=LauncherUpdateCheck::RestartBlock;
+            if(!window || activation->starting) return;
+            if(!activation->ticket.isEmpty()) {
+                if(activation->age.elapsed()>90000) {poller->stop();updateService->resetFailedHandoff();return;}
+                if(restartGate()!=Block::None || !LinuxLauncherUpdate::armed(activation->ticket,linuxUpdateRuntime)) return;
+                const auto before=app.quitOnLastWindowClosed();
+                app.setQuitOnLastWindowClosed(false);
+                if(!window->close() || window->isVisible()) {app.setQuitOnLastWindowClosed(before);return;}
+                if(!LinuxLauncherUpdate::confirmClosed(activation->ticket,linuxUpdateRuntime)) {
+                    window->show();app.setQuitOnLastWindowClosed(before);updateService->resetFailedHandoff();poller->stop();return;
+                }
+                poller->stop();
+                app.exit(0);
+                return;
+            }
+            if(updateService->state()!=10 || activation->seen==updateService->offerRevision() || restartGate()!=Block::None) return;
+            const auto rev=updateService->offerRevision();
+            auto offer=updateService->takeOnlineHandoff(rev);
+            if(offer.result==LauncherUpdateCheck::HandoffResult::Blocked) return;
+            activation->seen=rev;
+            if(offer.result!=LauncherUpdateCheck::HandoffResult::Ready) return;
+            activation->starting=true;
+            auto *watcher=new QFutureWatcher<QString>(&app);
+            QObject::connect(watcher,&QFutureWatcher<QString>::finished,&app,[watcher,activation,updateService]{
+                activation->starting=false;
+                activation->ticket=watcher->result();
+                watcher->deleteLater();
+                if(activation->ticket.isEmpty()) updateService->resetFailedHandoff(); else activation->age.start();
+            });
+            watcher->setFuture(QtConcurrent::run([appFile=QCoreApplication::applicationFilePath(),linuxUpdateRuntime,restart,offer=std::move(offer)]{
+#if WITHER_LINUX_GITHUB_UPDATER
+                if(offer.signedManifest.isEmpty())
+                    return LinuxLauncherUpdate::handoffGitHub(appFile,linuxUpdateRuntime,restart,offer,offer.release);
+#endif
+                return LinuxLauncherUpdate::handoff(appFile,linuxUpdateRuntime,restart,offer);
+            }));
+        });
+        poller->start();
+    } else if(args.isSet("linux-update-boot-ticket")) return 172;
+#endif
 #ifdef Q_OS_WIN
     // Entry and receiver are paired only for the registered, locally extracted runtime.
     // Portable launchers and other Wither instances never listen to the installed ID.
@@ -1543,23 +1718,22 @@ int main(int argc, char **argv) {
         uninstallWait.start();
     });
 #endif
-#ifdef WITHER_MAC_SPARKLE
-    std::unique_ptr<MacLauncherUpdate> macUpdates;
-    if(interactive && !localSmoke && !profileLab && !args.isSet("portable-data")) {
-        macUpdates=std::make_unique<MacLauncherUpdate>([&,updateRoot]{
-            if(restartGate()!=LauncherUpdateCheck::RestartBlock::None || !updateRoot ||
-               library.runningJobs() || library.queuedJobs() || library.cleaningJobs() ||
-               library.comparisonBusy() || library.archiveInspectBusy() ||
-               (witherTime && (witherTime->relayBusy() || witherTime->lanSendBusy() || witherTime->gameInvitationsBusy())))
-                return false;
-            const auto *dialogs=QGuiApplication::modalWindow();
-            return !dialogs || dialogs==qobject_cast<QWindow *>(updateRoot.data());
-        });
+#ifdef Q_OS_MACOS
+    std::unique_ptr<GitHubReleaseCheck> macUpdates;
+    if(interactive && !localSmoke && !profileLab && !args.isSet("portable-data") && updateRoot) {
+#if defined(Q_PROCESSOR_ARM_64)
+        const auto macArchitecture=QStringLiteral("arm64");
+#elif defined(Q_PROCESSOR_X86_64)
+        const auto macArchitecture=QStringLiteral("x64");
+#else
+        const QString macArchitecture;
+#endif
+        macUpdates=std::make_unique<GitHubReleaseCheck>(QStringLiteral(WITHER_CC_VERSION),macArchitecture);
         if(macUpdates->configured() && updateRoot->setProperty("launcherUpdateOfferSource",QVariant::fromValue(static_cast<QObject *>(macUpdates.get())))) {
-            QTimer::singleShot(400,macUpdates.get(),&MacLauncherUpdate::check);
+            QTimer::singleShot(400,macUpdates.get(),&GitHubReleaseCheck::check);
             auto *daily=new QTimer(macUpdates.get());
             daily->setInterval(24*60*60*1000);
-            QObject::connect(daily,&QTimer::timeout,macUpdates.get(),&MacLauncherUpdate::check);
+            QObject::connect(daily,&QTimer::timeout,macUpdates.get(),&GitHubReleaseCheck::check);
             daily->start();
         }
     }
@@ -4586,7 +4760,14 @@ QtObject {
             QTimer::singleShot(300, &app, [&, window] { app.exit(window->grabWindow().isNull() ? 9 : 0); });
         });
     }
+#ifdef WITHER_WINDOWS_GITHUB_UPDATER
+    const auto status=app.exec();
+    if(status==0 && winGitHub->pending &&
+       !winGitHub->peer.proposeGitHubAtClosedExit(winGitHub->pending->source.release)) return 173;
+    return status;
+#else
     return app.exec();
+#endif
 }
 
 

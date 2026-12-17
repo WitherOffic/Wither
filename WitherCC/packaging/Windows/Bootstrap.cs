@@ -19,7 +19,7 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Wither")]
 [assembly: AssemblyCompany("Wither")]
 
-internal static class Bootstrap
+internal static partial class Bootstrap
 {
     const string Marker = ".wither-qt-preview";
     const string Identity = "Wither Qt preview runtime v1";
@@ -110,6 +110,9 @@ internal static class Bootstrap
         var home=Path.GetDirectoryName(Application.ExecutablePath);
         AssertNoLinks(home);
         string upgrade=null, link=null;
+#if WITHER_WINDOWS_GITHUB_UPDATER
+        string supervision=null;
+#endif
         if(args.Length==2 && args[0]=="--wither-update-ready") {
             Guid nonce;
             var targetName=Path.GetFileName(Application.ExecutablePath);
@@ -124,6 +127,11 @@ internal static class Bootstrap
             }
             var marker=Path.Combine(upgrade,"target.name");
             if(new FileInfo(marker).Length>128 || !String.Equals(File.ReadAllText(marker),targetName,StringComparison.OrdinalIgnoreCase)) return 12;
+#if WITHER_WINDOWS_GITHUB_UPDATER
+        } else if(args.Length==3 && (args[0]=="--wither-owned-supervised-boot" || args[0]=="--wither-owned-restored-boot")) {
+            if(!AuthorizeGitHubProbe(home,args[1],args[2],args[0]=="--wither-owned-restored-boot"))return 17;
+            supervision=args[1]+" "+args[2];
+#endif
         } else if(args.Length==2 && args[0]=="--discord-link") {
             link=args[1];
             if(link.Length>190 || !link.StartsWith("wither-offic://open/",StringComparison.Ordinal) ||
@@ -162,6 +170,9 @@ internal static class Bootstrap
                         catch(IOException) {}
                         catch(UnauthorizedAccessException) {}
                         catch(System.Security.SecurityException) {}
+#if WITHER_WINDOWS_GITHUB_UPDATER
+                        if(supervision!=null)return RunBridgeChild(home,null,null,installed,maintenance,supervision);
+#endif
                         return RunBridgeChild(home,upgrade,link,installed,maintenance);
                     }
                 } finally {lifecycle.ReleaseMutex();}
@@ -184,8 +195,15 @@ internal static class Bootstrap
         }
     }
 
-    static int RunBridgeChild(string home,string upgrade,string link,string installed,EventWaitHandle maintenance) {
+    static int RunBridgeChild(string home,string upgrade,string link,string installed,EventWaitHandle maintenance,string supervision=null) {
         var local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+#if WITHER_WINDOWS_GITHUB_UPDATER
+        if(upgrade==null && link==null && maintenance!=null && installed!=null && supervision==null) {
+            var recoveryLane=Path.Combine(home,".wither-bridge-switch-v1");
+            AssertNoLinks(recoveryLane);
+            if(Directory.Exists(recoveryLane))return TrySendGitHubPreprobeRecovery(home,installed)?0:17;
+        }
+#endif
         var oldData=Path.Combine(home,"WitherCCData");
         var data=installed==null || Directory.Exists(oldData)?oldData:Path.Combine(local,"Wither","WitherCCData");
         var runtime=Path.Combine(installed==null?Path.Combine(home,".WitherRuntime"):Path.Combine(local,"Wither","QtRuntime"),Version+"-"+PayloadDigest());
@@ -194,18 +212,31 @@ internal static class Bootstrap
         Directory.CreateDirectory(data);
         var nonceText=Guid.NewGuid().ToString();
         string arguments="--portable-data "+Quote(data);
-        if(upgrade!=null) arguments+=" --legacy-migration-frame "+nonceText;
-        var legacyHome=link==null ? FindLegacyLibrary(installed==null?home:Path.Combine(local,"Wither")) : null;
+        if(upgrade!=null || supervision!=null) arguments+=" --legacy-migration-frame "+nonceText;
+        var legacyHome=link==null && supervision==null ? FindLegacyLibrary(installed==null?home:Path.Combine(local,"Wither")) : null;
         if(legacyHome!=null) arguments+=" --wpf-import-home "+Quote(legacyHome);
         if(link!=null) arguments+=" --discord-link "+Quote(link);
         var exe=Executable(runtime);
         var launchInfo=new ProcessStartInfo(exe,arguments) {
-            WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=upgrade!=null
+            WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=upgrade!=null || supervision!=null
         };
         // Propagate maintenance only to the registered child while we hold its lifecycle lock.
         launchInfo.EnvironmentVariables.Remove("WITHER_SETUP_MAINTENANCE_ID");
         if(installed!=null && maintenance!=null) launchInfo.EnvironmentVariables["WITHER_SETUP_MAINTENANCE_ID"]=installed;
+#if WITHER_WINDOWS_GITHUB_UPDATER
+        // Ordinary registered launch path, compiled only in this isolated
+        // review. No caller path makes an app the registered owner.
+        if(upgrade==null && link==null && maintenance!=null && installed!=null && supervision==null) {
+            var outcome=TryRunGitHubOwnedChild(exe,launchInfo,installed);
+            if(outcome.HasValue)return outcome.Value;
+            // Null means enrollment unavailable or a known, pre-transfer
+            // refusal after clean Qt exit; continue once without update pipes.
+        }
+#endif
         using(var child=Process.Start(launchInfo)) {
+#if WITHER_WINDOWS_GITHUB_UPDATER
+            if(supervision!=null)return ReportGitHubProbe(child,exe,nonceText,supervision,maintenance);
+#endif
             if(upgrade==null) return WaitForManagedChild(child,maintenance);
             var expected="WITHER_QT_FRAME "+nonceText+" "+child.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var first=child.StandardOutput.ReadLineAsync();
@@ -222,6 +253,41 @@ internal static class Bootstrap
             return WaitForManagedChild(child,maintenance);
         }
     }
+
+#if WITHER_WINDOWS_GITHUB_UPDATER
+    static int? TryRunGitHubOwnedChild(string exe,ProcessStartInfo normal,string owner) {
+        string digest;
+        using(var image=File.Open(exe,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var sha=SHA256.Create())digest=BitConverter.ToString(sha.ComputeHash(image)).Replace("-","");
+        RetailInstalledStartupProvider.PreparedApply apply;
+        var state=RetailInstalledStartupProvider.PrepareGitHubInstalledApply(PayloadDigest().ToUpperInvariant(),digest,out apply);
+        if(state==RetailInstalledStartupProvider.ApplyResult.PendingExists)return 17;
+        if(state!=RetailInstalledStartupProvider.ApplyResult.AwaitingOwnedQtClose||apply==null)return null;
+        using(apply){
+            var launch=new ProcessStartInfo(exe,normal.Arguments+" --wither-owned-github-update"){
+                UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=normal.WorkingDirectory,
+                RedirectStandardInput=true,RedirectStandardOutput=true
+            };
+            launch.EnvironmentVariables["WITHER_SETUP_MAINTENANCE_ID"]=owner;
+            using(var child=Process.Start(launch)){
+                if(child==null)return 16;
+                RetailInstalledStartupProvider.SignedApplyPermit permit;
+                state=apply.ObserveOwnedQtClose(child,out permit);
+                if(state!=RetailInstalledStartupProvider.ApplyResult.Authorized||permit==null){
+                    if(!child.HasExited){child.WaitForExit();return child.ExitCode;}
+                    if(apply.HadAuthenticatedUpdateIntent&&child.ExitCode==0)return null;
+                    if(child.ExitCode==173)return null; // No Setup was ever launched: a partial proposal from a nonzero Qt exit is inadmissible.
+                    return child.ExitCode; // ordinary close never opens a second window
+                }
+                var transfer=apply.SendOneAuthorizedGitHubApply(permit);
+                if(transfer==RetailInstalledStartupProvider.PreparedApply.GitHubTransferResult.Accepted)return 0;
+                if(transfer==RetailInstalledStartupProvider.PreparedApply.GitHubTransferResult.Refused)return null;
+                // Do not open a second client with an ambiguous live installer.
+                return 17;
+            }
+        }
+    }
+#endif
 
     static int WaitForManagedChild(Process child,EventWaitHandle maintenance) {
         if(maintenance==null)return 0;

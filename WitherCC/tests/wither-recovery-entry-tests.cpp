@@ -461,6 +461,7 @@ int runTwoSigned(const QStringList &args) {
     const auto first=QFileInfo(args[4]).absoluteFilePath(), firstManifest=QFileInfo(args[5]).absoluteFilePath();
     const auto second=QFileInfo(args[6]).absoluteFilePath(), secondManifest=QFileInfo(args[7]).absoluteFilePath();
     const auto runner=QCoreApplication::applicationFilePath(), initial=QFileInfo(args[8]).canonicalFilePath();
+    const auto baselineVersion=args.size()==10?args[9]:QStringLiteral("0.1.98");
     if(key.size()!=91 || read(firstManifest).isEmpty() || read(secondManifest).isEmpty() ||
        !PackFiles::plainDirectoryTree(initial) || !QFileInfo(QDir(initial).filePath("bin/Wither.exe")).isFile()) return 190;
     const auto seed=[&](const Case &f){
@@ -500,7 +501,7 @@ int runTwoSigned(const QStringList &args) {
         const auto dir=QFileInfo(external.path()).canonicalFilePath();
         const auto save=QDir(dir).filePath("existing-world");
         if(!external.isValid() || !write(save,sentinel) ||
-           !seed(fixture) || !WitherRecovery::provision(fixture.root.path(),key,dir,QStringLiteral("0.1.98")) || !bootReal(fixture,dir)) return 191;
+           !seed(fixture) || !WitherRecovery::provision(fixture.root.path(),key,dir,baselineVersion) || !bootReal(fixture,dir)) return 191;
         const auto owner=WitherRecovery::open(fixture.root.path());
         if(!owner.pin || owner.dataRoot!=dir ||
            source(fixture,first,firstManifest,"decision",2)!=183 || !boot(fixture,dir)) return 192;
@@ -619,7 +620,7 @@ int main(int argc,char **argv) {
         });
         return 184;
     }
-    if(args.size()==9 && args[1]=="--two-signed-updates") return runTwoSigned(args);
+    if((args.size()==9 || args.size()==10) && args[1]=="--two-signed-updates") return runTwoSigned(args);
     if(args.size()==7 && args[1]=="--selector-cut-v2") {
         const auto owner=WitherRecovery::open(args[2]);
         const auto result=WitherRecovery::runGenerationSelectorFixture(owner,read(args[4]),QUrl::fromLocalFile(args[3]),[&](Edge point){

@@ -370,7 +370,7 @@ ApplicationWindow {
     }
     function openLauncherUpdate() {
         const source=launcherUpdateOfferSource
-        if (!source?.hasVerifiedOffer || !source.stagingSupported || guide.active || guideWelcome.visible ||
+        if (!source?.hasVerifiedOffer || !(source.stagingSupported || source.opensReleasePage === true) || guide.active || guideWelcome.visible ||
             leaveSettings.visible || discordReview.visible || profileDialog.visible || packEntry.visible ||
             root.trayBridge?.hasDialog() || [2,6,9,10,13].includes(source.state)) return
         source.beginOnlineUpdate(source.offerRevision)
@@ -1472,7 +1472,7 @@ ApplicationWindow {
                 objectName: "launcherHeaderUpdateArrow"
                 theme: root.theme
                 visible: root.launcherUpdateOfferSource?.hasVerifiedOffer === true &&
-                         root.launcherUpdateOfferSource?.stagingSupported === true &&
+                         (root.launcherUpdateOfferSource?.stagingSupported === true || root.launcherUpdateOfferSource?.opensReleasePage === true) &&
                          root.launcherUpdateOfferSource?.state !== 10
                 enabled: visible && ![2,6,9,13].includes(root.launcherUpdateOfferSource?.state)
                 implicitWidth: 29; implicitHeight: 28
@@ -1483,7 +1483,9 @@ ApplicationWindow {
                 function tint(base: color,tone: color,amount: real): color {
                     return Qt.rgba(base.r+(tone.r-base.r)*amount,base.g+(tone.g-base.g)*amount,base.b+(tone.b-base.b)*amount,1)
                 }
-                Accessible.name: (inEnglish ? "Update Wither to version " : "Обновить Wither до версии ") +
+                Accessible.name: (root.launcherUpdateOfferSource?.opensReleasePage === true
+                                  ? (inEnglish ? "Open Wither on GitHub, version " : "Открыть Wither на GitHub, версия ")
+                                  : (inEnglish ? "Update Wither to version " : "Обновить Wither до версии ")) +
                                     (root.launcherUpdateOfferSource?.availableVersion || "")
                 background: Rectangle {
                     radius: 8

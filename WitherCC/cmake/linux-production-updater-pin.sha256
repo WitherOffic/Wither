@@ -1,0 +1,2 @@
+# Release owner must set the SHA-256 of the approved DER P-256 SPKI on its own line.
+# Do not promote test keys or compute approval from the build's supplied key.

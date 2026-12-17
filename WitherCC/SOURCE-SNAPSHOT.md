@@ -1,3 +1,10 @@
+# Wither C++ 0.40.3 coherent release candidate source
+
+The common base is public WitherOffic/Wither 0769a15f47f06ba2dcf33ac3ae310a22ae4b1967. Windows uses the official GitHub full installer only from a registered installation, Linux uses its exact GitHub portable updater ZIP, and macOS opens the official release page instead of self-replacing. The manual Windows portable and ZIP are not auto-updaters.
+
+This description supersedes the previous 0.40.1 note below, not the provenance of previously shipped binaries. Platform packages must be checked against the eventual common commit. Existing WPF and repository-level publishing metadata are preserved.
+
+
 # Wither C++ 0.40.1 source snapshot
 
 This is the reviewed public C++ source subset corresponding to the Wither 0.40.1 R10 builds. Existing WPF source remains in the repository.

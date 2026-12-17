@@ -14,7 +14,9 @@ struct FileReceipt {
     QByteArray sha256;
 };
 struct Prepared {
-    QTemporaryDir folder{QDir::temp().filePath(QStringLiteral("WitherCC-stage-XXXXXX"))};
+    explicit Prepared(const QString &parent)
+        :folder(QDir(parent).filePath(QStringLiteral("WitherCC-stage-XXXXXX"))) {}
+    mutable QTemporaryDir folder;
     QHash<QString,FileReceipt> files;
     QSet<QString> directories;
 };
@@ -32,7 +34,7 @@ const QStringList required{
     QStringLiteral("qml/QtQuick/Controls/Basic/qmldir")
 };
 
-bool allows(const WorldZip::Entry &entry) {
+bool allowsWindows(const WorldZip::Entry &entry) {
     const auto parts=entry.path.split('/');
     const auto root=parts.front(),name=parts.back();
     const auto suffix=QFileInfo(name).suffix().toLower();
@@ -50,6 +52,40 @@ bool allows(const WorldZip::Entry &entry) {
     return false;
 }
 
+const QStringList requiredLinux{
+    "bin/Wither","bin/qt.conf","lib/libQt6Core.so.6","lib/libQt6Gui.so.6","lib/libQt6Network.so.6",
+    "lib/libQt6Qml.so.6","lib/libQt6Quick.so.6","lib/libQt6QuickControls2.so.6",
+    "plugins/platforms/libqxcb.so","qml/QtQuick/qmldir","qml/QtQuick/Controls/Basic/qmldir",
+    "WitherPortableLinux.version"
+};
+bool allowsLinux(const WorldZip::Entry &entry) {
+    const auto parts=entry.path.split('/');
+    const auto root=parts.front(),name=parts.back();
+    const auto suffix=QFileInfo(name).suffix();
+    if(parts.size()==1)
+        return entry.directory ? QStringList{"bin","lib","plugins","qml","translations","demo","licenses"}.contains(root) :
+            root=="WitherPortableLinux.version" || root=="README-Linux.txt";
+    if(root=="bin") return !entry.directory && parts.size()==2 && (name=="Wither" || name=="qt.conf");
+    if(root=="lib") return !entry.directory && parts.size()==2 &&
+        QRegularExpression(R"(\AlibQt6[A-Za-z0-9_]+[.]so[.]6\z)").match(name).hasMatch();
+    if(root=="plugins") return entry.directory ? parts.size()==2 : parts.size()==3 && suffix=="so";
+    if(root=="qml") return entry.directory || (parts.size()>=3 &&
+        (name=="qmldir" || QStringList{"so","qml","qmltypes","js","mjs","json","png","svg","qsb","metainfo"}.contains(suffix)));
+    if(root=="translations") return !entry.directory && parts.size()==2 && suffix=="qm";
+    if(root=="licenses") return !entry.directory && parts.size()==2 && suffix=="txt";
+    if(root=="demo") return !entry.directory && parts.size()==2 &&
+        (name=="instances.json" || name=="library-reference.json");
+    return false;
+}
+bool matchingLinuxElf(const QString &path,bool application) {
+    QFile f(path);
+    if(!f.open(QIODevice::ReadOnly)) return false;
+    const auto elf=f.read(64);
+    if(elf.size()!=64 || elf.left(7)!=QByteArray("\x7f""ELF\x02\x01\x01",7) ||
+       WorldZip::read16(elf,18)!=62 || WorldZip::read32(elf,20)!=1) return false;
+    const auto type=WorldZip::read16(elf,16);
+    return type==3 || (application && type==2);
+}
 bool copySignedArchive(QFile &source,QFile &destination,const LauncherUpdateTrust::Release &release,ContentTransfer &transfer) {
     if(source.size()!=release.bytes || release.bytes<128 || release.bytes>LauncherUpdateTrust::maxPackage ||
        release.sha256.size()!=32 || !destination.open(QIODevice::ReadWrite|QIODevice::NewOnly)) return false;
@@ -112,10 +148,12 @@ bool matchingVersion(const QString &path,const QString &version) {
 #endif
 }
 
-bool qtPrefix(const QString &path) {
+bool qtPrefix(const QString &path,bool linuxRuntime) {
     QFile f(path);
     if(!f.open(QIODevice::ReadOnly) || f.size()>128) return false;
-    return f.readAll().replace("\r\n","\n").trimmed()=="[Paths]\nPrefix = ..";
+    const auto config=f.readAll().replace("\r\n","\n").trimmed();
+    return linuxRuntime ? config=="[Paths]\nPrefix=..\nLibraries=lib\nPlugins=plugins\nQmlImports=qml" :
+        config=="[Paths]\nPrefix = ..";
 }
 
 void addDirs(QSet<QString> &dirs,QString p) {
@@ -131,15 +169,32 @@ void addDirs(QSet<QString> &dirs,QString p) {
 bool supported(const QString &platform) {
 #ifdef Q_OS_WIN
     return platform=="windows-x64" || platform=="windows-arm64";
+#elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64)
+    return platform=="linux-x64";
 #else
     Q_UNUSED(platform);
     return false;
 #endif
 }
 
+bool linuxRuntimeEntryAllowed(const QString &path,bool directory) {
+    WorldZip::Entry entry;
+    entry.path=path;
+    entry.directory=directory;
+    return allowsLinux(entry);
+}
+bool linuxRuntimeVersion(const QString &root,const QString &version) {
+    const QFileInfo marker(QDir(root).filePath("WitherPortableLinux.version"));
+    QFile f(marker.absoluteFilePath());
+    return marker.isFile() && !PackFiles::redirected(marker) && f.open(QIODevice::ReadOnly) &&
+        f.read(128)==QByteArray("WitherCC.LinuxPortable.v1\n")+version.toUtf8()+'\n' && f.atEnd();
+}
+
 QString runtimePath(const Prepared &stage) {
     return QDir(stage.folder.path()).filePath(QStringLiteral("runtime"));
 }
+
+void retainLinuxRollback(const Prepared &stage) { stage.folder.setAutoRemove(false); }
 
 bool intact(const Prepared &stage) {
     const auto root=runtimePath(stage);
@@ -169,8 +224,9 @@ bool intact(const Prepared &stage) {
 }
 
 std::shared_ptr<const Prepared> prepare(const QUrl &selectedFile,const LauncherUpdateTrust::Release &release,
-                                       const QString &platform,ContentTransfer &transfer) {
-    if(!supported(platform) || transfer.cancelled() || !PackFiles::plainDirectoryTree(QDir::tempPath())) return {};
+                                       const QString &platform,ContentTransfer &transfer,const QString &sameVolumeParent) {
+    const auto parent=sameVolumeParent.isEmpty()?QDir::tempPath():sameVolumeParent;
+    if(!supported(platform) || transfer.cancelled() || !PackFiles::plainDirectoryTree(parent)) return {};
     const auto raw=PackFiles::localSelection(selectedFile);
     if(!raw.endsWith(".zip",Qt::CaseInsensitive)) return {};
     const QFileInfo original(raw);
@@ -178,7 +234,7 @@ std::shared_ptr<const Prepared> prepare(const QUrl &selectedFile,const LauncherU
        PackFiles::redirected(original) || !original.isFile()) return {};
     QFile source(original.absoluteFilePath());
     if(!source.open(QIODevice::ReadOnly)) return {};
-    auto prepared=std::make_shared<Prepared>();
+    auto prepared=std::make_shared<Prepared>(parent);
     if(!prepared->folder.isValid() || !PackFiles::plainDirectoryTree(prepared->folder.path())) return {};
     const QDir privateRoot(prepared->folder.path());
     QFile archive(privateRoot.filePath("package.snapshot"));
@@ -189,12 +245,13 @@ std::shared_ptr<const Prepared> prepare(const QUrl &selectedFile,const LauncherU
        layout.payloadBytes<=0 || layout.payloadBytes>maxUnpacked) return {};
     const QStorageInfo targetDrive(privateRoot.path());
     if(targetDrive.isValid() && targetDrive.isReady() && targetDrive.bytesAvailable()<layout.payloadBytes) return {};
+    const bool linuxRuntime=platform=="linux-x64";
     QSet<QString> contents;
     for(const auto &entry:layout.entries) {
-        if(!allows(entry) || entry.size>maxFile) return {};
+        if(!(linuxRuntime ? allowsLinux(entry) : allowsWindows(entry)) || entry.size>maxFile) return {};
         if(!entry.directory && entry.size) contents.insert(entry.path);
     }
-    for(const auto &path:required) if(!contents.contains(path)) return {};
+    for(const auto &path:(linuxRuntime?requiredLinux:required)) if(!contents.contains(path)) return {};
     if(!privateRoot.mkdir("runtime")) return {};
     const QDir runtime(runtimePath(*prepared));
     const quint16 machine=platform=="windows-x64"?0x8664:0xaa64;
@@ -205,7 +262,7 @@ std::shared_ptr<const Prepared> prepare(const QUrl &selectedFile,const LauncherU
         const auto path=runtime.filePath(entry.path);
         const auto dir=entry.directory?entry.path:entry.path.section('/',0,-2);
         addDirs(prepared->directories,dir);
-        if(!runtime.mkpath(dir) || !PackFiles::plainDirectoryTree(runtime.filePath(dir))) return {};
+        if(!dir.isEmpty() && (!runtime.mkpath(dir) || !PackFiles::plainDirectoryTree(runtime.filePath(dir)))) return {};
         if(entry.directory) continue;
         QFile file(path);
         if(!file.open(QIODevice::WriteOnly|QIODevice::NewOnly)) return {};
@@ -214,10 +271,18 @@ std::shared_ptr<const Prepared> prepare(const QUrl &selectedFile,const LauncherU
         file.close();
         prepared->files.insert(entry.path,{entry.size,sha.result()});
         const bool dll=entry.path.endsWith(".dll",Qt::CaseInsensitive);
-        if((dll || entry.path=="bin/Wither.exe") && !matchingPe(path,machine,dll)) return {};
+        if(linuxRuntime) {
+            const bool app=entry.path=="bin/Wither";
+            if((app || entry.path.endsWith(".so") || entry.path.endsWith(".so.6")) && !matchingLinuxElf(path,app))
+                return {};
+            if(app && !QFile::setPermissions(path,QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner))
+                return {};
+        } else if((dll || entry.path=="bin/Wither.exe") && !matchingPe(path,machine,dll)) return {};
     }
-    if(written!=layout.payloadBytes || !matchingVersion(runtime.filePath("bin/Wither.exe"),release.version) ||
-       !qtPrefix(runtime.filePath("bin/qt.conf")) || transfer.cancelled() || !intact(*prepared)) return {};
+    if(written!=layout.payloadBytes ||
+       !(linuxRuntime ? linuxRuntimeVersion(runtime.path(),release.version) :
+                         matchingVersion(runtime.filePath("bin/Wither.exe"),release.version)) ||
+       !qtPrefix(runtime.filePath("bin/qt.conf"),linuxRuntime) || transfer.cancelled() || !intact(*prepared)) return {};
     archive.close();
     if(!archive.remove()) return {};
     if(!transfer.beginCommit()) return {};

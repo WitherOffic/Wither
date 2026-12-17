@@ -34,7 +34,9 @@ if(!$ExistingBridge){
 }
 $bridgeHash=Get-WitherCheckedDigest $ExistingBridge $ExpectedBridgeDigest
 $bridge=(Get-Item -LiteralPath $ExistingBridge).FullName
-if($ExpectedExecutableHash -and (Get-WitherEmbeddedLauncherDigest $bridge) -ine $ExpectedExecutableHash){
+Assert-WitherRetailBridgeMetadata $bridge
+$embeddedQt=Get-WitherEmbeddedLauncherDigest $bridge -VerifyRetail
+if($ExpectedExecutableHash -and $embeddedQt -ine $ExpectedExecutableHash){
     throw 'The verified installer payload bridge does not carry the audited launcher EXE.'
 }
 $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($bridge)
@@ -63,7 +65,7 @@ Check $uninstall '--self-test'
 $hashes=Join-Path $build 'bundle.sha256'
 @((Get-WitherCheckedDigest $bridge $bridgeHash),(Get-WitherCheckedDigest $uninstall))|Set-Content -LiteralPath $hashes -Encoding ascii
 $pub=Join-Path $build 'out'
-& dotnet publish (Join-Path $project 'WitherSetup.csproj') -c Release -r win-x64 --self-contained true "-p:Version=$($Version.ToString(3))" "-p:WitherBundleExe=$bridge" "-p:WitherUninstallExe=$uninstall" "-p:WitherBundleHashes=$hashes" -p:RuntimeFrameworkVersion=10.0.11 -p:NuGetAudit=false -p:DebugType=none --ignore-failed-sources -o $pub
+& dotnet publish (Join-Path $project 'WitherSetup.csproj') -c Release -r win-x64 --self-contained true "-p:Version=$($Version.ToString(3))" "-p:WitherBundleExe=$bridge" "-p:WitherUninstallExe=$uninstall" "-p:WitherBundleHashes=$hashes" -p:WitherRetailPackage=true -p:RuntimeFrameworkVersion=10.0.11 -p:NuGetAudit=false -p:DebugType=none --ignore-failed-sources -o $pub
 if($LASTEXITCODE){throw 'Could not publish the WPF installer.'}
 $setup=Join-Path $pub 'WitherInstaller.exe'
 Check $setup ('--verify-bundle-for '+(Get-WitherCheckedDigest $bridge $bridgeHash))

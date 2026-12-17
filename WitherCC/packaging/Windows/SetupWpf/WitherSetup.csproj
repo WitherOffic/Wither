@@ -20,6 +20,15 @@
     <PublishSingleFile>false</PublishSingleFile>
     <DefineConstants>$(DefineConstants);WITHER_OWNED_INSTALL_REHEARSAL</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(WitherUpdateSlotProvisioning)' == 'true'">
+    <AssemblyName>Wither-UpdateSlotProvisioningLab</AssemblyName>
+    <Product>Wither Update Slot Provisioning Lab</Product>
+    <PublishSingleFile>false</PublishSingleFile>
+    <DefineConstants>$(DefineConstants);WITHER_UPDATE_SLOT_PROVISIONING</DefineConstants>
+  </PropertyGroup>
+  <Target Name="NeverPublishUpdateSlotProvisioningLab" BeforeTargets="PrepareForPublish" Condition="'$(WitherUpdateSlotProvisioning)' == 'true'">
+    <Error Text="The installed updater is not deployable. Slot provisioning is confined to the owned fixture." />
+  </Target>
   <ItemGroup Condition="'$(WitherOwnedInstallerLab)' == 'true'">
     <EmbeddedResource Include="$(WitherOwnedLabManifest)" LogicalName="WitherOwnedCleanLab.receipt.json" />
   </ItemGroup>
@@ -37,7 +46,41 @@
     <EmbeddedResource Include="$(WitherUninstallExe)" LogicalName="WitherUninstall.exe" Condition="'$(WitherUninstallExe)' != ''"/>
     <EmbeddedResource Include="$(WitherBundleHashes)" LogicalName="WitherBundle.sha256" Condition="'$(WitherBundleHashes)' != ''"/>
   </ItemGroup>
+  <Target Name="RejectPrivateOrUnarmedRetailUpdater" BeforeTargets="PrepareForBuild;PrepareForPublish" Condition="'$(WitherRetailPackage)' == 'true'">
+    <Error Condition="'$(WitherSignedSetupBridgeLab)' != '' or '$(WitherSignedSetupCapsule)' != '' or '$(WitherRegisteredBridgeScope)' != '' or '$(WitherBridgeBootSupervisionFixture)' != '' or '$(WitherBridgeRestartInterruptionFixture)' != '' or '$(WitherBridgeBootDiscoveryFixture)' != '' or '$(WitherUpdateSlotProvisioning)' != '' or '$(WitherOwnedInstallerLab)' != '' or '$(WitherCapsulePublisherSpki)' != '' or '$(WitherCapsulePublisherFeed)' != ''"
+           Text="No isolated registration, signing resources, or updater fixture can enter a retail package." />
+    <Error Condition="'$(WitherWindowsInstalledUpdateProvider)' != '' or '$(WitherWindowsInstalledUpdatePublicKey)' != '' or '$(WitherWindowsInstalledUpdateFeed)' != ''"
+           Text="The production Windows installer update contract remains disabled pending signed installed QA." />
+  </Target>
   <Target Name="VerifySetupPayload" BeforeTargets="PrepareForPublish" Condition="'$(WitherBundleExe)' == '' or '$(WitherUninstallExe)' == '' or '$(WitherBundleHashes)' == ''">
     <Error Text="Prepare the signed-channel launcher payload first via tools/New-WitherSetupQa.ps1." />
+  </Target>
+  <PropertyGroup Condition="'$(WitherGitHubLocalOwnershipReview)' == 'true'">
+    <AssemblyName>Wither-Private-GitHub-Local-Ownership</AssemblyName>
+    <Product>Wither Private GitHub Local Ownership Review</Product>
+    <PublishSingleFile>false</PublishSingleFile>
+    <DefineConstants>$(DefineConstants);WITHER_GITHUB_LOCAL_OWNERSHIP_REVIEW</DefineConstants>
+  </PropertyGroup>
+  <Target Name="NeverPublishGitHubLocalOwnershipReview" BeforeTargets="PrepareForBuild;PrepareForPublish" Condition="'$(WitherGitHubLocalOwnershipReview)' == 'true'">
+    <Error Condition="'$(WitherRetailPackage)' == 'true'" Text="No private GitHub ownership test may enter a retail build." />
+  </Target>
+  <Target Name="RejectGitHubLocalOwnershipReviewPublish" BeforeTargets="PrepareForPublish" Condition="'$(WitherGitHubLocalOwnershipReview)' == 'true'">
+    <Error Text="Local GitHub ownership review cannot be published." />
+  </Target>
+  <ItemGroup Condition="'$(WitherGitHubLocalOwnershipReview)' == 'true'">
+    <EmbeddedResource Include="$(WitherGitHubOwnershipScope)" LogicalName="WitherGitHubOwnershipReview.scope"/>
+  </ItemGroup>
+  <PropertyGroup Condition="'$(WitherWindowsGitHubUpdater)' == 'true'">
+    <DefineConstants>$(DefineConstants);WITHER_WINDOWS_GITHUB_UPDATER</DefineConstants>
+  </PropertyGroup>
+  <Target Name="ProtectOfficialGitHubCandidate" BeforeTargets="PrepareForBuild;PrepareForPublish"
+          Condition="'$(WitherWindowsGitHubUpdater)' == 'true'">
+    <Error Condition="'$(WitherRetailPackage)' != 'true' or '$(WitherGitHubLocalOwnershipReview)' != '' or
+       '$(WitherWarehousePrivateBundle)' != '' or
+       $([System.String]::Copy('$(DefineConstants)').Contains('REHEARSAL')) or
+       $([System.String]::Copy('$(DefineConstants)').Contains('WAREHOUSE')) or
+       $([System.String]::Copy('$(DefineConstants)').Contains('REVIEW')) or
+       $([System.String]::Copy('$(DefineConstants)').Contains('FIXTURE'))"
+       Text="Use only the official unsigned GitHub update configuration, without warehouse, private proof or rehearsal switches." />
   </Target>
 </Project>

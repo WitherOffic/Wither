@@ -5,7 +5,7 @@ umask 077
 [[ $(uname -s) == Darwin && $# == 2 ]] || { echo "macOS and two arguments required"; exit 2; }
 cpu=$1; negative=$2
 case "$cpu" in arm64) suffix=arm64;; x86_64) suffix=x64;; *) exit 2;; esac
-case "$negative" in positive|unsigned|tampered) ;; *) exit 2;; esac
+case "$negative" in positive|unsigned|tampered|tampered-feed) ;; *) exit 2;; esac
 qt=${QT_MACOS:?Specify Qt macOS SDK}; archive=${SPARKLE_ZIP:?Specify pinned official Sparkle 2.10.1 binary ZIP}
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 printf '%s  %s\n' 4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a "$archive" | shasum -a 256 -c -
@@ -13,13 +13,17 @@ lab=$(mktemp -d /private/tmp/wither-updater-e2e.XXXXXXXX)
 echo "$lab"
 srv=
 cleanup() {
+  local rc=$?
+  trap - EXIT
   [[ -z "$srv" ]] || kill "$srv" 2>/dev/null || true
   find "$lab/old" "$lab/new" -depth -type d -name '*.app' -exec /bin/rm -rf -- {} \;
   /bin/rm -rf -- "$lab/sparkle"
   /bin/rm -f "$lab/key.pem" "$lab/private.base64" "$lab/http/"*.zip
+  exit "$rc"
 }
 trap cleanup EXIT
-mkdir "$lab/http" "$lab/old" "$lab/new" "$lab/home"
+mkdir "$lab/http" "$lab/old" "$lab/new" "$lab/home" "$lab/profile"
+printf %s "wither-retain-fixture" > "$lab/profile/retained.dat"
 ditto -x -k "$archive" "$lab/sparkle"
 sparkle="$lab/sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
 # Only the temporary directory holds the disposable Ed25519 seed, never Keychain.
@@ -85,6 +89,9 @@ int main(int argc,char **argv){
   QFile log(WITHER_FIXTURE_LOG);
   if(!log.open(QIODevice::WriteOnly|QIODevice::Append)) return 4;
   auto write=[&](QByteArray data){log.write(data+"\n");log.flush();};
+  QFile retained(WITHER_FIXTURE_DATA);
+  if(!retained.open(QIODevice::ReadOnly) || retained.readAll()!="wither-retain-fixture") return 11;
+  write(QByteArray("PROFILE ")+version.UTF8String);
   write(QByteArray("START ")+version.UTF8String);
   if ([version isEqualToString:@"0.40.3"]) return 0;
   bool blocked=true,sent=false;
@@ -109,7 +116,9 @@ int main(int argc,char **argv){
 EOF
 # Generate a native fixture app, never launch the user's Wither bundle.
 "$qt/libexec/moc" "$lab/maclauncherupdate.h" -o "$lab/moc.cpp"
-/usr/bin/clang++ -std=c++20 -fobjc-arc -fblocks -arch "$cpu" -mmacosx-version-min=13.0 -F"$(dirname "$sparkle")" -F"$qt/lib" -I"$qt/lib/QtCore.framework/Headers" -I"$qt/lib/QtGui.framework/Headers" "-DWITHER_FIXTURE_LOG=\"$lab/result.log\"" "$lab/"{maclauncherupdate.mm,moc.cpp,main.mm} -framework Sparkle -framework QtCore -framework QtGui -framework AppKit -Wl,-rpath,"$qt/lib" -Wl,-rpath,@executable_path/../Frameworks -o "$lab/Fixture"
+native_headers=()
+[[ "$cpu" != arm64 ]] || native_headers=(-include arm_acle.h)
+/usr/bin/clang++ ${native_headers[@]+"${native_headers[@]}"} -std=c++20 -fobjc-arc -fblocks -arch "$cpu" -mmacosx-version-min=13.0 -F"$(dirname "$sparkle")" -F"$qt/lib" -I"$qt/lib/QtCore.framework/Headers" -I"$qt/lib/QtGui.framework/Headers" "-DWITHER_FIXTURE_DATA=\"$lab/profile/retained.dat\"" "-DWITHER_FIXTURE_LOG=\"$lab/result.log\"" "$lab/"{maclauncherupdate.mm,moc.cpp,main.mm} -framework Sparkle -framework QtCore -framework QtGui -framework AppKit -Wl,-rpath,"$qt/lib" -Wl,-rpath,@executable_path/../Frameworks -o "$lab/Fixture"
 for which in old new; do
   app="$lab/$which/WitherUpdaterFixture.app"
   mkdir -p "$app/Contents/"{MacOS,Frameworks}
@@ -141,6 +150,16 @@ if [[ "$negative" != unsigned ]]; then
   "$sg" --verify --ed-key-file "$lab/private.base64" "$lab/http/appcast.xml"
 fi
 "$sg" --verify --ed-key-file "$lab/private.base64" "$asset" "$sig"
+if [[ "$negative" == tampered-feed ]]; then
+  python3 - "$lab/http/appcast.xml" <<'MUTATE'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]); body=p.read_bytes()
+a=b"Wither isolated updater fixture"; b=b"Wither corrupted update fixture"
+assert len(a)==len(b) and body.count(a)==1
+p.write_bytes(body.replace(a,b))
+MUTATE
+fi
 if [[ "$negative" == tampered ]]; then
   printf 'X' | dd of="$asset" bs=1 seek=100 conv=notrunc 2>/dev/null
 fi
@@ -158,9 +177,10 @@ case "$negative" in
     test "$current" = 0.40.3
     grep -q '^RESTART GATE BLOCKED' "$lab/result.log"
     grep -q '^ARROW ENTRY ACCEPTED' "$lab/result.log"
+    grep -q '^PROFILE 0.40.3' "$lab/result.log"
     grep -q '^START 0.40.3' "$lab/result.log"
     ;;
-  unsigned)
+  unsigned|tampered-feed)
     test "$current" = 0.40.2
     if grep -Eq '^START 0.40.3|^ARROW ENTRY ACCEPTED' "$lab/result.log" || grep -q 'GET /Wither-macos-' "$lab/http.log"; then
       echo "Unsigned feed accepted" >&2; exit 1
@@ -174,4 +194,6 @@ case "$negative" in
     grep -q 'update is improperly signed' "$lab/native.log"
     ;;
 esac
+test "$(cat "$lab/profile/retained.dat")" = "wither-retain-fixture"
+grep -q '^PROFILE 0.40.2' "$lab/result.log"
 echo "PASS $cpu $negative"

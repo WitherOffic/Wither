@@ -86,7 +86,7 @@ function Copy-WitherRuntime([string]$Source,[string]$Destination,[string]$Expect
 }
 
 # Inspect the managed bundle as PE metadata. Never load or execute it to check provenance.
-function Get-WitherEmbeddedLauncherDigest([string]$File) {
+function Get-WitherEmbeddedLauncherDigest([string]$File,[switch]$VerifyRetail) {
     $ordinary=Get-Item -LiteralPath $File -Force -ErrorAction Stop
     Assert-WitherDirectoryChain $ordinary.DirectoryName
     if($ordinary.PSIsContainer -or ($ordinary.Attributes -band [IO.FileAttributes]::ReparsePoint)){
@@ -122,10 +122,63 @@ function Get-WitherEmbeddedLauncherDigest([string]$File) {
                         throw 'Expected one canonical Wither.exe inside the bundle.'
                     }
                     $inner=$entries[0].Open()
-                    try{return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inner))}
+                    try{
+                        if(!$VerifyRetail){return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inner))}
+                        $bytes=[byte[]]::new([int]$entries[0].Length)
+                        $inner.ReadExactly($bytes)
+                        if($inner.ReadByte() -ne -1){throw 'Oversized inner Qt image.'}
+                        Assert-WitherNoFixtureQtMarker $bytes
+                        return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+                    }
                     finally{$inner.Dispose()}
                 }finally{$zip.Dispose()}
             }finally{$payload.Dispose()}
+        }finally{$pe.Dispose()}
+    }finally{$stream.Dispose()}
+}
+
+# Refuse known compiled fixture-only entry points even if the image has been renamed.
+# This is a containment check, not a substitute for audited binary provenance.
+function Assert-WitherNoFixtureQtMarker([byte[]]$Bytes) {
+    $text=[Text.Encoding]::Latin1.GetString($Bytes)
+    foreach($marker in 'registered-capsule-arrow','owned-update-ui-lab'){
+        $wide=[Text.Encoding]::Latin1.GetString([Text.Encoding]::Unicode.GetBytes($marker))
+        if($text.Contains($marker,[StringComparison]::Ordinal) -or $text.Contains($wide,[StringComparison]::Ordinal)){
+            throw 'A compiled isolated updater fixture cannot be embedded in the current retail Qt runtime.'
+        }
+    }
+}
+
+# This review fence applies to the current ordinary Windows installer contract,
+# not a future explicitly approved signed-atomic updater. Inspect managed PE
+# metadata before a supplied bridge can be used or executed by packaging.
+function Assert-WitherRetailBridgeMetadata([string]$File) {
+    $ordinary=Get-Item -LiteralPath $File -Force -ErrorAction Stop
+    Assert-WitherDirectoryChain $ordinary.DirectoryName
+    if($ordinary.PSIsContainer -or ($ordinary.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        throw 'Expected an ordinary retail Wither bridge.'
+    }
+    $stream=[IO.File]::OpenRead($ordinary.FullName)
+    try{
+        $pe=[Reflection.PortableExecutable.PEReader]::new($stream)
+        try{
+            if(!$pe.HasMetadata -or !$pe.PEHeaders.CorHeader){throw 'Expected retail bridge managed metadata.'}
+            $md=[Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+            $names=@(foreach($row in $md.ManifestResources){
+                $item=$md.GetManifestResource($row)
+                if(!$item.Implementation.IsNil){throw 'Retail Wither bridge resources must be embedded.'}
+                $md.GetString($item.Name)
+            })
+            if($names.Count -ne 2 -or @($names|Where-Object {$_ -ceq 'bundle.zip'}).Count -ne 1 -or
+                @($names|Where-Object {$_ -ceq 'bundle.sha256'}).Count -ne 1){
+                throw 'Private-registration or pre-production installer channel cannot be packaged as a retail bridge.'
+            }
+            foreach($row in $md.TypeDefinitions){
+                $type=$md.GetString($md.GetTypeDefinition($row).Name)
+                if($type -cin 'RegisteredBridgeFixture','BootDiscoveryFixture','BootstrapInstallerAuthority','StableClosedChildChannel'){
+                    throw 'Installer fixture or unapproved signed-atomic bridge cannot be packaged as retail.'
+                }
+            }
         }finally{$pe.Dispose()}
     }finally{$stream.Dispose()}
 }
