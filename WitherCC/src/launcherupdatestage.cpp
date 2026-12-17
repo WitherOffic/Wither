@@ -64,7 +64,7 @@ bool allowsLinux(const WorldZip::Entry &entry) {
     const auto suffix=QFileInfo(name).suffix();
     if(parts.size()==1)
         return entry.directory ? QStringList{"bin","lib","plugins","qml","translations","demo","licenses"}.contains(root) :
-            root=="WitherPortableLinux.version" || root=="README-Linux.txt";
+            root=="WitherPortableLinux.version" || root=="README-Linux.txt" || root=="WitherRuntimeInventory.sha256";
     if(root=="bin") return !entry.directory && parts.size()==2 && (name=="Wither" || name=="qt.conf");
     if(root=="lib") return !entry.directory && parts.size()==2 &&
         QRegularExpression(R"(\AlibQt6[A-Za-z0-9_]+[.]so[.]6\z)").match(name).hasMatch();

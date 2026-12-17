@@ -1,5 +1,6 @@
 #include "launcherupdatecheck.h"
 #include "launcherupdateconfig.h"
+#include "githubupdatetransport.h"
 #ifdef Q_OS_WIN
 #include "windowsgithubmedia.h"
 #endif

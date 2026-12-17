@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Make separate, unsigned Linux portable TAR.GZ and updater ZIP from a fresh release tree."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -104,6 +105,17 @@ with tempfile.TemporaryDirectory(prefix=".wither-package-",dir=output) as temp:
         encoding="utf-8", newline="\n",
     )
     (tree/"bin/Wither").chmod(0o755)
+    # Canonicalize empty directories so manual TAR and staged ZIP inventory agree.
+    for folder in sorted((p for p in tree.rglob("*") if p.is_dir()),reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()
+    with (tree/"WitherRuntimeInventory.sha256").open("w",encoding="ascii",newline="\n") as inventory:
+        inventory.write("WitherCC.LinuxInventory.v1\n")
+        for entry in sorted(tree.rglob("*")):
+            if entry.is_file() and entry.name!="WitherRuntimeInventory.sha256":
+                with entry.open("rb") as f:
+                    sha=hashlib.file_digest(f,"sha256").hexdigest()
+                inventory.write(f"{sha} {entry.relative_to(tree).as_posix()}\n")
     with tarfile.open(temp/manual.name,"w:gz") as f:
         for name in sorted(tree.iterdir()):
             f.add(name,arcname=name.name)

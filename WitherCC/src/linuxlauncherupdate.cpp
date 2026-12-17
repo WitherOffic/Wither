@@ -1,4 +1,7 @@
 #include "linuxlauncherupdate.h"
+#if __has_include(<linux/openat2.h>)
+#include "linuxupdatecleanup.h"
+#endif
 #include "contenttransfer.h"
 #include "packfiles.h"
 #include <QCoreApplication>
@@ -300,7 +303,9 @@ int workerUsing(const QString &request,const QString &currentVersion,const QStri
         QProcess::startDetached(app,restart,QFileInfo(root).absolutePath());
         return 34;
     }
-    // Keep an old tree as a rollback snapshot. Never recursively delete it.
+    struct stat retired{};
+    const bool mayPrune=lstat(QFile::encodeName(root).constData(),&retired)==0 && S_ISDIR(retired.st_mode);
+    // Keep an old tree as a rollback snapshot until first frame is verified.
     LauncherUpdateStage::retainLinuxRollback(*stage);
     if(!renameExchange(root,next)) {
         QProcess::startDetached(app,restart,QFileInfo(root).absolutePath());
@@ -324,7 +329,14 @@ int workerUsing(const QString &request,const QString &currentVersion,const QStri
         if(live<0 || exited(live,125)) break;
     }
     // A very fast child may write its receipt and then exit during poll().
-    if(ready()) return 0;
+    if(ready()) {
+#if __has_include(<linux/openat2.h>)
+        // A legacy version-only marker may commit for compatibility, but never prunes.
+        if(mayPrune && readOwned(tx.filePath("ready-owner"),128)==QByteArray::number(newPid)+'\n')
+            LinuxUpdateCleanup::prune(next,retired.st_dev,retired.st_ino);
+#endif
+        return 0;
+    }
     if((live<0 && watchError==ESRCH) || (live>=0 && stopOnStartupFailure(live,newPid,app)))
         return restartOld()?35:36;
     // If a detached PID could not be pinned, don't exchange the runtime under a possibly live application.
@@ -360,6 +372,8 @@ bool bootReady(const QString &request,const QString &runtime,const QString &vers
     if(runtime.isEmpty() || !tokenDir(request,runtime) || !owner(QDir(request).filePath("request.json"),false) ||
        !owner(QDir(request).filePath("worker.lock"),false) ||
        !LauncherUpdateStage::linuxRuntimeVersion(runtime,version)) return false;
-    return writeNew(QDir(request).filePath("ready"),version.toUtf8()+'\n');
+    const QDir tx(request);
+    if(!writeNew(tx.filePath("ready-owner"),QByteArray::number(getpid())+'\n')) return false;
+    return writeNew(tx.filePath("ready"),version.toUtf8()+'\n');
 }
 }
