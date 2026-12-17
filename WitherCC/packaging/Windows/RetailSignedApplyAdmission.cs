@@ -98,6 +98,7 @@ internal static partial class RetailInstalledStartupProvider
                 var handoff=Path.Combine(slot,"handoff");
                 if(!Directory.Exists(handoff))return ApplyResult.Disabled;
                 GitHubPhysicalDirectory(handoff,held,sid);
+                PruneBootedGitHubArtifacts(home,handoff,local,enrolled.Owner,beforePin,before);
                 if(!ArchiveSettledGitHubMedia(home,handoff,enrolled.Owner,beforePin,before))return ApplyResult.Disabled; // uncertain media never blocks the regular launcher
                 var qt=Path.Combine(local,"Wither","QtRuntime",before+"-"+runtimeZipPin,"bin","Wither.exe");
                 PinChain(Path.GetDirectoryName(qt),held);
