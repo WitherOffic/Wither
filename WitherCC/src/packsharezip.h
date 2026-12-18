@@ -1,5 +1,6 @@
 #pragma once
 #include "worldzip.h"
+#include "packbackupwinread.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDirIterator>
@@ -192,6 +193,14 @@ inline QString writeArchive(const QString &instance,const QUrl &to,const QJsonOb
        disk.bytesAvailable()<expected+overhead+65536)
         return QStringLiteral("На диске недостаточно места для ZIP.");
     meter.expected=expected;
+#ifdef Q_OS_WIN
+        BackupWindowsRead pinned;
+        const auto mode=layout==Layout::Instance && std::none_of(files.begin(),files.end(),[](const File &f) {
+            for(const auto &part:f.path.split('/')) if(part.endsWith(".lnk",Qt::CaseInsensitive)) return true;
+            return false;
+        }) ? pinned.begin(game) : BackupWindowsRead::Unsupported;
+        if(mode==BackupWindowsRead::Rejected) return fail;
+#endif
     QString staged;
     const auto cleanup=qScopeGuard([&]{if(!staged.isEmpty()) QFile::remove(staged);});
     {
@@ -209,6 +218,7 @@ inline QString writeArchive(const QString &instance,const QUrl &to,const QJsonOb
         for(const auto &name:dirs) { if(meter.cancelled()) return cancelled; if(!emitBytes(name,{})) return fail; }
         QByteArray buffer(131072,Qt::Uninitialized);
         QJsonArray inventory;
+
         for(const auto &spec:files) {
             if(meter.cancelled()) return cancelled;
             const auto path=QDir(game).filePath(spec.path);
@@ -219,6 +229,11 @@ inline QString writeArchive(const QString &instance,const QUrl &to,const QJsonOb
             };
             const auto changed=QStringLiteral("Файл сборки изменился или недоступен. Закрой игру и повтори сохранение.");
             QFile input(path);
+#ifdef Q_OS_WIN
+            if(mode==BackupWindowsRead::Ready){
+                if(!pinned.open(input,spec.path,spec.size,spec.modified)) return changed;
+            }else
+#endif
             if(!matches() || !input.open(QIODevice::ReadOnly)) return changed;
             if(server && !singleServerFile(input)) return QStringLiteral("В папке сервера обнаружена файловая ссылка.");
             Item e{prefix+spec.path.toUtf8(),quint32(output.pos()),quint32(spec.size),0,quint16(snapshot?8:0),0};
@@ -258,6 +273,11 @@ inline QString writeArchive(const QString &instance,const QUrl &to,const QJsonOb
                 remaining-=n;
             }
             if(snapshot && !compress(nullptr,0,Z_FINISH)) return meter.cancelled()?cancelled:fail;
+#ifdef Q_OS_WIN
+            if(mode==BackupWindowsRead::Ready){
+                if(!input.atEnd() || !pinned.verify(input,spec.path,spec.size,spec.modified)) return changed;
+            }else
+#endif
             if(!matches() || !input.atEnd() || (server && !singleServerFile(input))) return changed;
             const auto end=output.pos();
             if(snapshot) e.compressed=quint32(end-e.pos-placeholder.size());
@@ -269,6 +289,9 @@ inline QString writeArchive(const QString &instance,const QUrl &to,const QJsonOb
         }
         if(meter.cancelled()) return cancelled;
         if(snapshot) {
+#ifdef Q_OS_WIN
+            if(mode==BackupWindowsRead::Ready && !pinned.current(game)) return fail;
+#endif
             const auto priorFiles=std::exchange(files,{});
             const auto priorDirs=std::exchange(dirs,{});
             expected=0; overhead=0; walked=0; keys.clear();
@@ -301,6 +324,9 @@ inline QString writeArchive(const QString &instance,const QUrl &to,const QJsonOb
         output.setAutoRemove(false);
     }
     if((snapshot || privateTemporary) ? meter.cancelled() : !meter.beginCommit()) return cancelled;
+#ifdef Q_OS_WIN
+    if(mode==BackupWindowsRead::Ready && !pinned.current(game)) return fail;
+#endif
     if(!PackFiles::plainDirectoryTree(parent) || !PackFiles::publishNewLocalFile(staged,target.absoluteFilePath())) {
         const QFileInfo now(target.absoluteFilePath());
         return now.exists() || PackFiles::redirected(now) ? occupied : fail;

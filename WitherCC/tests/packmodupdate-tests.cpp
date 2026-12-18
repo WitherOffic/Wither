@@ -1,6 +1,9 @@
 #include "installedmodfixture.h"
 #include "../src/packmodpresence.h"
 #include "../src/packcontentfiles.h"
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -708,6 +711,41 @@ int cleanupProtection() {
         const auto file = QDir::toNativeSeparators(f.saved+"/originals/base.jar").toStdWString();
         CHECK(CreateHardLinkW(alternate.c_str(),file.c_str(),nullptr));
         CHECK(!f.check() && f.reason(f.saved) == "unverified" && f.intact());
+    }
+#endif
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    for (int i = 0; i < 3; ++i) {
+        History f;
+        CHECK(f.make() && f.check());
+        const auto jar = f.saved+"/originals/base.jar", external = f.root.filePath("outside.jar");
+        if (i == 0) CHECK(::link(QFile::encodeName(jar).constData(),QFile::encodeName(external).constData()) == 0);
+        if (i == 1) {
+            CHECK(QFile::rename(jar,external));
+            CHECK(::symlink(QFile::encodeName(external).constData(),QFile::encodeName(jar).constData()) == 0);
+        }
+        if (i == 2) {
+            CHECK(QFile::setPermissions(jar,QFileDevice::ReadOwner|QFileDevice::ReadUser));
+            CHECK(put(external,data(b)));
+        }
+        CHECK(f.removeExpired().code == "changed" && f.originals());
+        CHECK(readFile(external) == data(b) && QFileInfo::exists(f.saved+"/backup.json"));
+        CHECK(!QFileInfo::exists(f.instance+"/.withercc-mod-cleanup.json"));
+    }
+    {
+        History f;
+        CHECK(f.make() && f.check());
+        const auto originals = f.saved+"/originals", aside = f.root.filePath("aside");
+        bool replaced = false;
+        const auto result = cleanup(f.prune,f.scope,f.metadata,f.deleting,f.editable,
+            [&](const QString &phase,int) {
+                if (phase != "marker") return;
+                replaced = QDir().rename(originals,aside) &&
+                    ::symlink(QFile::encodeName(aside).constData(),QFile::encodeName(originals).constData()) == 0;
+            });
+        CHECK(replaced && result.code == "incomplete" && f.originals());
+        CHECK(readFile(aside+"/renamed.jar") == data(a) && readFile(aside+"/base.jar") == data(b));
+        CHECK(!PackModInstall::recover(f.root.path(),pack).ok());
+        CHECK(readFile(aside+"/side.jar.disabled") == data(c));
     }
 #endif
     for (int i = 0; i < 4; ++i) {

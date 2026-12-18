@@ -10,6 +10,14 @@ ColumnLayout {
     objectName: "progressPage"
     required property var theme
     required property var progress
+    property bool english: false
+    readonly property bool rankedRewards: progress.rank?.ranked === true
+    readonly property int rankedAwardXp: 1000 // WPF 0.30.138 display policy; XP is awarded by the server.
+    function l(ru: string, en: string): string { return english ? en : ru }
+    function xpReward(n: int): string { return n > 0 ? "+" + grouped(n) + " XP" : "" }
+    function displayDuration(seconds: real): string {
+        return english ? Math.floor(seconds / 3600) + " h " + Math.floor(seconds % 3600 / 60) + " min" : Logic.duration(seconds)
+    }
     property int filter: 0
     property string group: ""
     readonly property var groups: [["","Все категории"],["Social","Общение"],["Tenure","Стаж"],["Transfer","Передача"],
@@ -19,15 +27,15 @@ ColumnLayout {
     readonly property var tiers: Catalog.tiers
     readonly property bool pale: Qt.colorEqual(theme[16],"#00695e")
     readonly property color success: pale ? "#205941" : "#a9dec4"
-    function grouped(n: int): string {return Number(n).toLocaleString(Qt.locale("ru_RU"),"f",0)}
+    function grouped(n: int): string {return Number(n).toLocaleString(Qt.locale(english ? "en_US" : "ru_RU"),"f",0)}
     readonly property var packGoals: [
-        {title:"Первые следы",task:"Наиграй час в одной сборке.",now:progress.packStats.longest,goal:3600,icon:"cube"},
-        {title:"Картограф миров",task:"Наиграй по часу в трёх разных сборках.",now:progress.packStats.used,goal:3,icon:"map"},
-        {title:"Пять горизонтов",task:"Наиграй по часу в пяти разных сборках.",now:progress.packStats.used,goal:5,icon:"star"},
-        {title:"Дом среди миров",task:"Наиграй 25 часов в одной сборке.",now:progress.packStats.longest,goal:90000,icon:"house"},
-        {title:"Полиглот III",task:"Наиграй по часу в десяти разных сборках.",now:progress.packStats.used,goal:10,icon:"map"},
-        {title:"Верность миру II",task:"Наиграй 100 часов в одной сборке.",now:progress.packStats.longest,goal:360000,icon:"house"},
-        {title:"Верность миру III",task:"Наиграй 500 часов в одной сборке.",now:progress.packStats.longest,goal:1800000,icon:"house"}
+        {title:"Первые следы",en:"First Footprints",taskEn:"Play one hour in one modpack.",task:"Наиграй час в одной сборке.",now:progress.packStats.longest,goal:3600,icon:"cube"},
+        {title:"Картограф миров",en:"World Cartographer",taskEn:"Play an hour each in three different modpacks.",task:"Наиграй по часу в трёх разных сборках.",now:progress.packStats.used,goal:3,icon:"map"},
+        {title:"Пять горизонтов",en:"Five Horizons",taskEn:"Play an hour each in five different modpacks.",task:"Наиграй по часу в пяти разных сборках.",now:progress.packStats.used,goal:5,icon:"star"},
+        {title:"Дом среди миров",en:"Home Among Worlds",taskEn:"Play 25 hours in one modpack.",task:"Наиграй 25 часов в одной сборке.",now:progress.packStats.longest,goal:90000,icon:"house"},
+        {title:"Полиглот III",en:"Polyglot III",taskEn:"Play an hour each in ten different modpacks.",task:"Наиграй по часу в десяти разных сборках.",now:progress.packStats.used,goal:10,icon:"map"},
+        {title:"Верность миру II",en:"Devotion II",taskEn:"Play 100 hours in one modpack.",task:"Наиграй 100 часов в одной сборке.",now:progress.packStats.longest,goal:360000,icon:"house"},
+        {title:"Верность миру III",en:"Devotion III",taskEn:"Play 500 hours in one modpack.",task:"Наиграй 500 часов в одной сборке.",now:progress.packStats.longest,goal:1800000,icon:"house"}
     ]
     spacing: 9
 
@@ -36,14 +44,14 @@ ColumnLayout {
         visible: !center.progress.account.offline
         objectName: "WitherHoursAchievement"
         Layout.topMargin: 8
-        color: center.theme[13]; inset: 17; gap: 0
+        color: center.theme[3]; inset: 15; gap: 0
         RowLayout {
             Layout.fillWidth: true; spacing: 9
             IconTile { shape: "clock"; tint: center.success; Layout.alignment: Qt.AlignTop; Layout.topMargin: 1 }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 0
-                Title { text: "Долгий путь"; font.pixelSize: 21; font.weight: Font.DemiBold; lineHeightMode: Text.FixedHeight; lineHeight: 28 }
-                Note { text: "Игровое время на всех ПК, засчитанное Wither."; color: center.theme[14]; lineHeightMode: Text.FixedHeight; lineHeight: 16 }
+                Title { text: center.l("Долгий путь", "The Long Road"); font.pixelSize: 21; font.weight: Font.DemiBold; lineHeightMode: Text.FixedHeight; lineHeight: 28 }
+                Note { text: center.l("Игровое время на всех ПК, засчитанное Wither.", "Playtime across all PCs counted by Wither."); color: center.theme[14]; lineHeightMode: Text.FixedHeight; lineHeight: 16 }
             }
         }
         Title {
@@ -51,17 +59,27 @@ ColumnLayout {
             objectName: "witherAchievementPlaytime"
             Layout.topMargin: 10; Layout.bottomMargin: 7
             lineHeightMode: Text.FixedHeight; lineHeight: 16
-            text: !center.progress.timeAvailable ? (center.progress.timeNotice || (center.progress.account.online ? "Игровое время Wither недоступно." : "Войди через Microsoft, чтобы увидеть прогресс.")) :
-                  center.progress.hours.earned===20 ? "Все этапы пройдены · " + Logic.duration(center.progress.totalSeconds) :
-                  "Наиграно: " + Logic.duration(center.progress.totalSeconds) + " · цель " + center.progress.hours.target + " ч"
+            text: !center.progress.timeAvailable ? (center.progress.timeNotice || (center.progress.account.online ?
+                  center.l("Игровое время Wither недоступно.", "Wither playtime is unavailable.") :
+                  center.l("Войди через Microsoft, чтобы увидеть прогресс.", "Sign in with Microsoft to see your progress."))) :
+                  center.progress.hours.earned===center.tiers.length ? center.l("Все этапы пройдены · ", "All milestones reached · ") + center.displayDuration(center.progress.totalSeconds) :
+                  center.l("Наиграно: ", "Played: ") + center.displayDuration(center.progress.totalSeconds) +
+                  center.l(" · цель ", " · target ") + center.grouped(center.progress.hours.target) + center.l(" ч", " h")
+        }
+        Note {
+            objectName: "WitherHourlyXp"
+            visible: center.progress.account.online || center.progress.demoAvailable
+            text: center.l("+100 XP за каждый полный засчитанный час", "+100 XP for every full hour counted")
+            font.pixelSize: 11; Layout.bottomMargin: 5
         }
         GridLayout {
             id: segments
             Layout.bottomMargin: 5; Layout.rightMargin: 1
             objectName: "WitherHourSegments"
             Layout.fillWidth: true
-            columns: 20
-            columnSpacing: 2; rowSpacing: 4
+            columns: center.width >= 1110 ? 20 : 10
+            columnSpacing: 3; rowSpacing: 4
+            uniformCellWidths: true
             Repeater {
                 model: center.tiers
                 delegate: Rectangle {
@@ -71,15 +89,15 @@ ColumnLayout {
                     required property int modelData
                     readonly property real fraction: index<center.progress.hours.earned ? 1 :
                                                         index===center.progress.hours.earned ? center.progress.hours.fraction : 0
-                    Layout.fillWidth: true; Layout.preferredWidth: 48; Layout.preferredHeight: 27
-                    radius: 0; color: center.theme[11]; clip: true
-                    Accessible.name: modelData + " ч" + (fraction===1 ? " · получено" : "")
-                    Rectangle { width: Math.round(parent.width*segment.fraction); height: parent.height; color: center.success; radius: 4 }
+                    Layout.fillWidth: true; Layout.preferredWidth: 48; Layout.minimumWidth: 0; Layout.preferredHeight: 25
+                    radius: 4; color: center.theme[11]; clip: true
+                    Accessible.name: center.grouped(modelData) + center.l(" ч", " h") + (fraction===1 ? center.l(" · получено", " · earned") : "") + (center.rankedRewards ? " · " + center.xpReward(center.rankedAwardXp) : "")
+                    Rectangle { width: Math.round(parent.width*segment.fraction); height: segment.fraction === 1 ? parent.height : 3; anchors.bottom: parent.bottom; color: center.success; radius: 4 }
                     Label {
-                        anchors.fill: parent; anchors.margins: 2
+                        anchors.fill: parent; anchors.margins: 3
                         font.weight: segment.index===center.progress.hours.earned ? Font.DemiBold : Font.Normal
-                        visible: segment.index>=center.progress.hours.earned
-                        text: Number(segment.modelData).toLocaleString(Qt.locale("ru_RU"), "f", 0)+" ч"; color: center.theme[14]; font.pixelSize: 11; minimumPixelSize: 6
+                        visible: true
+                        text: center.grouped(segment.modelData)+center.l(" ч", " h"); color: segment.fraction === 1 ? (center.pale ? "#ffffff" : "#172a21") : center.theme[14]; font.pixelSize: 11; minimumPixelSize: 9
                         fontSizeMode: Text.HorizontalFit; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                     }
                     WitherHint { visible: grain.hovered; text: parent.Accessible.name }
@@ -87,12 +105,17 @@ ColumnLayout {
                 }
             }
         }
-        Note { visible: center.progress.demoAvailable; Layout.topMargin: 7; text: "100 XP за полный час · 1 000 XP за каждую ступень"; font.pixelSize: 11 }
+        Note {
+            objectName: "WitherTierXp"
+            visible: center.rankedRewards
+            text: center.l("%1 за каждую ступень", "%1 per milestone").arg(center.xpReward(center.rankedAwardXp))
+            font.pixelSize: 11; Layout.topMargin: 4
+        }
     }
     Card {
         visible: !center.progress.account.offline
         inset: 14; gap: 5
-        Title { text: "Полиглот и Верность миру"; font.weight: Font.DemiBold; lineHeightMode: Text.FixedHeight; lineHeight: 21 }
+        Title { text: center.l("Полиглот и Верность миру", "Polyglot and Devotion"); font.weight: Font.DemiBold; lineHeightMode: Text.FixedHeight; lineHeight: 21 }
         GridLayout {
             objectName: "WitherPackAwards"
             Layout.fillWidth: true; Layout.rightMargin: 5; Layout.bottomMargin: 5
@@ -102,11 +125,11 @@ ColumnLayout {
                 model: center.packGoals
                 delegate: AwardTile {
                     required property var modelData
-                    title: modelData.title; task: modelData.task; glyph: modelData.icon
+                    title: center.english ? modelData.en : modelData.title; task: center.english ? modelData.taskEn : modelData.task; glyph: modelData.icon
                     unlocked: center.progress.timeAvailable && modelData.now>=modelData.goal
-                    statusText: !center.progress.timeAvailable ? "Нет данных" : unlocked ? "✓ Получено" : modelData.goal>=3600 ?
-                        Logic.duration(modelData.now)+" / "+Math.floor(modelData.goal/3600)+" ч" : modelData.now+" / "+modelData.goal
-                    reward: ""
+                    statusText: !center.progress.timeAvailable ? center.l("Нет данных", "No data") : unlocked ? center.l("✓ Получено", "✓ Earned") : modelData.goal>=3600 ?
+                        center.displayDuration(modelData.now)+" / "+Math.floor(modelData.goal/3600)+center.l(" ч", " h") : modelData.now+" / "+modelData.goal
+                    reward: center.rankedRewards ? center.xpReward(center.rankedAwardXp) : ""
                     compactTile: true
                 }
             }
@@ -181,7 +204,9 @@ ColumnLayout {
                     unlocked: center.progress.available && !!center.progress.dates[modelData.id]
                     statusText: !center.progress.available ? "Нет данных" : unlocked ? "✓ Получено · "+center.progress.dates[modelData.id] :
                                 modelData.group==="Transfer" ? "Отслеживание передач пока недоступно" : "Не получено"
-                    reward: modelData.rank ? "Эксклюзивное оформление профиля" : "+"+center.grouped(modelData.xp)+" XP"
+                    reward: modelData.rank ? center.l("Эксклюзивное оформление профиля", "Exclusive profile style") :
+                            modelData.group==="Transfer" && !unlocked ? "" :
+                            center.xpReward(modelData.xp > 0 && center.rankedRewards ? center.rankedAwardXp : modelData.xp)
                     rarityText: center.progress.available && center.progress.rarity[modelData.id]!==undefined ?
                                 String(center.progress.rarity[modelData.id]).replace(".",",")+" %" : ""
                 }
@@ -221,8 +246,8 @@ ColumnLayout {
                 Note { text: statusText; font.pixelSize: 11; font.weight: Font.DemiBold; color: unlocked ? center.success : center.theme[15]; Layout.preferredHeight: 15*lineCount }
             }
             ColumnLayout {
-                visible: !award.compactTile && (award.reward!=="" || award.rarityText!==""); Layout.preferredWidth: 105; spacing: 3
-                Note { visible: !!award.reward; text: award.reward; color: center.theme[14]; horizontalAlignment: Text.AlignRight; font.pixelSize: 11 }
+                visible: award.reward!=="" || award.rarityText!==""; Layout.preferredWidth: Math.min(105, award.width / 4); spacing: 3
+                Note { objectName: "awardXpReward"; visible: !!award.reward; text: award.reward; color: center.theme[14]; horizontalAlignment: Text.AlignRight; font.pixelSize: 11 }
                 Note { visible: !!award.rarityText; text: award.rarityText; horizontalAlignment: Text.AlignRight; font.pixelSize: 11 }
             }
         }

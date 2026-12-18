@@ -38,8 +38,11 @@ Dialog {
     property url manifestFile: ""
     property bool sharedZip: false
     property bool folderImport: false
-    property bool automaticDrop: false
-    property bool automaticSubmitAttempted: false
+    property bool localArchiveDrop: false
+    property bool acceptedArchiveReview: false
+    property int archiveReviewToken: 0
+    property int droppedBatchSize: 0
+    property int droppedBatchPosition: 0
     property var archivePreview: ({})
     property string rawGame: ""
     property string rawLoader: ""
@@ -99,27 +102,9 @@ Dialog {
         picker.open()
     }
     readonly property bool downloadsMrpack: mrpackDownloadAvailable && !libraryModel.fixtureMode && sharedZip && archivePreview.format === "Modrinth" && archivePreview.pending > 0
-    readonly property bool droppedOfficialModrinth: automaticDrop && !friendZipOnly &&
+    readonly property bool droppedOfficialModrinth: localArchiveDrop && !friendZipOnly &&
         downloadsMrpack && archivePreview.officialModrinthDownloads === true
     readonly property bool inspectingArchive: libraryModel.archiveInspectBusy
-    // React to the settled preview and busy flags, not to a transient callback
-    // or string representation of a local URL. The C++ worker still pins the
-    // original file by its preview fingerprint before it downloads anything.
-    readonly property bool automaticSubmitReady: automaticDrop && !automaticSubmitAttempted &&
-        visible && stage === "file" && !libraryModel.fixtureMode && !libraryModel.readOnly &&
-        !friendZipOnly && !zipImporting && !inspectingArchive && !catalogBusy && !notice &&
-        (sharedZip ? !!archivePreview.fingerprint && !rawArchive && !serverNamedArchive &&
-            (archivePreview.format !== "Modrinth" || !archivePreview.pending || droppedOfficialModrinth)
-            : !!inspectedManifest.fingerprint && !!packName.trim())
-    Timer {
-        interval: 100
-        running: view.automaticSubmitReady
-        onTriggered: {
-            if (!view.automaticSubmitReady) return
-            view.automaticSubmitAttempted = true
-            view.beginMemoryReview()
-        }
-    }
     onClosed: {
         if(inspectingArchive) libraryModel.cancelArchiveInspection()
         clearRawVersions()
@@ -129,16 +114,19 @@ Dialog {
     property var zipProgress: ({})
     property bool backgroundingArchive: false
     readonly property bool zipImporting: false
-    function syncZip() { zipProgress = libraryModel.sharedImportStatus() }
+    function syncZip() { zipProgress = libraryModel.sharedImportStatus(view.english) }
     Timer { interval: 180; repeat: true; running: view.visible && view.zipImporting; onTriggered: view.syncZip() }
     Connections {
         target: view.libraryModel
         function onArchiveInspected(file,data,error) {
+            // Library emits only its current, non-cancelled inspection. Avoid comparing
+            // encoded drop URLs with decoded dialog URLs (spaces, Unicode and percent signs).
             if (view.stage !== "file" || !view.sharedZip || !view.visible) return
             view.archivePreview = data
             view.notice = error
             if (data.name) view.packName = data.name
-
+            if (error && !data.fingerprint && !view.serverArchiveRoute)
+                view.archiveInspectionFailed(view.archiveReviewToken,error)
         }
         function onSharedImportChanged() { view.syncZip() }
         function onLiveModpacksFinished(result) {
@@ -275,13 +263,18 @@ Dialog {
     signal added(string id)
     signal backgroundArchiveStarted(var details)
     signal serverArchiveRequested(url archive)
+    signal archiveReviewAbandoned()
+    signal archiveReviewSkipped()
+    signal archiveInspectionFailed(int reviewToken, string reason)
+    signal archiveReviewCommitted()
     function showEntry() {
         if (zipImporting || inspectingArchive) return
         friendZipOnly = false; sharedZip = false; folderImport = false; archivePreview = ({})
         searchDelay.stop(); libraryModel.clearLiveModpack(); catalogRows=[]; liveProject=null
         catalogBusy=false; catalogImport=false; backgroundingArchive=false; catalogNext=false; catalogPage=0
-        automaticDrop = false
-        automaticSubmitAttempted = false
+        localArchiveDrop = false
+        acceptedArchiveReview = false
+        archiveReviewToken = 0
         stage = "source"; notice = ""; packName = ""; linkText = ""; archiveTitle = ""
         searchText = ""; chosenSlug = ""; gameIndex = 0; loaderIndex = 0; buildIndex = testVersions ? 0 : -1
         requestedGame = ""; gameFilter = ""; userRamMiB=0
@@ -397,8 +390,6 @@ Dialog {
         : !!inspectedManifest.fingerprint && !!packName.trim())
     function beginMemoryReview() {
         if (stage !== "file" || !archiveSubmitReady || zipImporting || inspectingArchive || catalogBusy) return
-        // Cancel pending automatic submission before showing the review.
-        automaticSubmitAttempted = true
         userRamMiB = 0
         notice = ""
         stage = "memory"
@@ -408,7 +399,7 @@ Dialog {
         if(libraryModel.readOnly || (!libraryModel.fixtureMode && !["create","file","memory","release"].includes(stage))) return
         const importingFile = stage === "file" || stage === "memory"
         const importMemory = stage === "memory" ? selectedRamMiB : 4096
-        if (stage === "memory" && !archiveSubmitReady) return
+        if (!libraryModel.fixtureMode && importingFile && (stage !== "memory" || !archiveSubmitReady)) return
         let id = ""
         if (stage === "create" && createAvailable) {
             id = libraryModel.createPackWithMemory(packName,selectedGame,selectedLoader,selectedBuild,selectedRamMiB,autoPrepare)
@@ -420,15 +411,16 @@ Dialog {
                     rawArchive ? rawGame.trim() : archivePreview.game,
                     rawArchive ? rawLoader : archivePreview.loader,
                     rawArchive ? (rawLoader === "Vanilla" ? "" : rawBuild.trim()) : archivePreview.build,
-                    importMemory)
+                    importMemory,archiveReviewToken)
                 : rawArchive
                 ? libraryModel.importInspectedRawArchive(manifestFile,packName,archivePreview.fingerprint,
-                                                        rawGame.trim(),rawLoader,rawLoader === "Vanilla" ? "" : rawBuild.trim(),importMemory)
+                                                        rawGame.trim(),rawLoader,rawLoader === "Vanilla" ? "" : rawBuild.trim(),importMemory,archiveReviewToken)
                 : droppedOfficialModrinth && !confirmed && !friendZipOnly
-                    ? libraryModel.importOfficialModrinthDrop(manifestFile,packName,archivePreview.fingerprint,importMemory)
-                    : libraryModel.importInspectedArchive(manifestFile,packName,curseOnly,archivePreview.fingerprint,importMemory)
+                    ? libraryModel.importOfficialModrinthDrop(manifestFile,packName,archivePreview.fingerprint,importMemory,archiveReviewToken)
+                    : libraryModel.importInspectedArchive(manifestFile,packName,curseOnly,archivePreview.fingerprint,importMemory,archiveReviewToken)
             notice = accepted ? "" : libraryModel.jobNotice
             if (accepted) {
+                acceptedArchiveReview=true
                 backgroundingArchive=true
                 backgroundArchiveStarted({
                     title: packName.trim() || archivePreview.name || "Импорт сборки",
@@ -459,11 +451,16 @@ Dialog {
             id = libraryModel.addPreviewPack(chosen.name,release.game,release.loader,release.build,"Modrinth",true)
         } else return
         if (!id) { notice = libraryModel.jobNotice || "Не удалось добавить сборку. Проверьте название и очередь."; return }
+        if (importingFile) {
+            acceptedArchiveReview=true
+            archiveReviewCommitted()
+        }
         close()
         added(id)
     }
     function goBack() {
         if (stage === "memory") { notice = ""; stage = "file"; return }
+        if (stage === "file") archiveReviewAbandoned()
         notice = ""; confirmed = false
         if (stage === "release") { stage = releaseBack; return }
         if(liveCatalog) { searchDelay.stop(); libraryModel.clearLiveModpack(); catalogBusy=false; liveProject=null }
@@ -502,10 +499,19 @@ Dialog {
         anchors.rightMargin: 7; anchors.leftMargin: 18; anchors.bottomMargin: 14
         spacing: 6
         Item { Layout.fillWidth: true }
-        Action { visible: !["source","create","catalogue"].includes(view.stage); enabled: !view.zipImporting && !view.inspectingArchive; text: "Назад"; onClicked: view.goBack() }
+        Action {
+            objectName: "packEntrySkipArchive"
+            visible: view.droppedBatchSize > 1 && (view.stage === "file" || view.stage === "memory")
+            enabled: !view.zipImporting
+            text: view.english ? "Skip file" : "Пропустить файл"
+            onClicked: { view.archiveReviewSkipped(); view.close() }
+        }
+        Action { visible: !["source","create","catalogue"].includes(view.stage) && !(view.stage === "file" && view.droppedBatchSize > 1); enabled: !view.zipImporting && !view.inspectingArchive; text: view.english ? "Back" : "Назад"; onClicked: view.goBack() }
         Action {
             objectName: "packEntryCancel"
-            text: view.zipImporting ? "Отменить импорт" : view.stage === "catalogue" ? "Закрыть" : "Отмена"
+            text: view.droppedBatchSize > 1 ? (view.english ? "Cancel batch" : "Отменить очередь") :
+                view.zipImporting ? (view.english ? "Cancel import" : "Отменить импорт") :
+                view.stage === "catalogue" ? (view.english ? "Close" : "Закрыть") : (view.english ? "Cancel" : "Отмена")
             enabled: !view.zipImporting || (!view.zipProgress.cancelling && !view.zipProgress.finishing)
             onClicked: view.zipImporting ? view.libraryModel.cancelSharedImport() : view.close()
         }
@@ -514,7 +520,7 @@ Dialog {
             Layout.rightMargin: 12
             visible: (view.stage === "source" && linkPanel.visible) || ["create","file","memory","release","catalogue"].includes(view.stage)
             text: view.stage === "source" ? "Найти сборку" : view.stage === "create" ? "Создать" :
-                view.stage === "memory" ? (view.english ? "Confirm" : "Подтвердить") : view.stage === "catalogue" ? "Установить версию" : view.stage === "release" ? "Установить" : view.curseOnly && libraryModel.fixtureMode ? "Продолжить" : "Импортировать"
+                view.stage === "memory" ? (view.english ? "Confirm" : "Подтвердить") : view.stage === "catalogue" ? "Установить версию" : view.stage === "release" ? "Установить" : view.curseOnly && libraryModel.fixtureMode ? (view.english ? "Continue" : "Продолжить") : (view.english ? "Import" : "Импортировать")
             enabled: !view.zipImporting && !view.inspectingArchive && !view.catalogBusy && (view.stage === "source" ? !!view.linkText.trim() : view.stage === "create" ? view.createAvailable :
                 view.stage === "catalogue" ? !view.catalogueStale && !!view.chosen?.versions?.[view.releaseIndex] :
                 (view.stage === "file" || view.stage === "memory") && !libraryModel.fixtureMode ? view.archiveSubmitReady :
@@ -529,13 +535,13 @@ Dialog {
         objectName: "packEntryArchivePicker"
         title: view.friendZipOnly ? "Открыть ZIP сборки друга" : view.curseOnly ? "Открыть ZIP CurseForge" : view.modrinthFileOnly ? "Открыть .mrpack Modrinth" : "Открыть сборку"
         nameFilters: view.friendZipOnly ? ["ZIP (*.zip)"] : view.curseOnly ? ["Архив CurseForge (*.zip)"] : view.modrinthFileOnly ? ["Пакет Modrinth (*.mrpack)"] : ["Сборки (*.zip *.mrpack *.with *.withmine.json)"]
-        onAccepted: { view.automaticDrop = false; view.pickArchive(selectedFile) }
+        onAccepted: { view.localArchiveDrop = false; view.pickArchive(selectedFile) }
         onRejected: if (view.friendZipOnly && !view.archiveTitle) view.close()
     }
     function pickFolder(folder: url) {
         if(zipImporting || inspectingArchive || libraryModel.fixtureMode || libraryModel.readOnly) return
         showArchive(false)
-        automaticDrop = false
+        localArchiveDrop = false
         folderImport = true
         sharedZip = true
         manifestFile = folder
@@ -596,6 +602,13 @@ Dialog {
         ColumnLayout {
             width: Math.max(0,scroll.availableWidth)
             spacing: 9
+            Note {
+                objectName: "packEntryBatchPosition"
+                visible: view.droppedBatchSize > 1 && (view.stage === "file" || view.stage === "memory")
+                color: view.theme[16]
+                text: view.english ? ("File " + view.droppedBatchPosition + " of " + view.droppedBatchSize)
+                                   : ("Файл " + view.droppedBatchPosition + " из " + view.droppedBatchSize)
+            }
             ColumnLayout {
                 id: sources
                 property bool modrinth: false
@@ -859,7 +872,7 @@ Dialog {
                 Tile {
                     text: view.archiveTitle || "Выбрать файл"
                     detail: !libraryModel.fixtureMode ? (view.sharedZip ? (view.inspectingArchive ? "Проверяем архив…" : (view.rawArchive ? (view.english ? "ZIP without a manifest" : "ZIP без манифеста") : (view.archivePreview.format === "DetectedMods" ? (view.english ? "Detected from mod metadata" : "Определено по метаданным модов") : view.archivePreview.format === "VersionProfile" ? (view.english ? "Launcher profile" : "Профиль из архива") : view.archivePreview.format)) || "Локальный архив") : view.archiveTitle ? "Minecraft " + view.inspectedManifest.game + "   ·   " + view.inspectedManifest.loader + (view.inspectedManifest.build ? " " + view.inspectedManifest.build : "") : view.curseOnly ? ".zip CurseForge" : view.modrinthFileOnly ? ".mrpack Modrinth" : ".zip, .mrpack или .with") : view.archiveTitle ? "Выбран локальный файл. Нажми, чтобы заменить." : "Файл только выбирается, не открывается и не распаковывается."
-                    glyph: "Folder"; enabled: !view.zipImporting && !view.inspectingArchive; onClicked: picker.open()
+                    glyph: "Folder"; enabled: !view.zipImporting && !view.inspectingArchive && view.droppedBatchSize <= 1; onClicked: picker.open()
                 }
                 Note { objectName: "archivePreviewDetails"; visible: view.sharedZip && !!view.archivePreview.fingerprint
                     text: view.rawArchive ? ((view.english ? "Files to import: " : "Файлов к импорту: ") + view.archivePreview.embedded) : "Minecraft " + view.archivePreview.game + " · " + view.archivePreview.loader +
@@ -1037,8 +1050,8 @@ Dialog {
             }
             Note {
                 visible: view.zipImporting
-                text: view.zipProgress.cancelling ? "Отменяю импорт…" : view.zipProgress.total > 0 ?
-                      "Распаковываю и проверяю файлы · " + view.zipProgress.label : "Проверяю манифест и список файлов…"
+                text: (view.zipProgress.step || (view.english ? "Reading the archive" : "Читаем содержимое архива")) +
+                      (view.zipProgress.progressText ? " · " + view.zipProgress.progressText : "")
             }
             ProgressBar {
                 id: archiveProgress

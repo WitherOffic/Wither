@@ -8,6 +8,7 @@ Item {
     required property int themeIndex
     property int duration: 800
     property bool edition: false
+    property bool anchorWithinSurface: false
     property Item body: null
     property color backing: "transparent"
     property real bodyTop: 0
@@ -49,7 +50,7 @@ Item {
         if (!allowed || !button) { settle(); action(); return }
         const anchor = button.mapToItem(sourceSurface, button.width/2, button.height*.72)
         originX = Math.max(0, Math.min(sourceSurface.width, anchor.x))
-        originY = edition ? Math.max(0, Math.min(sourceSurface.height, anchor.y)) : Math.min(-2, anchor.y)
+        originY = edition || anchorWithinSurface ? Math.max(0, Math.min(sourceSurface.height, anchor.y)) : Math.min(-2, anchor.y)
         bodyTop = body ? Math.max(0, Math.min(sourceSurface.height, body.mapToItem(sourceSurface,0,0).y)) : 0
         direction = next
         const request = ++ticket

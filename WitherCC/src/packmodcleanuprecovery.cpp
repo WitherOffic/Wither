@@ -42,6 +42,8 @@ QString directoryId(const QString &path) {
     if (ok && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
         !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
         return QString("%1-%2-%3").arg(info.dwVolumeSerialNumber).arg(info.nFileIndexHigh).arg(info.nFileIndexLow);
+#elif defined(Q_OS_MACOS) || defined(Q_OS_LINUX)
+    return removalDirectoryId(path);
 #else
     Q_UNUSED(path)
 #endif
@@ -76,25 +78,10 @@ bool cleanupPending(const QString &instance) {
     return false;
 }
 
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
 namespace {
-bool writable(const QFile &file) {
-    BY_HANDLE_FILE_INFORMATION info{};
-    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(file.handle()));
-    return GetFileInformationByHandle(handle,&info) && info.nNumberOfLinks == 1 &&
-           !(info.dwFileAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT));
-}
-
-bool discard(QFile &file) {
-    FILE_DISPOSITION_INFO drop{TRUE};
-    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(file.handle()));
-    if (!writable(file) || !SetFileInformationByHandle(handle,FileDispositionInfo,&drop,sizeof(drop))) return false;
-    file.close();
-    return true;
-}
-
 QByteArray readLog(QFile &file, const QString &path, qint64 limit, bool remove) {
-    if (!openRegular(file,path,remove) || (remove && !writable(file)) ||
+    if (!openCleanupFile(file,path,remove) || (remove && !cleanupFileWritable(file)) ||
         file.size() <= 0 || file.size() > limit) return {};
     const auto raw = file.read(limit+1);
     return raw.size() == file.size() ? raw : QByteArray{};
@@ -114,7 +101,8 @@ QByteArray sha(QFile &file, const ContentTransfer *task) {
 }
 
 struct Group {
-    QString path, marker, folderId;
+    QString path, marker, folderId, originalsId;
+    QStringList originalNames;
     QFile receipt;
     QJsonArray entries;
     qint64 saved = 0, bytes = 0;
@@ -123,7 +111,7 @@ struct Group {
 };
 
 struct Replay {
-    QString dir, pack;
+    QString dir, pack, dirId;
     const ContentTransfer *task;
     QMap<QString,QByteArray> live;
     QMap<QString,qint64> coverage;
@@ -147,7 +135,7 @@ struct Replay {
             if (!name.endsWith(".jar",Qt::CaseInsensitive) && !name.endsWith(".jar.disabled",Qt::CaseInsensitive)) continue;
             QFile file;
             if (live.size() >= 2500 || !WorldZip::safeName(name) ||
-                !openRegular(file,info.absoluteFilePath(),false) || (remaining -= file.size()) < 0) return false;
+                !openCleanupFile(file,info.absoluteFilePath(),false) || (remaining -= file.size()) < 0) return false;
             const auto hash = sha(file,task);
             if (hash.size() != 64) return false;
             live.insert(name,hash);
@@ -157,8 +145,8 @@ struct Replay {
 
     bool checkFile(QFile &file,const QString &path,const QJsonObject &entry,const QString &side,bool remove) {
         const qint64 size = entry.value(side+"Bytes").toInteger();
-        return ++handles <= 1024 && (budget -= size) >= 0 && openRegular(file,path,remove) &&
-               (!remove || writable(file)) && file.size() == size &&
+        return ++handles <= 1024 && (budget -= size) >= 0 && openCleanupFile(file,path,remove) &&
+               (!remove || cleanupFileWritable(file)) && file.size() == size &&
                identity(file,false) == entry.value(side+"Id").toString() &&
                sha(file,task).toHex() == entry.value(side+"Sha512").toString().toLatin1();
     }
@@ -203,7 +191,8 @@ struct Replay {
         QSet<QString> found;
         const auto originals = g.path+"/originals";
         if (top.contains("originals")) {
-            if (!PackFiles::plainDirectoryTree(originals)) return false;
+            g.originalsId = directoryId(originals);
+            if (g.originalsId.isEmpty()) return false;
             QDirIterator files(originals,flags);
             while (files.hasNext()) {
                 const auto info = files.nextFileInfo();
@@ -220,6 +209,7 @@ struct Replay {
             }
             auto &file = *g.originals.emplace_back(std::make_unique<QFile>());
             if (!checkFile(file,originals+"/"+old,entry,"old",g.remove)) return false;
+            g.originalNames.append(old);
             g.bytes += file.size();
             if (g.remove) continue;
             const auto current = entry.value("new").toString();
@@ -246,9 +236,11 @@ struct Replay {
 
     bool erase(Group &g,CleanupProgress *progress) {
         if (g.done) return true;
-        if (directoryId(g.path) != g.folderId || otherPending(dir)) return false;
+        if (directoryId(dir) != dirId || directoryId(g.path) != g.folderId || otherPending(dir)) return false;
         if (!g.marker.isEmpty()) {
-            if (g.marker == "backup.json" && !renameNew(g.receipt,g.path+"/cleanup.json")) return false;
+            if (g.marker == "backup.json" &&
+                (!moveRemovalFile(g.receipt,g.path+"/backup.json",g.path+"/cleanup.json") ||
+                 !syncCleanupFolder(g.path,g.folderId))) return false;
             const auto step = [&](const QString &phase,int count) {
                 if (progress && progress->step) progress->step(phase,count);
             };
@@ -256,16 +248,18 @@ struct Replay {
             int removed = 0;
             for (auto &file : g.originals) {
                 if (present(g.path+"/commit.json") || present(g.path+"/backup.json") ||
-                    present(g.path+"/rolled-back.json") || !discard(*file)) return false;
+                    present(g.path+"/rolled-back.json") ||
+                    !eraseCleanupFile(*file,g.path+"/originals/"+g.originalNames.at(removed),g.originalsId))
+                    return false;
                 step("file",++removed);
             }
             const auto originals = g.path+"/originals";
-            if (present(originals) && (!PackFiles::plainDirectoryTree(originals) || !QDir().rmdir(originals))) return false;
+            if (present(originals) && !eraseCleanupFolder(originals,g.originalsId,g.folderId)) return false;
             step("originals",removed);
-            if (!discard(g.receipt)) return false;
+            if (!eraseCleanupFile(g.receipt,g.path+"/cleanup.json",g.folderId)) return false;
             step("receipt",removed);
         }
-        if (directoryId(g.path) != g.folderId || !QDir().rmdir(g.path)) return false;
+        if (!eraseCleanupFolder(g.path,g.folderId,dirId)) return false;
         if (progress) {
             progress->removed.append(g.path);
             progress->bytes += g.bytes;
@@ -291,12 +285,13 @@ QJsonObject legacyRow(const QString &path,const QString &pack,bool remove) {
 #endif
 
 Recovery resumeCleanup(const QString &dir,const QString &pack,const ContentTransfer *task,CleanupProgress *progress) {
-#ifndef Q_OS_WIN
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX) && !defined(Q_OS_MACOS)
     return {"unsupported",dir};
 #else
     const auto path = dir+cleanupName;
     if (otherPending(dir)) return {"blocked",dir};
-    Replay replay{dir,pack,task};
+    Replay replay{dir,pack,directoryId(dir),task};
+    if (replay.dirId.isEmpty()) return {"path",dir};
     if (!replay.inventory()) return {replay.cancelled() ? "cancelled" : "inventory",dir};
     QStringList active, history;
     QDirIterator list(dir,{pattern},flags);
@@ -360,7 +355,7 @@ Recovery resumeCleanup(const QString &dir,const QString &pack,const ContentTrans
         if (!replay.erase(*group,progress)) return {"retry",group->path,{},0,removed};
         ++removed;
     }
-    if (batch && !discard(journal)) return {"retry",path,{},0,removed};
+    if (batch && !eraseCleanupFile(journal,path,replay.dirId)) return {"retry",path,{},0,removed};
     return {"cleaned",dir,{},0,removed};
 #endif
 }

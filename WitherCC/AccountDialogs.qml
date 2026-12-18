@@ -158,7 +158,7 @@ Dialog {
             spacing: 9
             Copy {
                 text: form.mode === "local" ? "Локальная игра без синхронизации. Аккаунт Microsoft останется в списке «Аккаунты»." :
-                      form.mode === "accounts" ? (form.modelState.fixtureMode ? "Сохранённые аккаунты повторно проверяются в Minecraft Services. Здесь только тестовые аккаунты." : "На Windows Wither сохраняет вход для текущего пользователя. После запуска лаунчер заново проверяет аккаунт.") :
+                      form.mode === "accounts" ? (form.modelState.fixtureMode ? "Сохранённые аккаунты повторно проверяются в Minecraft Services. Здесь только тестовые аккаунты." : Qt.platform.os === "windows" ? "Wither сохраняет вход для текущего пользователя и заново проверяет аккаунт при запуске." : "Вход Microsoft действует до закрытия Wither. При следующем запуске потребуется войти снова.") :
                       form.mode === "skin" ? (form.modelState.online ? "Скин заменится в профиле " + form.modelState.nickname + " в Minecraft Java." : "Выбери PNG. Скин сохранится в Wither, но не попадёт на серверы Minecraft.") :
                       "Настройка применяется только в предпросмотре."
             }

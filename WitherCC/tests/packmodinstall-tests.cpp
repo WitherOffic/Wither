@@ -202,7 +202,17 @@ int recoveryChecks() {
         Crash c;
         CHECK(c.start(1));
         CHECK(QFile::rename(c.target(0),c.mods+"/original.bak") && put(c.target(0),expected.data[0]));
-        CHECK(c.recoverNow().code == "mismatch" && readFile(c.target(0)) == expected.data[0]);
+        const auto result = c.recoverNow();
+#ifdef Q_OS_WIN
+        CHECK(result.code == "mismatch");
+#else
+        // POSIX publishes a hard link until commit. Two different inodes at
+        // the staged and published names must be rejected before any move.
+        CHECK(result.code == "ambiguous");
+        CHECK(readFile(c.part(0)) == expected.data[0]);
+#endif
+        CHECK(result.moved == 0 && readFile(c.target(0)) == expected.data[0] &&
+              readFile(c.mods+"/original.bak") == expected.data[0] && QFileInfo::exists(c.marker()));
     }
     std::puts("OK interrupted rollback, unchanged pre-existing dependency, changed target/part/dependency and identical replacement");
     {

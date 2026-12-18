@@ -23,6 +23,7 @@ class VanillaClientControl final : public QObject {
     Q_PROPERTY(QString runningId READ runningId NOTIFY changed)
     Q_PROPERTY(QString notice READ notice NOTIFY changed)
     Q_PROPERTY(double fraction READ fraction NOTIFY changed)
+    Q_PROPERTY(bool progressMeasured READ progressMeasured NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
 public:
     VanillaClientControl(Library &library, QString root,QObject *parent=nullptr,
@@ -31,6 +32,7 @@ public:
     bool preparing() const { return preparing_; }
     bool busy() const {return bool(task_);}
     QString notice() const;
+    Q_INVOKABLE QString noticeForLanguage(bool english) const;
     QString activeId() const {return activeId_;}
     QString runningId() const {return runningId_;}
     void setOfflineProfile(std::function<QString()> profile) { offlineProfile_=std::move(profile); }
@@ -57,10 +59,12 @@ public:
     Q_INVOKABLE QString preparationError(const QString &id) const;
     Q_INVOKABLE bool launch(const QString &id);
     Q_INVOKABLE bool play(const QString &id,bool allowOfflineMetadata);
+    Q_INVOKABLE bool answerArchiveLaunchWarning(const QString &token,bool accept);
     Q_INVOKABLE QVariantMap resumeOptions(const QString &id) const;
     Q_INVOKABLE bool resume(const QString &id,const QString &token);
     double fraction() const;
-    Q_INVOKABLE QVariantMap installationOperation() const;
+    bool progressMeasured() const;
+    Q_INVOKABLE QVariantMap installationOperation(bool english=false) const;
     int revision() const {return revision_;}
     int lastCacheHits() const {return lastCacheHits_;}
     Q_INVOKABLE bool canPrepare(const QString &id) const;
@@ -72,6 +76,7 @@ public:
     Q_INVOKABLE bool start(const QString &id);
     Q_INVOKABLE bool cancel();
 signals:
+    void archiveLaunchWarningRequested(const QString &token,const QString &packTitle);
     void changed();
     void revisionChanged();
     void finished(bool ok,int count,int java);
@@ -88,6 +93,14 @@ private:
     };
     std::optional<PlayAfterPreparation> playAfterPreparation_,repairAfterLaunchError_;
     QVariantMap playFingerprint(const QString &id) const;
+    QString consentProfile() const;
+    bool awaitArchiveLaunchWarning(const QString &id,std::function<bool()> resume);
+    struct ArchiveLaunchWarning {
+        QString id,revision,instance,profile,token;
+        QVariantMap fingerprint;
+        std::function<bool()> resume;
+    };
+    std::optional<ArchiveLaunchWarning> archiveLaunchWarning_;
     void finishPlayPreparation(const PlayAfterPreparation &intent);
     bool durableWindows_=false;
     ClientContinue::Target savedVisit(const QString &id,const QString &account) const;

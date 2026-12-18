@@ -9,6 +9,7 @@
 #include <memory>
 #include <QThreadPool>
 #include <QMutex>
+#include <QScopeGuard>
 #include <QLockFile>
 #include <QSaveFile>
 #include <QStorageInfo>
@@ -137,12 +138,21 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
        target.exists() || PackFiles::redirected(target) || !PackFiles::plainDirectoryTree(target.absolutePath()))
         return fail(QStringLiteral("Для подготовки Vanilla нужна новая папка внутри локального каталога."));
     QString metadataError;
-    const auto raw=versionMetadata(version,source,task,metadataError);
+    task.activity=ContentTransfer::GameMetadata;
+    auto reportedSource=source;
+    reportedSource.document=[&source](const QUrl &url,qint64 maximum,ContentTransfer &meter) {
+        if(meter.cancelled()) return QByteArray{};
+        meter.downloading=true;
+        const auto reset=qScopeGuard([&meter]{meter.downloading=false;});
+        return source.document(url,maximum,meter);
+    };
+    const auto raw=versionMetadata(version,reportedSource,task,metadataError);
     if(task.cancelled()) return stopped();
     if(raw.isEmpty()) return fail(metadataError);
     const auto v=QJsonDocument::fromJson(raw).object();
     const int java=PackReadiness::javaMajor(v);
     if(mode==Mode::Client && !source.javaCacheRoot.isEmpty()) {
+        task.activity=ContentTransfer::GameJava;
         QString javaError;
         if(ManagedJava::ensure(source.javaHomes,source.javaCacheRoot,java,task,javaError).isEmpty())
             return task.cancelled()?stopped():fail(javaError);
@@ -204,7 +214,8 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
     std::optional<FabricProfile::Profile> fabricProfile;
     if(!fabricLoader.isEmpty()) {
         QString error;
-        fabricProfile=FabricProfile::resolve(version,fabricLoader,source.document,task,error,
+        task.activity=ContentTransfer::GameLoader;
+        fabricProfile=FabricProfile::resolve(version,fabricLoader,reportedSource.document,task,error,
             server?FabricProfile::Side::Server:FabricProfile::Side::Client,family);
         if(!fabricProfile) return task.cancelled()?stopped():fail(error);
     }
@@ -227,6 +238,21 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
     const auto base=stagePath;
     const bool caching=!server && !source.cacheRoot.isEmpty() && ensurePlainChild(source.cacheRoot);
     std::atomic_int cacheHits{0};
+    // A group can be entirely cached. Only workers reading from their download source
+    // should raise the network flag, and one finishing worker must not clear the others.
+    QMutex networkStateLock;
+    int networkWorkers=0;
+    const auto networkRead=[&](const auto &read) {
+        {
+            QMutexLocker lock(&networkStateLock);
+            task.downloading=(++networkWorkers>0);
+        }
+        const auto leave=qScopeGuard([&]{
+            QMutexLocker lock(&networkStateLock);
+            task.downloading=(--networkWorkers>0);
+        });
+        return read();
+    };
     const auto fetch=[&](const File &f,const ContentDownload::Source &download) -> QString {
         if(task.cancelled()) return QStringLiteral("Отменено.");
         const auto path=QDir(base).filePath(f.path);
@@ -264,10 +290,10 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         }
         bool received=false;
         if(server && f.path=="server.jar" && source.serverArtifact)
-            received=source.serverArtifact(f.url,f.bytes,out,task);
+            received=networkRead([&]{return source.serverArtifact(f.url,f.bytes,out,task);});
         else for(int attempt=0;attempt<(source.worker?3:1) && !task.cancelled();++attempt) {
             ContentDownload::Sink sink(out,task,f.bytes,!server);
-            received=download(f.url,f.bytes,sink,task);
+            received=networkRead([&]{return download(f.url,f.bytes,sink,task);});
             if(sink.failed) return QStringLiteral("Не удалось сохранить %1.").arg(f.path);
             if(received) break;
             const auto part=out.pos();
@@ -277,7 +303,7 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         }
         if(!received && !server && f.path.startsWith("assets/objects/") &&
            source.clientAssetFallback && !task.cancelled())
-            received=source.clientAssetFallback(f.url,f.bytes,out,task);
+            received=networkRead([&]{return source.clientAssetFallback(f.url,f.bytes,out,task);});
         if(!received || !out.flush()) return QStringLiteral("Не удалось скачать %1.").arg(f.path);
         out.close();
         qint64 budget=256*MiB;
@@ -293,9 +319,8 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
     if(!server && source.preflightOfflineClient) {
         preflightPath=versionPath+".jar";
         const auto client=files.value(preflightPath.toCaseFolded());
-        task.downloading=true;
+        task.activity=ContentTransfer::GameClient;
         const auto error=fetch(client,source.artifact);
-        task.downloading=false;
         if(task.cancelled()) return stopped();
         if(!error.isEmpty()) return fail(error);
         // ZIP inspection reports extracted class bytes through the same meter.
@@ -311,9 +336,8 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
     if(!server) {
         const auto indexFile=files.take(indexPath.toCaseFolded());
         if(indexFile.bytes>16*MiB) return fail(QStringLiteral("Слишком большой индекс ресурсов."));
-        task.downloading=true;
+        task.activity=ContentTransfer::GameAssets;
         const auto error=fetch(indexFile,source.artifact);
-        task.downloading=false;
         if(task.cancelled()) return stopped();
         if(!error.isEmpty()) return fail(error);
         QFile index(QDir(base).filePath(indexPath));
@@ -344,41 +368,56 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         if(task.cancelled()) return stopped();
         if(!QDir().mkpath(folder)) return fail(QStringLiteral("Не удалось подготовить папки загрузки."));
     }
-    task.downloading=true;
-    QString fetchError;
-    if(source.worker && queue.size()>1) {
-        QThreadPool pool;
-        pool.setMaxThreadCount(8);
-        std::atomic_int next{0};
-        std::atomic_bool failed{false};
-        QMutex lock;
-        for(int i=0;i<qMin<qsizetype>(8,queue.size());++i) {
-            pool.start([&]{
-                const auto download=source.worker();
-                while(!task.cancelled() && !failed.load()) {
-                    const auto n=next.fetch_add(1);
-                    if(n>=queue.size()) break;
-                    if(queue.at(n).path==preflightPath) continue;
-                    const auto err=fetch(queue.at(n),download);
-                    if(!err.isEmpty()) {
-                        QMutexLocker hold(&lock);
-                        if(!failed.exchange(true)) fetchError=err;
-                        break;
-                    }
-                }
-            });
-        }
-        pool.waitForDone();
-    } else {
-        for(const auto &f:queue) {
-            if(f.path==preflightPath) continue;
-            fetchError=fetch(f,source.artifact);
-            if(!fetchError.isEmpty()) break;
-        }
+    // Keep like artifacts together so parallel downloads have a single truthful label.
+    QList<File> assets, libraries, client;
+    for(const auto &file:queue) {
+        if(file.path==preflightPath) continue;
+        if(file.path.startsWith("assets/")) assets.append(file);
+        else if(file.path.startsWith("libraries/")) libraries.append(file);
+        else client.append(file);
     }
-    task.downloading=false;
+    const auto fetchGroup=[&](const QList<File> &queue,ContentTransfer::Activity activity) {
+        task.activity=activity;
+        QString fetchError;
+        if(source.worker && files.size()>1) {
+            QThreadPool pool;
+            pool.setMaxThreadCount(8);
+            std::atomic_int next{0};
+            std::atomic_bool failed{false};
+            QMutex lock;
+            for(int i=0;i<qMin<qsizetype>(8,queue.size());++i) {
+                pool.start([&]{
+                    const auto download=source.worker();
+                    while(!task.cancelled() && !failed.load()) {
+                        const auto n=next.fetch_add(1);
+                        if(n>=queue.size()) break;
+                        const auto err=fetch(queue.at(n),download);
+                        if(!err.isEmpty()) {
+                            QMutexLocker hold(&lock);
+                            if(!failed.exchange(true)) fetchError=err;
+                            break;
+                        }
+                    }
+                });
+            }
+            pool.waitForDone();
+        } else {
+            for(const auto &f:queue) {
+                fetchError=fetch(f,source.artifact);
+                if(!fetchError.isEmpty()) break;
+            }
+        }
+        return fetchError;
+    };
+    const auto runGroup=[&](const QList<File> &group,ContentTransfer::Activity activity) -> QString {
+        return group.isEmpty() || task.cancelled() ? QString{} : fetchGroup(group,activity);
+    };
+    auto fetchError=runGroup(assets,ContentTransfer::GameAssets);
+    if(fetchError.isEmpty()) fetchError=runGroup(libraries,ContentTransfer::GameLibraries);
+    if(fetchError.isEmpty()) fetchError=runGroup(client,ContentTransfer::GameClient);
     if(task.cancelled()) return stopped();
     if(!fetchError.isEmpty()) return fail(fetchError);
+    task.activity=ContentTransfer::GameFinish;
     const auto save=[&](const QString &path,const QByteArray &data) {
         const auto full=stageFile(path);
         if(!QDir().mkpath(QFileInfo(full).absolutePath())) return false;
@@ -387,8 +426,9 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
     };
     int fabricFiles=0;
     if(fabricProfile) {
+        task.activity=ContentTransfer::GameLoader;
         QString error;
-        if(!FabricProfile::install(base,*fabricProfile,source.document,task,error,source.reuseRuntime))
+        if(!FabricProfile::install(base,*fabricProfile,reportedSource.document,task,error,source.reuseRuntime))
             return task.cancelled()?stopped():fail(error);
         fabricFiles=int(fabricProfile->libraries.size());
     }
@@ -397,7 +437,9 @@ VanillaPrepare::Result VanillaPrepare::install(Mode mode,const QString &version,
         return fail(QStringLiteral("Не удалось записать метаданные Vanilla."));
     if(extension) {
         if(server || !fabricLoader.isEmpty()) return fail(QStringLiteral("Несовместимый режим установки загрузчика."));
+        task.activity=ContentTransfer::GameLoader;
         const auto extra=extension(base,java,task);
+        task.activity=ContentTransfer::GameVerify;
         if(task.cancelled()) return stopped();
         if(!extra.error.isEmpty()) return extra;
         // An external installer must not replace any official base files.

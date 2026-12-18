@@ -23,6 +23,9 @@ ColumnLayout {
     readonly property color backdrop: theme[0]
     property bool winter: false
     property bool english: false
+    readonly property int portraitEdge: width < 1000 ? 88 : 108
+    readonly property int heroInset: width < 760 ? 13 : 18
+    function l(ru: string, en: string): string { return english ? en : ru }
     readonly property bool compact: width < 680
     readonly property bool stackHeader: width < 840
     signal action(string title, string kind)
@@ -35,7 +38,7 @@ ColumnLayout {
     }
     readonly property color plateColor: theme[3]
     readonly property var demoSkin: renderer.fixture(false)
-    readonly property var selectedSkin: modelState.online ? (modelState.accountSkins[modelState.account] || modelState.auth?.profileSkin || (modelState.fixtureMode ? demoSkin : ({}))) : modelState.localSkin
+    readonly property var selectedSkin: modelState.online ? (modelState.fixtureMode && !modelState.onlineSkin.face ? demoSkin : modelState.onlineSkin) : modelState.localSkin
     readonly property var playPacks: {
         const refresh = libraryModel.total + libraryModel.playtimeRevision
         return modelState.online ? libraryModel.previewPacksExcept("").filter(p => p.played > 0) : []
@@ -82,7 +85,7 @@ ColumnLayout {
                     visibilityDraft.checked = visibilityForm.service.profileVisibility === 1
             }
         }
-        header: Label { padding: 18; text: "Видимость профиля"; color: page.theme[14]; font.bold: true; font.pixelSize: 24 }
+        header: Label { padding: 18; text: page.l("Видимость профиля", "Profile visibility"); color: page.theme[14]; font.bold: true; font.pixelSize: 24 }
         contentItem: ColumnLayout {
             spacing: 9
             Quiet { Layout.fillWidth: true; text: "Новые профили открыты по умолчанию. Отключи показ, если не хочешь, чтобы другие игроки Wither находили твой профиль по нику." }
@@ -134,9 +137,9 @@ ColumnLayout {
             id: profileHeading
             transform: HeadingShift { watched: profileHeading }
             Layout.fillWidth: true; spacing: 6; Layout.topMargin: 0
-            Label { text: "ИГРА / МОЙ ПРОФИЛЬ"; color: page.theme[16]; font.bold: true; font.letterSpacing: 1.4; font.pixelSize: 10 }
-            Label { objectName: "ProfileStatus"; text: "Мой профиль"; color: page.theme[14]; font.bold: true; font.pixelSize: 34; font.letterSpacing: -2.05; Layout.topMargin: 2; Layout.bottomMargin: -2; Layout.fillWidth: true; elide: Text.ElideRight }
-            Quiet { text: "Общее время Minecraft и статистика по каждой сборке." }
+            Label { text: page.l("ИГРА / МОЙ ПРОФИЛЬ", "GAME / MY PROFILE"); color: page.theme[16]; font.bold: true; font.letterSpacing: 1.4; font.pixelSize: 10 }
+            Label { objectName: "ProfileStatus"; text: page.l("Мой профиль", "My profile"); color: page.theme[14]; font.bold: true; font.pixelSize: 34; font.letterSpacing: -1.35; Layout.topMargin: 2; Layout.bottomMargin: -2; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Quiet { text: page.l("Общее время Minecraft и статистика по каждой сборке.", "Minecraft playtime and statistics for each modpack.") }
         }
         Flow {
 
@@ -146,20 +149,20 @@ ColumnLayout {
             Layout.alignment: page.stackHeader ? Qt.AlignLeft : Qt.AlignBottom | Qt.AlignRight
             Layout.bottomMargin: page.stackHeader ? 0 : 7
             spacing: 8
-            Action { id: workshopButton; objectName: "profileWorkshop"; text: "Мастерская профиля"; enabled: page.modelState.online && (page.modelState.fixtureMode || !!page.progress.witherTime); onClicked: page.action(text,"workshop") }
+            Action { id: workshopButton; objectName: "profileWorkshop"; text: page.l("Мастерская профиля", "Profile Workshop"); enabled: page.modelState.online && (page.modelState.fixtureMode || !!page.progress.witherTime); onClicked: page.action(text,"workshop") }
             Action {
-                id: visibilityButton; objectName: "profileVisibility"; text: "Видимость профиля"
+                id: visibilityButton; objectName: "profileVisibility"; text: page.l("Видимость профиля", "Profile visibility")
                 enabled: (page.modelState.onlineData || (page.modelState.online && !!page.progress.witherTime)) && !page.modelState.busy
                 WitherHint { visible: parent.hovered && !page.modelState.online; text: "Войди через Microsoft, чтобы изменить видимость." }
                 onClicked: if (page.modelState.fixtureMode) page.openForm("visibility"); else visibilityForm.open()
             }
-            Action { id: microsoftButton; objectName: "profileMicrosoft"; glyph: "Windows"; text: page.modelState.online ? "Повторить вход" : "Войти в Microsoft"; highlightedAction: true; enabled: !page.modelState.busy; onClicked: page.modelState.beginAccount("") }
+            Action { id: microsoftButton; objectName: "profileMicrosoft"; glyph: "Windows"; text: page.modelState.online ? page.l("Повторить вход", "Sign in again") : page.l("Войти в Microsoft", "Sign in with Microsoft"); highlightedAction: true; enabled: !page.modelState.busy; onClicked: page.modelState.beginAccount("") }
             Action { id: offlineButton; objectName: "profileOffline"; glyph: "Players"; text: "Offline"; enabled: !page.modelState.busy; onClicked: page.openForm("local") }
         }
     }
     Rectangle {
         objectName: "profileHero"
-        Layout.fillWidth: true; Layout.preferredHeight: Math.max(identity.implicitHeight+70,Math.max(232,Math.min(448,Math.round(width*.28))))
+        Layout.fillWidth: true; Layout.preferredHeight: Math.max(identity.implicitHeight + 28 + 2 * page.heroInset, Math.max(190, Math.min(290, Math.round(width * .24))))
         radius: 15; color: page.theme[3]; border.color: page.theme[5]; clip: true
         Image {
             // ProfileBackgroundLayer.Immersive uses a 2.5 × height right-hand lane for the founders' panorama.
@@ -201,25 +204,25 @@ ColumnLayout {
             }
         }
         Rectangle {
-            anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 21
+            anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: page.heroInset
             objectName: "profileIdentityPlate"
-            width: Math.min(parent.width-42,page.modelState.online ? 390 : 366); height: identity.implicitHeight + 28
+            width: Math.min(parent.width - 2 * page.heroInset, page.modelState.online ? 390 : 366); height: identity.implicitHeight + 28
             color: Qt.rgba(page.plateColor.r,page.plateColor.g,page.plateColor.b,0.88)
             border.color: page.theme[7]; radius: 12
             ColumnLayout {
                 id: identity
                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14; anchors.topMargin: 12
                 spacing: 8
-                Quiet { text: "ПРОФИЛЬ ИГРОКА"; color: page.theme[16]; font.bold: true; font.letterSpacing: 1.2; font.pixelSize: 10 }
+                Quiet { text: page.l("ПРОФИЛЬ ИГРОКА", "PLAYER PROFILE"); color: page.theme[16]; font.bold: true; font.letterSpacing: 1.2; font.pixelSize: 10 }
                 RowLayout {
                     spacing: 9; Layout.bottomMargin: 7
                     Rectangle {
-                        Layout.preferredWidth: 122; Layout.preferredHeight: 122
+                        Layout.preferredWidth: page.portraitEdge; Layout.preferredHeight: page.portraitEdge
                         color: Qt.alpha(page.theme[13],.72); border.color: page.theme[6]; radius: 10
                         Image { id: ownFace; objectName: "ownProfileSkin"; anchors.centerIn: parent; width: page.worn["1"]==="founder-frame" ? parent.width*.73 : parent.width; height: width; source: page.selectedSkin?.face || ""; fillMode: Image.PreserveAspectFit; smooth: false; visible: status===Image.Ready }
                         LibraryGlyph { anchors.centerIn: parent; visible: !ownFace.visible; name: "Players"; width: 27; height: 27; ink: page.theme[16] }
                         WorkshopArt { anchors.fill: parent; asset: String(page.portraitFrame) }
-                        RankBadge { logicalEdge: 122; anchors.fill: parent; visible: page.worn["1"]==="founder-frame" && !String(page.portraitFrame); creatorFrame: true; level: 1 }
+                        RankBadge { logicalEdge: page.portraitEdge; anchors.fill: parent; visible: page.worn["1"]==="founder-frame" && !String(page.portraitFrame); creatorFrame: true; level: 1 }
                     }
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 0
@@ -230,7 +233,7 @@ ColumnLayout {
                                 objectName: "profileNickname"; text: page.modelState.nickname; textFormat: Text.PlainText
                                 Layout.fillWidth: false; Layout.minimumWidth: 0
                                 // Width comes from the fixed identity plate, not from this row's own measured content.
-                                Layout.maximumWidth: Math.max(1, identity.width - 122 - 9 -
+                                Layout.maximumWidth: Math.max(1, identity.width - page.portraitEdge - 9 -
                                     (page.progress.available ? 28 + 5 : 0) - (page.creatorBadge ? 24 + 5 : 0))
                                 font.pixelSize: 23; font.weight: Font.Bold; wrapMode: Text.Wrap
                                 color: page.creatorName ? "#FFCF85" : page.theme[14]
@@ -240,7 +243,7 @@ ColumnLayout {
                                 visible: page.progress.available
                                 theme: page.theme; flatRail: true; padding: 0; leftPadding: 0; rightPadding: 0
                                 Layout.preferredWidth: 28; Layout.preferredHeight: 28
-                                Accessible.name: "Открыть достижения"
+                                Accessible.name: page.l("Открыть достижения", "Open achievements")
                                 contentItem: Item { RankBadge { objectName: "ownProfileRankBadge"; logicalEdge: 28; anchors.fill: parent; level: page.progress.rank?.level || 0 } }
                                 onClicked: page.action("Достижения","achievements")
                             }
@@ -258,7 +261,7 @@ ColumnLayout {
                     spacing: 12; Layout.rightMargin: 6
                     ColumnLayout {
                         Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; spacing: 0
-                        Heading { objectName: "ownVerifiedRankTitle"; text: page.progress.available ? "Уровень Wither " + page.progress.rank.level : "Уровень Wither"; font.pixelSize: 18 }
+                        Heading { objectName: "ownVerifiedRankTitle"; text: page.l("Уровень Wither", "Wither level") + (page.progress.available ? " " + page.progress.rank.level : ""); font.pixelSize: 18 }
                         Rectangle {
                             objectName: "profileXpMeter"
                             visible: page.progress.available; Layout.fillWidth: true; Layout.preferredHeight: 7; Layout.topMargin: 7; Layout.bottomMargin: 5

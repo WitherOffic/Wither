@@ -7,6 +7,8 @@ ColumnLayout {
     id: view
     required property var theme
     property int tab: 0
+    property bool english: false
+    function words(ru: string, en: string): string { return english ? en : ru }
     property bool winter: false
     property var preferences: null
     property var settingsBridge: null
@@ -17,8 +19,8 @@ ColumnLayout {
     readonly property var observedServer: liveServer ? vanillaControl.localStatus : ({})
     readonly property string onlineMetric: !running ? "0" : observedServer.kind === "minecraft" && observedServer.online !== undefined
         ? String(observedServer.online) : playerAccess.online !== undefined ? playerCount("online") : "—"
-    readonly property string serverStatus: liveServer && vanillaControl.busy ? "Подготовка" :
-        running ? liveServer && !vanillaControl.ready ? "Запускается" : "Запущен" : "Остановлен"
+    readonly property string serverStatus: liveServer && vanillaControl.busy ? words("Подготовка","Preparing") :
+        running ? liveServer && !vanillaControl.ready ? words("Запускается","Starting") : words("Запущен","Running") : words("Остановлен","Stopped")
     required property var consoleModel
     required property var fixture
     property var vanillaControl: null
@@ -60,7 +62,7 @@ ColumnLayout {
     property int launchMemory: 4096
     property int java: 21
     property bool followConsole: true
-    readonly property var sections: ["Обзор","Консоль","Моды и плагины","Запуск и Java","Мир и сеть","Игроки","Файлы","Копии","Планировщик","Журналы","Настройки"]
+    readonly property var sections: english ? ["Overview","Console","Mods and plugins","Startup and Java","World and network","Players","Files","Backups","Scheduler","Logs","Settings"] : ["Обзор","Консоль","Моды и плагины","Запуск и Java","Мир и сеть","Игроки","Файлы","Копии","Планировщик","Журналы","Настройки"]
     property int renderDistance: 10
     property int simulationDistance: 8
     property bool hardcore: false
@@ -145,19 +147,27 @@ ColumnLayout {
     function resetWorld() { view.fixture.port = 25565; view.fixture.gameMode = 0; view.fixture.difficulty = 2; view.renderDistance = 10; view.simulationDistance = 8; view.fixture.pvp = true; view.hardcore = false }
     signal openTab(int index)
     spacing: 10
-    RowLayout {
+    Rectangle {
+        objectName: "serverDetailHeader"
         Layout.fillWidth: true
-        Layout.bottomMargin: 8
-        spacing: 8
+        implicitHeight: headerRow.implicitHeight + 20
+        color: view.theme[10]; border.color: view.theme[5]; radius: 11
+        RowLayout {
+            id: headerRow
+            anchors.fill: parent; anchors.margins: 10; spacing: 8
         ColumnLayout {
             id: serverHeading
             transform: HeadingShift { watched: serverHeading; scopeKey: String(view.tab) }
             Layout.fillWidth: true
             spacing: 4
-            Note { text: view.tab === 10 ? "WITHER  /  ПРИЛОЖЕНИЕ" : view.serverName.toUpperCase() + (view.tab >= 6 ? "  /  ДАННЫЕ" : view.tab === 2 || view.tab === 5 ? "  /  УПРАВЛЕНИЕ" : view.tab === 3 || view.tab === 4 ? "  /  КОНФИГУРАЦИЯ" : "  /  СЕРВЕР"); color: view.theme[16]; font.letterSpacing: 1.1; font.pixelSize: 10; font.bold: true; elide: Text.ElideRight }
-            Head { text: view.tab === 10 ? "Настройки приложения" : view.sections[view.tab]; font.pixelSize: view.compact ? 29 : 33; font.bold: true; Layout.topMargin: 8; Layout.bottomMargin: 3 }
             Note {
-                text: ["Состояние сервера, игроки и последние события.", "Журнал процесса и команды Minecraft.", "Моды, плагины и зависимости этой сборки.", "Java, память и параметры запуска", "Правила мира и параметры подключения.", "Игроки, доступ и управление.", "Настройки сервера, конфиги модов и история файлов.", "Резервные копии и восстановление сервера.", "Расписание копий, автозапуска и перезапуска.", "Локальные журналы сервера и Wither.", "Папка данных, журналы и сведения о программе."][view.tab]
+                text: view.tab === 10 ? "WITHER  /  " + view.words("НАСТРОЙКИ","SETTINGS") : view.serverName
+                color: view.theme[16]; font.letterSpacing: .6; font.pixelSize: 10; font.bold: true
+                textFormat: Text.PlainText
+            }
+            Head { text: view.tab === 10 ? "Настройки приложения" : view.sections[view.tab]; font.pixelSize: view.compact ? 23 : 26; font.bold: true; Layout.topMargin: 1; Layout.bottomMargin: 0 }
+            Note {
+                text: view.english ? ["Server status, players, and recent events.","Server log and Minecraft commands.","Mods, plugins, and related server files.","Java, memory, and launch arguments.","World and network settings.","Players, access, and moderation.","Server folders, configuration, and file access.","World backups and recovery.","Scheduled tasks, restarts, and notifications.","Recent Wither server events.","Theme, shortcuts, and launcher settings."][view.tab] : ["Состояние сервера, игроки и последние события.", "Журнал процесса и команды Minecraft.", "Моды, плагины и зависимости этой сборки.", "Java, память и параметры запуска", "Правила мира и параметры подключения.", "Игроки, доступ и управление.", "Настройки сервера, конфиги модов и история файлов.", "Резервные копии и восстановление сервера.", "Расписание копий, автозапуска и перезапуска.", "Локальные журналы сервера и Wither.", "Папка данных, журналы и сведения о программе."][view.tab]
             }
         }
         Rectangle {
@@ -172,7 +182,7 @@ ColumnLayout {
         }
         WButton {
             objectName: "ServerPower"; visible: view.tab !== 10; theme: view.theme
-            text: view.running ? "Остановить" : view.liveServer && !view.vanillaControl.installed ? "Подготовить" : "Запустить"
+            text: view.running ? view.words("Остановить","Stop") : view.liveServer && !view.vanillaControl.installed ? view.words("Подготовить","Prepare") : view.words("Запустить","Start")
             wpfGlyph: view.running ? "Stop" : view.liveServer && !view.vanillaControl.installed ? "Gear" : "Play"
             highlightedAction: !view.running; softDanger: view.running
             enabled: !view.liveServer || !view.vanillaControl.busy
@@ -183,19 +193,20 @@ ColumnLayout {
         WButton {
             id: serverActionsButton
             visible: view.tab !== 10; theme: view.theme; wpfGlyph: "More"
-            Accessible.name: "Действия сервера"; onClicked: serverActions.open()
+            objectName: "serverDetailActions"; Accessible.name: view.words("Действия сервера","Server actions"); onClicked: serverActions.open()
             Layout.alignment: Qt.AlignBottom; Layout.preferredWidth: 36; Layout.preferredHeight: 36
             padding: 0
             WMenu { theme: view.theme;
                 id: serverActions; y: serverActionsButton.height
                 palette.window: view.theme[3]; palette.base: view.theme[3]; palette.text: view.theme[14]; palette.buttonText: view.theme[14]
-                MenuItem { text: "Открыть папку"; enabled: view.liveServer && view.vanillaControl.installed
+                MenuItem { text: view.words("Открыть папку","Open folder"); enabled: view.liveServer && view.vanillaControl.installed
                     onTriggered: if (enabled) view.vanillaControl.openServerFolder() }
-                MenuItem { text: "Сменить обложку"; enabled: !view.liveServer || !view.vanillaControl.busy; onTriggered: if (enabled) view.requestCover() }
-                MenuItem { text: "Настройки запуска"; onTriggered: view.openTab(3) }
-                MenuItem { text: "Открыть консоль"; onTriggered: view.openTab(1) }
+                MenuItem { text: view.words("Сменить обложку","Change cover"); enabled: !view.liveServer || !view.vanillaControl.busy; onTriggered: if (enabled) view.requestCover() }
+                MenuItem { text: view.words("Настройки запуска","Launch settings"); onTriggered: view.openTab(3) }
+                MenuItem { text: view.words("Открыть консоль","Open console"); onTriggered: view.openTab(1) }
             }
         }
+    }
     }
     Note {
         visible: view.liveServer && view.tab !== 0 && view.tab !== 10 && text !== ""
@@ -209,7 +220,7 @@ ColumnLayout {
         sourceComponent: view.tab === 0 ? overview : view.tab === 1 ? serverConsolePage : view.tab === 3 ? launch : view.tab === 4 ? world : view.tab === 5 ? players : dataPages
     }
 
-    component Head: Label { color: view.theme[14]; Layout.fillWidth: true; font.weight: Font.DemiBold; elide: Text.ElideRight }
+    component Head: Label { color: view.theme[14]; Layout.fillWidth: true; Layout.minimumWidth: 0; font.weight: Font.DemiBold; wrapMode: Text.WordWrap; elide: Text.ElideNone }
     component Note: Label { color: view.theme[15]; Layout.fillWidth: true; wrapMode: Text.WordWrap }
     component Field: TextField { Layout.fillWidth: true; color: view.theme[14]; placeholderTextColor: view.theme[15]; background: Rectangle { radius: 8; color: view.theme[11]; border.color: parent.activeFocus ? view.theme[16] : view.theme[5] } }
     component Select: WpfSettingsChoice { theme: view.theme; Layout.fillWidth: true; palette.buttonText: view.theme[14]; background: Rectangle { radius: 8; color: view.theme[11]; border.color: view.theme[5] } }
@@ -219,7 +230,7 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitHeight: group.implicitHeight + 24
         border.color: view.theme[5]
-        color: Wpf.tone(view.theme,"#201C2B")
+        color: view.theme[3]
         radius: 12
         ColumnLayout { id: group; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12; spacing: 7 }
     }
@@ -227,70 +238,36 @@ ColumnLayout {
         id: banner
         property bool passportOnly: false
         Layout.fillWidth: true
-        implicitHeight: 155
-        color: Wpf.tone(view.theme,"#282135")
-        radius: 12
-        clip: true
-        Image {
-            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-            width: parent.width * (banner.passportOnly ? .60 : .64)
-            source: view.fixture.coverSource
-            asynchronous: true; fillMode: banner.passportOnly ? Image.PreserveAspectFit : Image.PreserveAspectCrop
-            horizontalAlignment: Image.AlignRight
-            sourceSize.width: 1450
-        }
-        Rectangle {
-            anchors.fill: parent
-            gradient: Gradient { orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: banner.color }
-                GradientStop { position: banner.passportOnly ? .40 : .36; color: banner.color }
-                GradientStop { position: banner.passportOnly ? .874 : .706; color: Qt.alpha(banner.color,banner.passportOnly ? .11 : 0) }
-            }
-        }
-        WinterTrim { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; height: 11; visible: view.winter }
-        Canvas {
-            anchors.fill: parent; z: 2
-            property color surround: view.theme[0]
-            onSurroundChanged: requestPaint()
-            onWidthChanged: requestPaint()
-            onHeightChanged: requestPaint()
-            onPaint: {
-                const c = getContext("2d"); const r = 12
-                c.reset(); c.clearRect(0,0,width,height); c.fillStyle = surround
-                function corner(x,y,sx,sy) {
-                    c.save(); c.translate(x,y); c.scale(sx,sy)
-                    c.beginPath(); c.moveTo(0,0); c.lineTo(r,0); c.quadraticCurveTo(0,0,0,r); c.closePath(); c.fill(); c.restore()
+        implicitHeight: Math.max(65, coverRow.implicitHeight + 20)
+        color: view.theme[10]; border.color: view.theme[5]; radius: 11
+        RowLayout {
+            id: coverRow
+            anchors.fill: parent; anchors.margins: 10; spacing: 10
+            Rectangle {
+                Layout.preferredWidth: 76; Layout.preferredHeight: 44
+                radius: 7; clip: true; color: view.theme[11]
+                Image {
+                    anchors.fill: parent; anchors.margins: 1
+                    source: view.fixture.coverSource
+                    asynchronous: true; fillMode: Image.PreserveAspectCrop
+                    sourceSize.width: 180
                 }
-                corner(0,0,1,1); corner(width,0,-1,1); corner(0,height,1,-1); corner(width,height,-1,-1)
             }
-        }
-        ColumnLayout {
-            anchors.left: parent.left; anchors.leftMargin: banner.passportOnly ? 18 : 21
-            anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(parent.width - 42,Math.max(240,parent.width * .65))
-            spacing: 5
-            Label { text: "ОФОРМЛЕНИЕ МИРА"; color: view.theme[16]; font.letterSpacing: 1.15; font.pixelSize: 10; font.bold: true }
-            Label { text: "Паспорт мира"; color: view.theme[14]; font.pixelSize: 24; font.bold: true }
-            Label { Layout.fillWidth: true; text: view.fixture.coverName + (banner.passportOnly ? " · Зима · 10 фаз суток" : " · Зима · Закат"); color: view.theme[15]; font.pixelSize: 12; elide: Text.ElideRight }
+            ColumnLayout {
+                Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 3
+                Head { text: view.words("Паспорт мира","World cover"); font.pixelSize: 15; font.weight: Font.Bold }
+                Note { text: view.fixture.coverName; textFormat: Text.PlainText; font.pixelSize: 11 }
+            }
             WButton {
                 objectName: "OverviewCoverButton"
-                theme: view.theme; text: "Сменить обложку"; wpfGlyph: "World"; highlightedAction: true; Layout.topMargin: 3
-                implicitHeight: 32; font.pixelSize: 12; font.weight: Font.DemiBold
+                theme: view.theme; text: view.words("Сменить обложку","Change cover")
+                wrapCaption: true; implicitHeight: 31; font.pixelSize: 12; font.weight: Font.DemiBold
                 enabled: !view.liveServer || !view.vanillaControl.busy
                 onClicked: if (enabled) view.requestCover()
             }
         }
-        Rectangle {
-            visible: banner.passportOnly; anchors.fill: parent; z: 3
-            color: "transparent"; border.color: view.theme[5]; radius: 12
-        }
-        Label {
-            visible: !banner.passportOnly && banner.width > 440
-            anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 11
-            text: view.fixture.coverName + " · Зима"; color: "#fff5ff"; font.pixelSize: 11; padding: 5; leftPadding: 8; rightPadding: 8
-            background: Rectangle { radius: 10; color: "#df251c30"; border.color: "#80684e91" }
-        }
     }
+
     Component {
         id: overview
         ColumnLayout {
@@ -312,19 +289,19 @@ ColumnLayout {
                 target: view
                 function onWorldProfileChanged() { dashboard.readCopies() }
             }
-            WorldBanner { implicitHeight: 155 }
+            WorldBanner {}
             GridLayout {
                 Layout.fillWidth: true
                 columns: width < 780 ? 2 : 4
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {
-                    model: [["Игроки онлайн","На сервере сейчас"],["Процессор","Нагрузка JVM"],["Память","Память процессов"],["TPS","Тиков в секунду"]]
+                    model: view.english ? [["Players online","On the server"],["Processor","JVM load"],["Memory","Process memory"],["TPS","Ticks per second"]] : [["Игроки онлайн","На сервере сейчас"],["Процессор","Нагрузка JVM"],["Память","Память процессов"],["TPS","Тиков в секунду"]]
                     delegate: Plate {
                         required property int index
                         required property var modelData
                         Layout.preferredWidth: 140
-                        Layout.minimumHeight: 78
+                        Layout.minimumHeight: 65
                         RowLayout {
                             Layout.fillWidth: true; spacing: 10
                             Rectangle {
@@ -338,7 +315,7 @@ ColumnLayout {
                                 Head {
                                     objectName: "overviewMetric" + index
                                     text: view.liveServer ? [view.onlineMetric,view.cpuLabel,view.ramLabel,"—"][index]
-                                        : view.running ? ["2","7 %","1,4 ГБ","20,0"][index] : index === 0 ? "0" : "—"
+                                        : index === 0 && !view.running ? "0" : "—"
                                     font.pixelSize: 19
                                 }
                                 Note { text: modelData[1]; font.pixelSize: 11 }
@@ -356,9 +333,9 @@ ColumnLayout {
                     Layout.alignment: Qt.AlignTop
                     Layout.preferredWidth: 400
                     RowLayout {
-                        Head { text: "Нагрузка сервера"; font.pixelSize: 16 }
+                        Head { text: view.words("Нагрузка сервера","Server load"); font.pixelSize: 16 }
                         Repeater {
-                            model: ["ЦП","ОЗУ","TPS"]
+                            model: view.english ? ["CPU","RAM","TPS"] : ["ЦП","ОЗУ","TPS"]
                             delegate: WButton {
                                 required property int index
                                 required property string modelData
@@ -368,7 +345,7 @@ ColumnLayout {
                         }
                     }
                     Rectangle {
-                        Layout.fillWidth: true; implicitHeight: 133; radius: 8; color: view.theme[4]
+                        Layout.fillWidth: true; implicitHeight: 105; radius: 8; color: view.theme[4]
                         Canvas {
                             id: processChart
                             objectName: "serverProcessChart"
@@ -377,7 +354,7 @@ ColumnLayout {
                             property int mode: view.metric
                             property var series: view.liveServer ? mode === 0 ? view.usage.cpuHistory || []
                                 : mode === 1 ? view.usage.ramHistory || [] : []
-                                : [[26,44,37,49,46,71,55,78,59],[35,37,41,44,42,46,49,53,52],[85,87,82,86,87,87,86,87,87]][mode]
+                                : []
                             property real chartScale: view.liveServer && mode === 1 ? Math.max(64, ...series) : 100
                             property color stroke: view.theme[16]
                             onSeriesChanged: requestPaint()
@@ -409,25 +386,25 @@ ColumnLayout {
                             }
                         }
                         Label { anchors.centerIn: parent; visible: !processChart.visible
-                            text: view.liveServer && view.metric === 2 ? "Нет данных TPS" : "Нет измерений"; color: view.theme[15] }
+                            text: view.liveServer && view.metric === 2 ? view.words("Нет данных TPS","No TPS data") : view.words("Нет измерений","No measurements"); color: view.theme[15] }
                     }
                     Note { text: view.liveServer
                         ? view.metric === 0 ? "Доля всей мощности процессора · последние 60 секунд"
                             : view.metric === 1 ? "Рабочий набор Java в ОЗУ · последние 60 секунд"
                             : "Замеры TPS от сервера пока не подключены."
-                        : view.running ? "Тестовые показатели · не замеры реального сервера" : "История собирается в этой сессии Wither"; font.pixelSize: 11 }
+                        : view.running ? "Тестовые показатели · не замеры реального сервера" : view.words("История собирается в этой сессии Wither","History is collected during this Wither session"); font.pixelSize: 11 }
                 }
                 Plate {
                     Layout.alignment: Qt.AlignTop
                     Layout.preferredWidth: 255
-                    Head { text: "Сейчас на сервере"; font.pixelSize: 16 }
+                    Head { text: view.words("Сейчас на сервере","Players on the server"); font.pixelSize: 16 }
                     Note {
                         textFormat: Text.PlainText
-                        text: !view.running ? "Сервер остановлен" : !view.liveServer ? "●  Игрок 1\n●  Игрок 2"
+                        text: !view.running ? view.words("Сервер остановлен","Server stopped") : !view.liveServer ? view.words("Нет данных об игроках","Player data unavailable")
                             : view.playerAccess.online === undefined ? "Список игроков не обновлён."
                             : view.playerAccess.online.length ? view.playerAccess.online.slice(0,5).join("\n") : "Нет игроков онлайн"
                     }
-                    WButton { theme: view.theme; text: "Все игроки"; wpfGlyph: "Chevron"; implicitHeight: 28; onClicked: view.openTab(5) }
+                    WButton { theme: view.theme; text: view.words("Все игроки","All players"); wpfGlyph: "Chevron"; implicitHeight: 28; onClicked: view.openTab(5) }
                 }
             }
             GridLayout {
@@ -735,7 +712,7 @@ ColumnLayout {
                 Plate {
                     Head { text: "Игроки онлайн"; font.pixelSize: 14; font.bold: true; wrapMode: Text.WordWrap; elide: Text.ElideNone }
                     Note { text: "На сервере · " + view.onlineMetric; font.pixelSize: 11 }
-                    WButton { theme: view.theme; text: "Все игроки"; wpfGlyph: "Chevron"; implicitHeight: 28; font.pixelSize: 11; onClicked: view.openTab(5) }
+                    WButton { theme: view.theme; text: view.words("Все игроки","All players"); wpfGlyph: "Chevron"; implicitHeight: 28; font.pixelSize: 11; onClicked: view.openTab(5) }
                 }
             }
         }
@@ -908,7 +885,7 @@ ColumnLayout {
                 Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
                 Layout.minimumWidth: 0
                 implicitHeight: shell.implicitHeight
-                color: Wpf.tone(view.theme,"#201C2B"); border.color: view.theme[5]; radius: 12
+                color: view.theme[3]; border.color: view.theme[5]; radius: 12
                 ColumnLayout {
                     id: shell
                     width: parent.width; spacing: 0
@@ -999,7 +976,7 @@ ColumnLayout {
                 ColumnLayout {
                     width: Math.max(0, worldScroll.availableWidth - (view.narrow ? 20 : 9))
                     spacing: 10
-                    WorldBanner { passportOnly: true; implicitHeight: 145 }
+                    WorldBanner { passportOnly: true }
                     GridLayout {
                         id: worldGrid
                         Layout.fillWidth: true

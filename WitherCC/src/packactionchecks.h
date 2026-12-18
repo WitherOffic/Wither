@@ -3,11 +3,23 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QQuickWindow>
+#include <QQuickItem>
+#include <QPointer>
+#include <QMouseEvent>
+#include <QUrl>
+#include <cmath>
+#include <QKeyEvent>
+QT_BEGIN_NAMESPACE
+Q_GUI_EXPORT void qt_handleMouseEvent(QWindow *,const QPointF &,const QPointF &,
+    Qt::MouseButtons,Qt::MouseButton,QEvent::Type,Qt::KeyboardModifiers,int);
+QT_END_NAMESPACE
 #include <QTimer>
 #include <QTemporaryDir>
 #include <QJSValue>
 #include <QFile>
 #include <QBuffer>
+#include <QSet>
+#include <QColor>
 #include "worldzip.h"
 #include "packrestore.h"
 #include "packhistory.h"
@@ -25,14 +37,12 @@ inline int checkPackActions(QQuickWindow *window, Library &lib) {
     auto *actions = window->findChild<QObject *>("packActions");
     auto *page = window->findChild<QObject *>("libraryPage");
     auto *menu = window->findChild<QObject *>("clientPackMenu");
-    auto *more = window->findChild<QObject *>("libraryPackMore");
-    auto *restore = window->findChild<QObject *>("libraryRestorePack");
     auto *submit = window->findChild<QObject *>("packActionsSubmit");
     auto *result = window->findChild<QObject *>("packSnapshotResult");
     const auto call = [](QObject *o,const char *name) { return o && QMetaObject::invokeMethod(o,name); };
     const auto visible = [](QObject *o) { return o && o->property("visible").toBool(); };
     const auto wait = [](int ms) { QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit); loop.exec(); };
-    if (!actions || !page || !menu || !more || !restore || !submit || !result) return 130;
+    if (!actions || !page || !menu || !submit || !result) return 130;
     const auto vanilla = QStringLiteral("1585d14c-6351-4f13-a919-5abe61a9ee87");
     const auto fabric = QStringLiteral("267aa26e-0057-43cb-bce1-56e7bc6c429b");
     const auto forge = QStringLiteral("471cfec6-dafd-46f8-b1e6-36920b836cf8");
@@ -42,8 +52,347 @@ inline int checkPackActions(QQuickWindow *window, Library &lib) {
     const auto mode = [&] { return actions->property("mode").toString(); };
     page->setProperty("selectedKey",vanilla);
     wait(90);
-    if (!call(more,"clicked") || !visible(menu) || !call(menu,"close")) return 131;
-    if (!call(restore,"clicked") || !visible(actions) || mode()!="restore" || !visible(submit) ||
+    // Real Qt Quick window input; legacy business-logic scenario below still invokes
+    // actions directly where its fixture is not exercising pointer behaviour.
+    window->resize(1540,980);
+    wait(100);
+    const auto findVisual=[&](auto &self,QQuickItem *item,const char *name,const QString &id) -> QQuickItem * {
+        if(!item || !item->isVisible()) return nullptr;
+        if(item->objectName()==QLatin1String(name)) {
+            if(id.isEmpty()) return item;
+            for(auto *ancestor=item->parentItem();ancestor;ancestor=ancestor->parentItem())
+                if(ancestor->property("packId").toString()==id) return item;
+        }
+        for(auto *child:item->childItems()) if(auto *found=self(self,child,name,id)) return found;
+        return nullptr;
+    };
+    const auto control=[&](const char *name,const QString &id=QString{}) {
+        return findVisual(findVisual,window->contentItem(),name,id);
+    };
+    const auto pointerPoint=[&](QQuickItem *item) -> QPointF {
+        if(!item || !item->isEnabled() || item->width()<1 || item->height()<1) return {-1,-1};
+        const auto pos=item->mapToScene(item->boundingRect().center());
+        if(!QRectF(QPointF(),QSizeF(window->size())).contains(pos)) return {-1,-1};
+        for(auto *parent=item->parentItem();parent;parent=parent->parentItem())
+            if(parent->clip() && !parent->contains(parent->mapFromScene(pos))) return {-1,-1};
+        return pos;
+    };
+    const auto mouse=[&](QEvent::Type type,const QPointF &pos,Qt::MouseButton button,Qt::MouseButtons held) {
+        static int timestamp=10000;
+        if(type==QEvent::MouseMove) timestamp+=500;
+        qt_handleMouseEvent(window,pos,QPointF(window->mapToGlobal(pos.toPoint())),held,button,type,Qt::NoModifier,++timestamp);
+    };
+    const auto click=[&](QQuickItem *item) {
+        const auto pos=pointerPoint(item);
+        if(pos.x()<0) return false;
+        mouse(QEvent::MouseMove,pos,Qt::NoButton,Qt::NoButton);
+        const QPointer<QQuickItem> target(item);
+        wait(130);
+        if(!target || pointerPoint(target.data())!=pos) return false;
+        mouse(QEvent::MouseButtonPress,pos,Qt::LeftButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,pos,Qt::LeftButton,Qt::NoButton);
+        return true;
+    };
+    const auto sendKey=[&](int key,Qt::KeyboardModifiers mods=Qt::NoModifier) {
+        QKeyEvent press(QEvent::KeyPress,key,mods), release(QEvent::KeyRelease,key,mods);
+        QCoreApplication::sendEvent(window,&press);
+        QCoreApplication::sendEvent(window,&release);
+        wait(150);
+    };
+    // Optional native appearance roundtrip, only for isolated QA environments.
+    // The Settings page, selector, save button, and return to Library are real Qt input.
+    if (const auto output=qEnvironmentVariable("WITHER_ATLAS_THEME_CHECK_DIR"); !output.isEmpty()) {
+        auto *prefs=window->findChild<QObject *>("launcherSettingsState");
+        if (!prefs) return 210;
+        const auto color=[](const QVariant &value) { return value.canConvert<QColor>() ? value.value<QColor>() : QColor(value.toString()); };
+        const auto lumi=[](const QColor &c) {
+            const auto part=[](double x) { return x<=.04045 ? x/12.92 : std::pow((x+.055)/1.055,2.4); };
+            return .2126*part(c.redF())+.7152*part(c.greenF())+.0722*part(c.blueF());
+        };
+        QUrl initialCover;
+        QSet<QRgb> backgrounds;
+        for (const int theme : {1,2,3,4,0}) {
+            window->resize(1540,980);
+            wait(230);
+            if(!click(control("workspaceNav-settings"))) return 211;
+            wait(360);
+            auto *choice=control("settingsTheme");
+            if(!choice || !click(choice)) return 212;
+            wait(230);
+            sendKey(Qt::Key_Home);
+            for (int current=0;current<theme;++current) sendKey(Qt::Key_Down);
+            sendKey(Qt::Key_Return);
+            wait(180);
+            if(!prefs->property("dirty").toBool() || !click(control("settingsSave"))) return 213;
+            wait(300);
+            if(window->property("currentTheme").toInt()!=theme || prefs->property("dirty").toBool()) {
+                std::fprintf(stderr,"Atlas Settings expected %d; got %d\n",theme,window->property("currentTheme").toInt());
+                return 214;
+            }
+            if(!click(control("workspaceNav-library"))) return 215;
+            window->resize(950,640);
+            wait(400);
+            const auto tones=page->property("atlasTones").value<QJSValue>().toVariant().toMap();
+            auto *card=control("libraryPackCardSurface",vanilla), *cover=control("atlasCoverArt",vanilla);
+            auto *play=control("libraryPackCardPrimary",vanilla), *gear=control("atlasPackSettings",vanilla);
+            const auto background=[](QQuickItem *item) -> QObject * {return item?item->property("background").value<QObject *>():nullptr;};
+            const auto cardBg=background(card), playBg=background(play);
+            if(!cardBg || !cover || !playBg || !gear || tones.isEmpty()) return 216;
+            const auto art=cover->property("source").toUrl();
+            if(initialCover.isEmpty()) initialCover=art;
+            const auto sheet=color(tones.value("card")), accent=color(tones.value("accent"));
+            const auto cardObserved=color(cardBg->property("color")), playObserved=color(playBg->property("color"));
+            if(!sheet.isValid() || !accent.isValid() || art!=initialCover || playObserved!=accent ||
+                (cardObserved!=sheet && cardObserved!=color(tones.value("selected")) && cardObserved!=color(tones.value("hover")))) return 217;
+            backgrounds.insert(sheet.rgb());
+            const auto check=[&](const char *ink,const char *bg,double floor) {
+                const auto a=color(tones.value(ink)), b=color(tones.value(bg)); if(!a.isValid() || !b.isValid()) return false;
+                const auto l=lumi(a), r=lumi(b), ratio=(std::max(l,r)+.05)/(std::min(l,r)+.05);
+                std::fprintf(stderr,"Atlas theme %d %s/%s %.2f:1\n",theme,ink,bg,ratio);
+                return ratio>=floor-.025;
+            };
+            if(!check("ink","card",4.5) || !check("muted","card",4.5) || !check("fieldInk","field",4.5) ||
+                !check("onAccent","accent",4.5) || !check("onAccentHover","accentHover",4.5) ||
+                !check("onAccentPress","accentPress",4.5) || !check("rim","panel",3.) || !check("focus","card",3.)) return 218;
+            const auto image=window->grabWindow();
+            if(image.isNull() || !image.save(QDir(output).filePath(QStringLiteral("atlas-theme-%1.png").arg(theme)))) return 219;
+            if(theme==1 || theme==3) {
+                if(!click(gear)) return 220;
+                wait(260);
+                if(!visible(window->findChild<QObject *>("packDialog"))) return 221;
+                sendKey(Qt::Key_Escape);
+                if(visible(window->findChild<QObject *>("packDialog"))) return 222;
+            }
+        }
+        if(backgrounds.size()!=5) return 223;
+        window->resize(1540,980);
+        wait(180);
+    }
+
+    if (const auto output=qEnvironmentVariable("WITHER_ATLAS_DETAILS_CHECK_DIR"); !output.isEmpty()) {
+        auto *dialog=window->findChild<QObject *>("packDialog");
+        if(!dialog) return 224;
+        const auto within=[](QQuickItem *item, const QRectF &bounds) {
+            if(!item || !item->isVisible()) return false;
+            const auto mapped=item->mapRectToScene(item->boundingRect());
+            return mapped.isValid() && bounds.adjusted(-.5,-.5,.5,.5).contains(mapped);
+        };
+        for(const int theme:{0,3}) {
+            if(!window->setProperty("currentTheme",theme)) return 225;
+            for(const bool english:{false,true}) {
+                if(!dialog->setProperty("detailsEnglish",english)) return 226;
+                for(const auto size:{QSize(800,530),QSize(950,640),QSize(1200,800)}) {
+                    window->resize(size);
+                    wait(220);
+                    const auto *trigger=size.width()==950 ? "atlasPackSettings" : "libraryPackCardTitle";
+                    if(!click(control(trigger,vanilla))) return 227;
+                    wait(260);
+                    if(!visible(dialog) || dialog->property("packId").toString()!=vanilla || dialog->property("section").toInt()!=0) return 228;
+                    auto *header=control("packSettingsHeader"), *heading=control("packSettingsHeading"),
+                         *summary=control("packSettingsRuntimeSummary"), *footer=control("packDialogFooter"), *play=control("packDetailsPlay");
+                    const QRectF windowBounds(QPointF(),QSizeF(window->size()));
+                    if(!within(header,windowBounds) || !within(footer,windowBounds) || !within(play,windowBounds)
+                        || !within(heading,header->mapRectToScene(header->boundingRect()))
+                        || !within(summary,header->mapRectToScene(header->boundingRect()))
+                        || !summary->property("text").toString().contains("Minecraft 1.21.1")
+                        || play->property("text").toString()!=(english?QStringLiteral("Play"):QString::fromUtf8("\u0418\u0433\u0440\u0430\u0442\u044c"))
+                        || control("packHeroArtwork")) return 229;
+                    const char *sections[]={"packSettingsGeneralTab","packLoaderTab","packSettingsModsTab",
+                        "packSettingsResourcesTab","packSettingsShadersTab","packSettingsWorldsTab"};
+                    for(const auto *name:sections) if(!within(control(name),windowBounds) || pointerPoint(control(name)).x()<0) return 230;
+                    if(size.width()==950) {
+                        auto shot=[&](const char *pane) {
+                            const auto image=window->grabWindow();
+                            return !image.isNull() && image.save(QDir(output).filePath(QStringLiteral("details-%1-%2-%3.png")
+                                .arg(theme).arg(english?"en":"ru").arg(pane)));
+                        };
+                        if(!shot("general")) return 231;
+                        const int targets[]={5,1,2,3,4,0};
+                        for(const int section:targets) {
+                            const int index=section==5 ? 1 : section==0 ? 0 : section+1;
+                            if(!click(control(sections[index]))) return 232;
+                            wait(150);
+                            if(dialog->property("section").toInt()!=section) return 233;
+                            if(section==5) {
+                                auto *versions=control("packLoaderBuildChoice");
+                                if(!versions || versions->isEnabled() || !shot("loader")) return 234;
+                            }
+                        }
+                        auto *memory=control("packMemoryPreset-0");
+                        if(!click(memory) || dialog->property("proposedMiB").toInt()!=512) return 235;
+                        if(!click(control("packSettingsClose"))) return 236;
+                        wait(150);
+                        if(visible(dialog)) return 237;
+                    } else {
+                        sendKey(Qt::Key_Escape);
+                        if(visible(dialog)) return 237;
+                    }
+                    std::fprintf(stderr,"Atlas PackDialog %d %s %dx%d scale %.2f: actual open and close; tabs/footer fit\n",
+                        theme,english?"en":"ru",size.width(),size.height(),double(window->devicePixelRatio()));
+                }
+            }
+        }
+        dialog->setProperty("detailsEnglish",false);
+        window->setProperty("currentTheme",0);
+        window->resize(1540,980);
+        wait(180);
+    }
+
+    // Keep using real keyboard events to expose actions in the scrollable WMenu.
+    // Finding a visible child alone does not mean it is inside the clip rectangle.
+    const auto clickMenuRow=[&](const char *name) {
+        for(int i=0;i<20 && visible(menu);++i) {
+            if(auto *item=control(name); pointerPoint(item).x()>=0) return click(item);
+            sendKey(Qt::Key_Down);
+        }
+        return false;
+    };
+    {
+        auto *settings=window->findChild<QObject *>("packDialog");
+        auto *banner=window->findChild<QObject *>("libraryBanner");
+        auto *entry=window->findChild<QObject *>("packEntry");
+        auto *updates=window->findChild<QObject *>("packUpdates");
+        if(!settings || visible(banner) || !entry || !updates || page->property("atlasMode").toInt()!=0) return 201;
+        auto *viewport=qobject_cast<QQuickItem *>(page);
+        if(!viewport) return 202;
+        const auto contained=[&](QQuickItem *button,QQuickItem *container) {
+            if(!button || !button->isVisible() || !container || pointerPoint(button).x()<0) return false;
+            const auto mapped=button->mapRectToItem(container,button->boundingRect());
+            return mapped.left()>=-.5 && mapped.top()>=-.5 && mapped.right()<=container->width()+.5 &&
+                   mapped.bottom()<=container->height()+.5;
+        };
+        page->setProperty("selectedKey",fabric);
+        for(const bool english:{false,true}) {
+            page->setProperty("atlasEnglish",english);
+            for(const auto size:{QSize(800,530),QSize(950,640),QSize(1200,800)}) {
+                window->resize(size);
+                wait(210);
+                auto *title=control("libraryPackCardTitle",vanilla);
+                auto *gear=control("atlasPackSettings",vanilla);
+                auto *trash=control("atlasPackTrash",vanilla);
+                auto *play=control("libraryPackCardPrimary",vanilla);
+                auto *circle=control("atlasCircleSurface",vanilla);
+                auto *cover=control("atlasCoverArt",vanilla);
+                auto *pending=control("libraryPackCardPrimary",forge);
+                auto *pendingTile=control("libraryPackCardSurface",forge);
+                auto *meta=control("libraryPackCardRuntime",fabric);
+                auto *tile=control("libraryPackCardSurface",vanilla);
+                if(!title || !cover || !circle || !meta || !tile || control("libraryPackFavorite",vanilla) ||
+                    !cover->property("source").toUrl().toString().contains("/snow/summer/sunset.jpg") ||
+                    !meta->property("text").toString().contains("Minecraft 1.21.1") ||
+                    meta->property("text").toString().contains("Fabric") ||
+                    !contained(play,tile) || !contained(gear,tile) || !contained(trash,tile) ||
+                    !contained(pending,pendingTile) || std::abs(play->width()-play->height())>.5 ||
+                    std::abs(circle->property("radius").toReal()-play->width()/2)>.5 ||
+                    pointerPoint(trash).x()<=pointerPoint(play).x() || pointerPoint(gear).x()<=pointerPoint(trash).x()) {
+                    std::fprintf(stderr,"Atlas card bounds failed at %dx%d scale %.2f locale %s\n",
+                        size.width(),size.height(),double(window->devicePixelRatio()),english?"en":"ru");
+                    for(const auto &[name, item]:std::initializer_list<std::pair<const char *,QQuickItem *>>{
+                            {"title",title},{"tile",tile},{"cover",cover},{"meta",meta},{"play",play},{"circle",circle},
+                            {"gear",gear},{"trash",trash},{"pending",pending},{"pendingTile",pendingTile}}) {
+                        if(!item) {std::fprintf(stderr,"  %s missing\n",name); continue;}
+                        const auto r=item->mapRectToScene(item->boundingRect());
+                        const auto hit=pointerPoint(item);
+                        std::fprintf(stderr,"  %s x%.1f y%.1f w%.1f h%.1f hit(%.1f,%.1f) radius %.1f source=%s\n",
+                            name,r.x(),r.y(),r.width(),r.height(),hit.x(),hit.y(),
+                            item->property("radius").toReal(),qUtf8Printable(item->property("source").toUrl().toString()));
+                    }
+                    return 202;
+                }
+                for(const auto label:{"NewInstance","atlasImport","atlasModrinth","libraryOpenUpdates","librarySearch",
+                    "libraryFilter0","libraryFilter3","libraryFilter1","libraryFilter2","librarySort",
+                    "libraryDenseMode","libraryGridMode","libraryListMode"}) {
+                    auto *item=control(label);
+                    if(!contained(item,viewport)) {
+                        std::fprintf(stderr,"Atlas toolbar '%s' outside view at %dx%d scale %.2f locale %s\n",
+                            label,size.width(),size.height(),double(window->devicePixelRatio()),english?"en":"ru");
+                        return 202;
+                    }
+                }
+                auto *installText=pending->findChild<QQuickItem *>("compactActionCaption");
+                auto *pendingTrash=control("atlasPackTrash",forge), *pendingGear=control("atlasPackSettings",forge);
+                const auto rowRect=[&](QQuickItem *item) {
+                    return item ? item->mapRectToItem(pendingTile,item->boundingRect()) : QRectF{};
+                };
+                if(!installText || !installText->isVisible() ||
+                    installText->property("text").toString()!=pending->property("label").toString() ||
+                    !contained(installText,pendingTile) || !contained(pendingTrash,pendingTile) ||
+                    !contained(pendingGear,pendingTile) || rowRect(pending).right()>rowRect(pendingTrash).left()+.5 ||
+                    rowRect(pendingTrash).right()>rowRect(pendingGear).left()+.5) {
+                    std::fprintf(stderr,"Compact install caption does not fit %dx%d (scale %.2f, %s).\n",
+                        size.width(),size.height(),double(window->devicePixelRatio()),english?"en":"ru");
+                    return 202;
+                }
+                if(size.width()==800) {
+                    for(auto *action:{play,trash,gear}) {
+                        auto *tip=action->findChild<QObject *>("compactActionHint");
+                        action->forceActiveFocus(Qt::TabFocusReason);
+                        wait(550);
+                        if(!action->hasActiveFocus() || !tip || !tip->property("visible").toBool() ||
+                           tip->property("text").toString().isEmpty() ||
+                           tip->property("text").toString()!=action->property("label").toString()) {
+                            std::fprintf(stderr,"Compact action '%s' lacks keyboard hint (%s).\n",
+                                qUtf8Printable(action->objectName()),english?"en":"ru");
+                            return 202;
+                        }
+                    }
+                }
+                gear->forceActiveFocus(Qt::TabFocusReason);
+                if(!gear->hasActiveFocus() || !contained(gear,tile)) return 202;
+                std::fprintf(stderr,"Atlas %dx%d scale=%.2f %s: card=%.0fx%.0f cols=%d; circle=%.0fx%.0f; bounds OK\n",
+                    size.width(),size.height(),double(window->devicePixelRatio()),english?"en":"ru",tile->width(),tile->height(),
+                    page->property("columns").toInt(),play->width(),play->height());
+            }
+        }
+        page->setProperty("atlasEnglish",false);
+        wait(80);
+        if(!click(control("libraryPackCardTitle",fabric)) || !visible(settings) ||
+            settings->property("packId").toString()!=fabric || settings->property("loaderBuild").toString()!="0.16.14" ||
+            !control("packDetailsPlay")) return 203;
+        sendKey(Qt::Key_Escape);
+        if(visible(settings) || !click(control("libraryPackCardPrimary",vanilla)) || visible(settings) || visible(menu)) return 204;
+        QObject *launch=nullptr;
+        for(auto *child:window->findChildren<QObject *>()) if(visible(child) && child->property("kind").toString()=="details" &&
+            child->property("title").toString()==QStringLiteral("Играть")) { launch=child; break; }
+        if(!launch) return 204;
+        sendKey(Qt::Key_Escape);
+        const auto keyboardMenu=[&](const QString &id) {
+            auto *target=control("libraryPackCardSurface",id);
+            if(!target) return false;
+            target->forceActiveFocus(Qt::TabFocusReason);
+            sendKey(Qt::Key_F10,Qt::ShiftModifier);
+            return visible(menu);
+        };
+        if(visible(launch) || !keyboardMenu(vanilla) || !clickMenuRow("atlasFavoriteMenuAction")) return 205;
+        wait(140);
+        if(!click(control("libraryFilter3")) || lib.count()!=1 || !control("libraryPackCardSurface",vanilla)) return 205;
+        if(!click(control("libraryFilter0")) || lib.count()!=3) return 205;
+        if(!click(control("atlasPackSettings",vanilla)) || visible(menu) || !visible(settings) ||
+            settings->property("packId").toString()!=vanilla) return 206;
+        sendKey(Qt::Key_Escape);
+        const auto count=lib.total();
+        if(!click(control("atlasPackTrash",vanilla)) || visible(menu) || !visible(actions) || mode()!="remove" ||
+            lib.total()!=count || !click(control("packShareCancel")) || visible(actions) || lib.total()!=count) return 207;
+        if(!click(control("atlasImport")) || !visible(entry) || entry->property("stage").toString()!="file") return 208;
+        sendKey(Qt::Key_Escape);
+        if(visible(entry) || !click(control("atlasModrinth")) || !visible(entry) || entry->property("stage").toString()!="catalogue") return 208;
+        sendKey(Qt::Key_Escape);
+        if(visible(entry) || !click(control("NewInstance")) || !visible(entry) || entry->property("stage").toString()!="create") return 208;
+        sendKey(Qt::Key_Escape);
+        page->setProperty("selectedKey",fabric);
+        wait(130);
+        if(!click(control("libraryOpenUpdates")) || !visible(updates)) return 209;
+        sendKey(Qt::Key_Escape);
+        if(visible(updates)) return 209;
+        for(const auto choice:{"libraryGridMode","libraryListMode","libraryDenseMode"}) {
+            if(!click(control(choice))) return 210;
+            wait(180);
+            if(!control("libraryPackCardTitle",vanilla)) return 210;
+        }
+        std::puts("Polar shelf: native clicks, details, safe fixture play, favorites/filter, keyboard menu, confirmed remove/cancel, archive, Modrinth, create, update and the view switches passed.");
+        if(!keyboardMenu(vanilla) || !clickMenuRow("atlasBackupMenuAction")) return 131;
+    }
+    if (!visible(actions) || mode()!="restore" || !visible(submit) ||
         !result->property("text").toString().contains(QStringLiteral("без ошибки"))) return 132;
     actions->setProperty("snapshotIndex",1);
     if (!result->property("text").toString().contains(QStringLiteral("кодом 1"))) return 133;
@@ -560,15 +909,18 @@ inline int checkPackActions(QQuickWindow *window, Library &lib) {
     if(!QMetaObject::invokeMethod(page,"packSettings",Q_ARG(QString,QStringLiteral("Local edited")),
          Q_ARG(QString,QStringLiteral("1.21.1")),Q_ARG(QString,QStringLiteral("Fabric")),Q_ARG(int,6656),Q_ARG(QString,real))) return 8;
     wait(60);
-    auto *retention=dialog->findChild<QObject *>("WitherInstanceBackupRetention");
+    QQuickItem *retention=nullptr;
+    for(int attempt=0;attempt<60 && !retention;++attempt) {
+        wait(20);
+        retention=control("WitherInstanceBackupRetention");
+    }
     save=dialog->findChild<QObject *>("savePackSettingsButton");
-    if(!retention) retention=window->findChild<QObject *>("WitherInstanceBackupRetention");
     if(!retention || !save || retention->property("currentIndex").toInt()!=0) {
         std::fprintf(stderr,"Retention control: combo=%d save=%d visible=%d current=%d\n",bool(retention),bool(save),visible(dialog),
           retention?retention->property("currentIndex").toInt():-1);
         return 9;
     }
-    if(!QMetaObject::invokeMethod(retention,"chooseRetention",Q_ARG(int,2))) return 17;
+    if(!QMetaObject::invokeMethod(retention,"activated",Q_ARG(int,2))) return 17;
     wait(20);
     if(!save->property("enabled").toBool()) {
         std::fprintf(stderr,"Retention draft=%d memory=%d\n",dialog->property("draftBackupDays").toInt(),dialog->property("proposedMiB").toInt());

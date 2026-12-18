@@ -22,7 +22,7 @@
 #include <QTemporaryDir>
 #include <QLockFile>
 #include <QUuid>
-#include <QLocale>
+#include "gamepreparationnotice.h"
 #ifdef Q_OS_WIN
 #include "durableclientwin.h"
 #endif
@@ -150,7 +150,8 @@ VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject
         // Only a user Play action can authorize this single retry. The repair
         // path can replace only an imported managed runtime, never the game or
         // world directory. Recheck that the original launch is still current.
-        if(!cancelled && repairIntent && repairIntent->id==id && plan.damagedManagedFiles &&
+        const bool archiveNeedsConfirmation=!library_.archiveLaunchWarningRevision(id).isEmpty();
+        if(!cancelled && !archiveNeedsConfirmation && repairIntent && repairIntent->id==id && plan.damagedManagedFiles &&
            repairIntent->fingerprint==playFingerprint(id) && repairIntent->instance==instance &&
            (offline.isEmpty() ? !offlineSelected_ && profile && profile->id==repairIntent->account
                               : offlineNickname()==repairIntent->offlineName) &&
@@ -164,6 +165,7 @@ VanillaClientControl::VanillaClientControl(Library &library,QString root,QObject
             playAfterPreparation_.reset();
         }
         if(cancelled) notice_=tr("Запуск отменён.");
+        else if(archiveNeedsConfirmation) notice_=tr("Pack archive changed. Press Play to review it before launch.");
         else if(!plan.error.isEmpty()) notice_=plan.error;
         else if(!offline.isEmpty() && (offlineNickname()!=offline || !plan.localOnly))
             notice_=tr("Локальный профиль изменился. Повтори запуск.");
@@ -338,7 +340,39 @@ QVariantMap VanillaClientControl::playFingerprint(const QString &id) const {
         result.insert(key,pack.value(key));
     return result;
 }
+QString VanillaClientControl::consentProfile() const {
+    if(offlineSelected_) return QStringLiteral("offline:")+offlineNickname();
+    const auto profile=auth_?auth_->launchIdentity():std::nullopt;
+    return profile?QStringLiteral("account:")+profile->id:QString{};
+}
+bool VanillaClientControl::awaitArchiveLaunchWarning(const QString &id,std::function<bool()> resume) {
+    const auto revision=library_.archiveLaunchWarningRevision(id);
+    const auto pack=library_.previewPack(id);
+    const auto instance=PackFiles::instancePath(root_,id);
+    const auto profile=consentProfile();
+    if(revision.isEmpty() || !mayEditPack(id) || !runningId_.isEmpty() || instance.isEmpty() || profile.isEmpty()) return false;
+    if(archiveLaunchWarning_) return true; // one dialog, one selected launch; never silently retarget
+    const auto token=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    archiveLaunchWarning_=ArchiveLaunchWarning{id,revision,instance,profile,token,playFingerprint(id),std::move(resume)};
+    emit archiveLaunchWarningRequested(token,pack.value("name").toString());
+    return true;
+}
+bool VanillaClientControl::answerArchiveLaunchWarning(const QString &token,bool accept) {
+    if(!archiveLaunchWarning_ || token!=archiveLaunchWarning_->token) return false;
+    auto pending=std::move(*archiveLaunchWarning_);
+    archiveLaunchWarning_.reset();
+    if(!accept) return true;
+    if(pending.profile!=consentProfile() || pending.fingerprint!=playFingerprint(pending.id) ||
+       pending.instance!=PackFiles::instancePath(root_,pending.id) || !mayEditPack(pending.id) || !runningId_.isEmpty() ||
+       !library_.acceptArchiveLaunchWarning(pending.id,pending.revision)) {
+        notice_=tr("Launch approval expired or could not be saved. Press Play again.");
+        emit changed();return false;
+    }
+    return pending.resume();
+}
 bool VanillaClientControl::play(const QString &id,bool allowOfflineMetadata) {
+    if(!library_.archiveLaunchWarningRevision(id).isEmpty())
+        return awaitArchiveLaunchWarning(id,[this,id,allowOfflineMetadata]{return play(id,allowOfflineMetadata);});
     const bool local=offlineSelected_;
     const auto nickname=local?offlineNickname():QString{};
     const auto account=!local && auth_?auth_->launchIdentity():std::nullopt;
@@ -485,6 +519,10 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
         notice_=!local && !profile?tr("Для запуска войди в Microsoft."):tr("Запуск недоступен: проверь файлы и активные операции.");
         emit changed();return false;
     }
+    if(!library_.archiveLaunchWarningRevision(id).isEmpty())
+        return awaitArchiveLaunchWarning(id,[this,id,serverProfile,expected,quick,offline,allowMetadata,autoRepair]{
+            return beginLaunch(id,serverProfile,expected,quick,offline,allowMetadata,autoRepair);
+        });
     const auto data=library_.previewPack(id);
     if(!serverProfile.isEmpty()) {
         join_=server_->joinTarget(serverProfile,data,notice_);
@@ -524,6 +562,7 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
     const bool checkArchive=launchFormat_=="Modrinth";
     launchWatcher_.setFuture(QtConcurrent::run([gameRoot,instanceGame,instance,id,checkArchive,version,memory,task,source=source_,fabric,forge,family,cache,javaCache,local,allowMetadata]{
         if(checkArchive && !task->cancelled()) {
+            task->activity=ContentTransfer::GameModCheck;
             // Inspect the receipt history off the UI thread, before any metadata request.
             const auto required=PackModPresence::missing(instance,id);
             if(!required.isEmpty()) {
@@ -536,7 +575,13 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
         if(task->cancelled()) return VanillaLaunch::Plan{};
         OfflineLaunch::Documents docs;
         const bool cacheOnly=local && !allowMetadata;
-        const auto localSource=docs.forLaunch(cache,source,local,allowMetadata);
+        auto localSource=docs.forLaunch(cache,source,local,allowMetadata);
+        if(!cacheOnly && localSource.document) {
+            localSource.document=[read=std::move(localSource.document)](const QUrl &url,qint64 maximum,ContentTransfer &meter) {
+                if(meter.cancelled()) return QByteArray{};
+                return GamePreparationNotice::networkRead(meter,[&]{return read(url,maximum,meter);});
+            };
+        }
         const auto metadataFailure=[&](const QString &detail){
             VanillaLaunch::Plan p;p.offlineMetadataInvalid=cacheOnly;
             p.error=cacheOnly ? tr("Данные офлайн-запуска недоступны или повреждены. Подключись к интернету и нажми «Подготовить офлайн».") : detail;
@@ -544,6 +589,7 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
         };
         if(!localSource.document) return metadataFailure(tr("Источник данных Minecraft недоступен."));
         QString error;
+        task->activity=ContentTransfer::GameMetadata;
         const auto metadata=VanillaPrepare::versionMetadata(version,localSource,*task,error);
         if(metadata.isEmpty()) return metadataFailure(error);
         // A launcher-owned version JSON can be stale even with the remaining
@@ -552,11 +598,13 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
         if(!cacheOnly) OfficialClientMetadata::restore(gameRoot,version,metadata,*task);
         std::optional<FabricProfile::Profile> loader;
         if(!fabric.isEmpty()) {
+            task->activity=ContentTransfer::GameLoaderCheck;
             loader=FabricProfile::resolve(version,fabric,localSource.document,*task,error,FabricProfile::Side::Client,profileFamily(family));
             if(!loader) return metadataFailure(error);
         }
         std::optional<ForgeClientPrep::Profile> forgeProfile;
         if(!forge.isEmpty()) {
+            task->activity=ContentTransfer::GameLoaderCheck;
             bool damagedLibrary=false;
             forgeProfile=ForgeClientPrep::resolve(gameRoot,version,forge,*task,error,family,!local || allowMetadata,&damagedLibrary);
             if(!forgeProfile) {
@@ -567,6 +615,7 @@ bool VanillaClientControl::beginLaunch(const QString &id,const QString &serverPr
                 return damaged;
             }
         }
+        task->activity=ContentTransfer::GameJava;
         const auto javaMajor=PackReadiness::javaMajor(QJsonDocument::fromJson(metadata).object());
         const auto homes=VanillaGameProcess::javaHomes();
         auto javaHomes=ManagedJava::appendHomes(homes,javaCache,javaMajor);
@@ -593,30 +642,20 @@ VanillaClientControl::~VanillaClientControl() {
     if(watcher_.isRunning()) watcher_.waitForFinished();
     if(launchWatcher_.isRunning()) launchWatcher_.waitForFinished();
 }
-QString VanillaClientControl::notice() const {
+QString VanillaClientControl::notice() const { return noticeForLanguage(false); }
+QString VanillaClientControl::noticeForLanguage(bool english) const {
     if(!task_) return notice_;
-    if(task_->cancelled()) return tr("Отменяем подготовку…");
-    if(task_->verifying.load()) return tr("Проверяем файлы…");
-    if(task_->phase.load()==ContentTransfer::Committing) return tr("Завершаем подготовку…");
-    if(task_->downloading.load()) {
-        const auto total=task_->expected.load();
-        if(total<=0) return tr("Скачиваем данные версии Minecraft…");
-        const auto done=qBound<qint64>(0,task_->copied.load(),total);
-        const auto rate=networkRate_.bytesPerSecond();
-        const QLocale locale;
-        // The plan includes cache hits; only the network sink contributes to rate.
-        const auto phase=tr("Готовим файлы: %1 из %2").arg(locale.formattedDataSize(done),locale.formattedDataSize(total));
-        return rate>0 ? phase+tr(" · Скачивание: %1/с").arg(locale.formattedDataSize(rate)) : phase;
-    }
-    if(task_->expected.load()>0) return preparing_ ? tr("Настраиваем сборку…") : tr("Готовим запуск…");
-    return notice_;
+    const auto step=GamePreparationNotice::text(*task_,preparing_,networkRate_.bytesPerSecond(),
+        QLocale(english?QLocale::English:QLocale::Russian),english);
+    return step.isEmpty()?notice_:step;
 }
-QVariantMap VanillaClientControl::installationOperation() const {
+QVariantMap VanillaClientControl::installationOperation(bool english) const {
     if(!task_ || activeId_.isEmpty()) return {};
     QString title=library_.previewPack(activeId_).value("name").toString();
     if(title.isEmpty()) title=tr("Minecraft");
-    return InstallMeter::row("game:"+activeId_,title,notice(),InstallMeter::fraction(*task_));
+    return InstallMeter::row("game:"+activeId_,title,noticeForLanguage(english),progressMeasured()?InstallMeter::fraction(*task_):-1.);
 }
+bool VanillaClientControl::progressMeasured() const { return task_ && GamePreparationNotice::measured(*task_); }
 double VanillaClientControl::fraction() const {
     if(!task_) return 0;
     const auto total=task_->expected.load();

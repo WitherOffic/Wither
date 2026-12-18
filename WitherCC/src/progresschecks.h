@@ -10,8 +10,63 @@
 #include <QQuickWindow>
 #include <QQuickItem>
 #include <QTimer>
+#include "tests/interfacemotionui.h"
+QT_BEGIN_NAMESPACE
+Q_GUI_EXPORT void qt_handleMouseEvent(QWindow *,const QPointF &,const QPointF &,
+    Qt::MouseButtons,Qt::MouseButton,QEvent::Type,Qt::KeyboardModifiers,int);
+QT_END_NAMESPACE
+
+inline int checkAtlasProfileUi(QQuickWindow *window, const QString &path) {
+    using InterfaceMotionUi::visual; using InterfaceMotionUi::wait; using InterfaceMotionUi::settle;
+    auto *prefs=window->findChild<QObject *>("launcherSettingsState");
+    auto *state=window->findChild<QObject *>("profileState");
+    if(!prefs || !state || !state->property("fixtureMode").toBool()) return 331;
+    const auto item=[&](const char *id){return visual(window->contentItem(),QString::fromLatin1(id));};
+    const auto click=[&](const char *id) {
+        auto *target=item(id);
+        if(!target || !target->isVisible() || !target->isEnabled()) return false;
+        const auto pt=target->mapToScene(target->boundingRect().center());
+        if(!QRectF(QPointF(),QSizeF(window->size())).contains(pt)) return false;
+        for(auto *p=target->parentItem();p;p=p->parentItem())
+            if(p->clip() && !p->contains(p->mapFromScene(pt))) return false;
+        const auto global=QPointF(window->mapToGlobal(pt.toPoint()));
+        static int stamp=10000; stamp+=300;
+        qt_handleMouseEvent(window,pt,global,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,++stamp);
+        qt_handleMouseEvent(window,pt,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++stamp);
+        qt_handleMouseEvent(window,pt,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++stamp);
+        return true;
+    };
+    for(const int theme:{0,3}) {
+        const bool en=theme==3;
+        prefs->setProperty("initial",QVariantMap{{"winter",false},{"motion",2},{"cadence",0},{"theme",theme},{"language",en?1:0}});
+        window->setProperty("currentTheme",theme);
+        for(const auto size:{QSize(800,530),QSize(950,640),QSize(1200,800)}) {
+            window->resize(size);
+            if(!window->setProperty("currentPage","library")) return 332;
+            wait(240);
+            if(!click("workspaceNav-profile") || !settle([&]{return window->property("currentPage")=="profile" && item("ownProfileSkin");})) return 333;
+            wait(240);
+            auto *skin=item("ownProfileSkin");
+            auto *hero=item("profileHero"); auto *plate=item("profileIdentityPlate");
+            if(!skin || skin->property("status").toInt()!=1 || !hero || !plate ||
+               !hero->boundingRect().contains(plate->mapRectToItem(hero,plate->boundingRect()))) return 334;
+            auto *title=item("ProfileStatus");
+            if(!title || (title->property("text").toString()=="My profile")!=en) return 335;
+            if(size.width()==950 && !window->grabWindow().save(QDir(path).filePath(en?"profile-en-light.png":"profile-ru-dark.png"))) return 336;
+            if(!click("profileOpenAchievements") || !settle([&]{return window->property("currentPage")=="achievements" && item("WitherHourSegments");})) return 337;
+            wait(160);
+            auto *grid=item("WitherHourSegments");
+            auto *rate=item("WitherHourlyXp");
+            if(!grid || !rate || !rate->property("text").toString().startsWith("+100 XP") ||
+               grid->property("columns").toInt()!=10 || !state->property("fixtureMode").toBool()) return 338;
+            if(size.width()==950 && !window->grabWindow().save(QDir(path).filePath(en?"achievements-en-light.png":"achievements-ru-dark.png"))) return 339;
+        }
+    }
+    return 0;
+}
 
 inline int checkProgress(QQuickWindow *window) {
+    if(const auto path=qEnvironmentVariable("WITHER_ATLAS_PROFILE_CHECK_DIR");!path.isEmpty()) return checkAtlasProfileUi(window,path);
     const auto wait=[](int ms){ QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec(); };
     auto *state=window->findChild<QObject *>("progressState");
     auto *account=window->findChild<QObject *>("profileState");
@@ -50,17 +105,20 @@ inline int checkProgress(QQuickWindow *window) {
     if (count()!=23 || !page->setProperty("filter",1) || count()!=2 ||
         !page->setProperty("filter",2) || count()!=21 ||
         !page->setProperty("group",QStringLiteral("Rank")) || count()!=4) return 97;
-    // GameWorkspace.Achievements.cs uses a single 27 DIP UniformGrid at every width.
+    // Keep every milestone ordered and legible; narrow native windows can wrap.
     const auto tiersFit=[&] {
         auto *grid=qobject_cast<QQuickItem *>(chain);
-        if(!grid || grid->height()!=27 || grid->width()<500 || grid->width()>window->width() ||
-           grid->property("columns").toInt()!=20) return false;
+        if(!grid || grid->width()<500 || grid->width()>window->width()) return false;
+        const auto *parent=grid->parentItem();
+        const int columns=grid->property("columns").toInt();
+        const int expected=page->property("width").toDouble()>=1110 ? 20 : 10;
+        if(!parent || columns!=expected || qAbs(grid->height()-(columns==20?25:54))>.1) return false;
+        const auto pitch=(grid->width()+3)/columns;
         int seen=0;
         for(auto *cell:grid->childItems()) {
             if(!cell->objectName().startsWith("WitherHours-")) continue;
-            const auto pitch=(grid->width()+2)/20;
-            if(cell->height()!=27 || cell->y()!=0 || qAbs(cell->x()-seen*pitch)>1 ||
-               qAbs(cell->width()+2-pitch)>1 || cell->x()+cell->width()>grid->width()+.5) return false;
+            if(cell->height()!=25 || qAbs(cell->y()-(seen/columns)*29)>1 || qAbs(cell->x()-(seen%columns)*pitch)>1 ||
+               qAbs(cell->width()+3-pitch)>1 || cell->x()+cell->width()>grid->width()+.5) return false;
             ++seen;
         }
         return seen==20;
@@ -99,7 +157,7 @@ inline int checkProgress(QQuickWindow *window) {
         if(!footerMatches(12)) return 107;
         if(!shots.isEmpty() && !window->grabWindow().save(QDir(shots).filePath(QStringLiteral("footer-rank-theme-%1.png").arg(theme)))) return 108;
     }
-    window->resize(1024,620);
+    window->resize(1500,790);
     wait(120);
     if(!tiersFit()) return 104;
     auto *popup=window->findChild<QObject *>("profileDialog");

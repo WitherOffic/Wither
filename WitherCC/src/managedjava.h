@@ -132,6 +132,8 @@ inline QString ensure(const QStringList &homes,const QString &cache,int major,Co
             file.close();
             if(!downloaded || sink.failed || !flushed || file.size()!=size || !file.open(QIODevice::ReadOnly))
                 return fail(QStringLiteral("Не удалось скачать Java %1 с Eclipse Adoptium. Проверь интернет и доступ к GitHub.").arg(major));
+            const bool showJavaStages=task.activity.load()==ContentTransfer::GameJava;
+            if(showJavaStages) task.activity=ContentTransfer::GameJavaVerify;
             QCryptographicHash sha(QCryptographicHash::Sha256);
             while(!file.atEnd()) {
                 if(task.cancelled()) return fail(unavailable);
@@ -142,6 +144,7 @@ inline QString ensure(const QStringList &homes,const QString &cache,int major,Co
             file.close();
             if(sha.result().toHex()!=digest) return fail(QStringLiteral("Контрольная сумма скачанной Java не совпала. Архив не установлен."));
             // Only the pinned publisher archive reaches the operating system's extractor.
+            if(showJavaStages) task.activity=ContentTransfer::GameJavaExtract;
             const auto extracted=stage.filePath("unpacked");
             if(!unpack(file.fileName(),extracted,task)) return fail(QStringLiteral("Не удалось распаковать Java %1.").arg(major));
             QString found;

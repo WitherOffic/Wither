@@ -16,6 +16,7 @@ ColumnLayout {
     required property string packId
     required property string packName
     property bool compactList: false
+    property bool maintenanceEnglish: false
     property real panelHeight: 0
     readonly property bool fixture: libraryModel ? libraryModel.fixtureMode : true
     property var installedRows: []
@@ -220,6 +221,16 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 8
 
+    PackModMaintenance {
+        id: modMaintenance
+        theme: view.theme
+        libraryModel: view.libraryModel
+        packId: view.packId
+        available: view.visible && view.kind===1 && !view.fixture && !view.locked && !!view.packId &&
+            view.libraryModel.canMaintainMods(view.packId)
+        installed: view.installedRows
+        english: view.maintenanceEnglish
+    }
     onListingArchiveChanged: if(!listingArchive) archiveQuery=""
     onKindChanged: { clearModDrop(); if(modrinthSearch.visible) modrinthSearch.close(); if(modrinthZip.visible) modrinthZip.close(); if(worldZipPreviewDialog.visible) worldZipPreviewDialog.close(); if(worldGitHub.visible) worldGitHub.close(); if(modAuditDialog.visible) modAuditDialog.close(); if(confirmation.visible) confirmation.close(); pendingDelete=""; selectedKey=""; installedRows=[]; sortMode=0; notice=""; listingArchive=false; refresh() }
     onVisibleChanged: { if(!visible) clearModDrop(); if(!visible && modrinthSearch.visible) modrinthSearch.close(); if(!visible && modrinthZip.visible) modrinthZip.close(); if(!visible && worldZipPreviewDialog.visible) worldZipPreviewDialog.close(); if(!visible && modAuditDialog.visible) modAuditDialog.close(); refresh() }
@@ -729,6 +740,20 @@ ColumnLayout {
                 }
             }
             Action {
+                objectName: "packContentSafeModRemoval"
+                visible: modMaintenance.available && (view.installedRows.length>0)
+                text: view.maintenanceEnglish ? "Remove with dependency check" : "Удалить моды с проверкой"
+                enabled: !view.importing
+                onClicked: modMaintenance.startRemoval(view.selected?.file || "")
+            }
+            Action {
+                objectName: "packContentModRemovalBackups"
+                visible: modMaintenance.available
+                text: view.maintenanceEnglish ? "Mod backups" : "Копии модов"
+                enabled: !view.importing
+                onClicked: modMaintenance.startBackups()
+            }
+            Action {
                 objectName: "packContentRemove"
                 visible: view.fixture || !!view.selected
                 text: !view.fixture && view.kind===4 ? "Перенести в архив" : "Удалить выбранное"; enabled: !!view.selected && !view.locked && !view.importing
@@ -1028,103 +1053,6 @@ ColumnLayout {
         }
     }
 
-    component ModrinthDetails: ColumnLayout {
-                id: projectBody
-                required property var cardState
-                required property real availableHeight
-                readonly property var versionChoice: versionSelect.currentIndex>=0 && versionSelect.currentIndex<cardState.choices.length ? cardState.choices[versionSelect.currentIndex] : null
-                function focusVersion() { if(cardState.choices.length) versionSelect.forceActiveFocus() }
-                function resetVersion(moveFocus) {
-                    versionSelect.currentIndex=cardState.choices.length ? 0 : -1
-                    if(moveFocus) focusVersion()
-                }
-                Layout.fillWidth: true
-                Head { objectName: "packContentModrinthDetailsTitle"; text: projectBody.cardState.details.title || ""; textFormat: Text.PlainText
-                    font.pixelSize: 23; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight }
-                Note { text: projectBody.cardState.details.summary || ""; textFormat: Text.PlainText
-                    visible: text.length>0; maximumLineCount: 2; elide: Text.ElideRight }
-                Rectangle {
-                    visible: projectBody.cardState.captions.length>0
-                    Layout.fillWidth: true
-                    implicitHeight: projectBody.availableHeight
-                    radius: 8; color: view.theme[17]; border.color: view.theme[6]
-                    Image {
-                        anchors.fill: parent; anchors.margins: 6
-                        source: projectBody.cardState.photoSource
-                        fillMode: Image.PreserveAspectFit; cache: false
-                        Accessible.name: "Скриншот проекта"
-                    }
-                    Note {
-                        anchors.centerIn: parent; visible: !projectBody.cardState.photoSource
-                        text: projectBody.cardState.photoPending ? "Загружаем изображение…" : "Изображение недоступно."
-                    }
-                }
-                Flow {
-                    Layout.fillWidth: true; spacing: 6
-                    Action {
-                        objectName: "packContentModrinthPreviousImage"; text: "‹"; implicitWidth: 35
-                        visible: projectBody.cardState.captions.length>0; enabled: projectBody.cardState.photoIndex>0
-                        Accessible.name: "Предыдущий скриншот"
-                        onClicked: projectBody.cardState.showPhoto(projectBody.cardState.photoIndex-1)
-                    }
-                    Action {
-                        objectName: "packContentModrinthNextImage"; text: "›"; implicitWidth: 35
-                        visible: projectBody.cardState.captions.length>0; enabled: projectBody.cardState.photoIndex+1<projectBody.cardState.captions.length
-                        Accessible.name: "Следующий скриншот"
-                        onClicked: projectBody.cardState.showPhoto(projectBody.cardState.photoIndex+1)
-                    }
-                    Note {
-                        objectName: "packContentModrinthImageCaption"
-                        visible: projectBody.cardState.photoIndex>=0 && projectBody.cardState.photoIndex<projectBody.cardState.captions.length
-                        width: Math.min(165,implicitWidth); height: 34; elide: Text.ElideRight
-                        wrapMode: Text.NoWrap; verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText
-                        text: visible ? (projectBody.cardState.photoIndex+1) + " / " + projectBody.cardState.captions.length +
-                              (projectBody.cardState.captions[projectBody.cardState.photoIndex] ? " · " + projectBody.cardState.captions[projectBody.cardState.photoIndex] : "") : ""
-                    }
-                    Action {
-                        objectName: "packContentModrinthEnlargeImage"
-                        text: "Увеличить"; visible: projectBody.cardState.captions.length>0; enabled: !!projectBody.cardState.photoSource
-                        onClicked: photoEnlarged.showPhoto(projectBody.cardState.photoSource)
-                    }
-                Action {
-                    objectName: "packContentModrinthWebsite"
-                    text: "Открыть на Modrinth"
-                    enabled: /^[A-Za-z0-9]{8}$/.test(projectBody.cardState.details.project || "")
-                    onClicked: {
-                        if(!enabled || !projectBody.cardState.currentScope()) return
-                        const kind = projectBody.cardState.kindSnapshot===1 ? "mod" : projectBody.cardState.kindSnapshot===3 ? "shader" : "resourcepack"
-                        if(!Qt.openUrlExternally("https://modrinth.com/" + kind + "/" + projectBody.cardState.details.project))
-                            projectBody.cardState.websiteError("Не удалось открыть браузер.")
-                    }
-                }
-                }
-                Head { text: "Версия для установки"; font.pixelSize: 13 }
-                WpfSettingsChoice { theme: view.theme;
-                    id: versionSelect; objectName: "packContentModrinthVersions"
-                    Layout.fillWidth: true; implicitHeight: 35
-                    enabled: projectBody.cardState.choices.length>0; textRole: "label"; model: projectBody.cardState.choices
-                    Accessible.name: "Версия для установки"
-                    palette.text: view.theme[14]; palette.buttonText: view.theme[14]; palette.window: view.theme[3]; palette.base: view.theme[3]
-                    contentItem: Label { text: versionSelect.displayText; color: view.theme[14]; textFormat: Text.PlainText
-                        verticalAlignment: Text.AlignVCenter; leftPadding: 8; rightPadding: 24; elide: Text.ElideRight }
-                    indicator: Item {
-                        x: versionSelect.width-24; width: 20; height: versionSelect.height
-                        Label { anchors.centerIn: parent; text: "⌄"; font.pixelSize: 16; color: view.theme[14] }
-                    }
-                    background: Rectangle { radius: 8; color: view.theme[17]
-                        border.color: versionSelect.activeFocus ? view.theme[16] : view.theme[6] }
-                }
-                RowLayout {
-                    visible: !!projectBody.versionChoice; Layout.fillWidth: true
-                    Note { text: "Minecraft\n" + view.game }
-                    Note { text: "Загрузчик\n" + (projectBody.versionChoice ? (projectBody.versionChoice.loaders || "Не указан") : ""); textFormat: Text.PlainText }
-                    Note { text: "Канал\n" + (projectBody.versionChoice ? projectBody.versionChoice.channel : "") }
-                }
-                Note { objectName: "packContentModrinthSelectedFile"; visible: !!projectBody.versionChoice; textFormat: Text.PlainText
-                    text: projectBody.versionChoice ? "Файл\n" + projectBody.versionChoice.file + "  ·  " + projectBody.versionChoice.size : "" }
-                Note { visible: !projectBody.cardState.choices.length; text: "Нет подходящей версии для скачивания." }
-                Note { visible: !!projectBody.cardState.details.more; text: "Показаны первые 100 подходящих версий. Для другой версии вставь прямую ссылку." }
-    }
 
     Dialog {
         id: modrinthSearch
@@ -1297,7 +1225,8 @@ ColumnLayout {
                 searchResult({error: view.libraryModel.jobNotice || "Каталог не ответил."})
         }
         function tryAppend() {
-            if(!currentScope() || queryOutdated || !hasNext || pending || failedPage>=0 || manualMore || page>=249 ||
+            // Calls queued by the list can outlive a closed settings pane.
+            if(!visible || typeof currentScope !== "function" || !currentScope() || queryOutdated || !hasNext || pending || failedPage>=0 || manualMore || page>=249 ||
                resultsList.height<=0 || resultsList.contentHeight-(resultsList.contentY-resultsList.originY)-resultsList.height>105) return
             request(page+1)
         }
@@ -1325,7 +1254,7 @@ ColumnLayout {
             manualMore=hasNext && existing===results.length
             if(!existing && results.length) resultsList.currentIndex=0
             if(currentScope()) chooseProject(false)
-            if(!manualMore) Qt.callLater(tryAppend)
+            if(hasNext && !manualMore) Qt.callLater(tryAppend)
         }
         Timer { id: debounce; interval: 300; onTriggered: modrinthSearch.request(0) }
         onOpened: {
@@ -1455,8 +1384,8 @@ ColumnLayout {
                             // The old rows cannot activate a project for the new query.
                             Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
                             model: catalogueRows; keyNavigationEnabled: !modrinthSearch.queryOutdated
-                            onContentYChanged: Qt.callLater(modrinthSearch.tryAppend)
-                            onHeightChanged: Qt.callLater(modrinthSearch.tryAppend)
+                            onContentYChanged: if(modrinthSearch.visible && modrinthSearch.hasNext) Qt.callLater(modrinthSearch.tryAppend)
+                            onHeightChanged: if(modrinthSearch.visible && modrinthSearch.hasNext) Qt.callLater(modrinthSearch.tryAppend)
                             Accessible.name: "Результаты Modrinth"
                             ScrollBar.vertical: ScrollBar {}
                             Keys.onReturnPressed: if(!modrinthSearch.queryOutdated && searchDetails.versionChoice) searchDetails.focusVersion()
@@ -1547,10 +1476,12 @@ ColumnLayout {
                                 visible: !!modrinthSearch.projectError; text: modrinthSearch.projectError }
                             Action { visible: !!modrinthSearch.projectError && !modrinthSearch.details.title
                                 text: "Повторить"; onClicked: modrinthSearch.chooseProject(true) }
-                            ModrinthDetails {
+                            PackModrinthDetails {
                                 id: searchDetails
                                 visible: !modrinthSearch.projectPending && !!modrinthSearch.details.title
                                 cardState: modrinthSearch
+                                theme: view.theme; game: view.game
+                                onEnlargePhoto: source => photoEnlarged.showPhoto(source)
                                 availableHeight: Math.max(130,Math.min(390, detailScroll.availableHeight-270))
                             }
                         }
@@ -1844,10 +1775,12 @@ ColumnLayout {
             Note { objectName: "packContentModrinthZipError"; visible: !!modrinthZip.errorNotice; text: modrinthZip.errorNotice }
             Action { visible: modrinthZip.projectPage && !modrinthZip.pending && !!modrinthZip.errorNotice && !modrinthZip.details.title
                 text: "Повторить"; onClicked: modrinthZip.submitLink() }
-            ModrinthDetails {
+            PackModrinthDetails {
                 id: zipDetails
                 visible: modrinthZip.projectPage && !modrinthZip.pending && !!modrinthZip.details.title
                 cardState: modrinthZip
+                theme: view.theme; game: view.game
+                onEnlargePhoto: source => photoEnlarged.showPhoto(source)
                 availableHeight: Math.max(100,Math.min(410, (modrinthZip.parent.height-485)*0.85))
             }
             }

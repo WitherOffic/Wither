@@ -676,7 +676,7 @@ Dialog {
                 Note { visible: !!view.storageReport.partial; text: qsTr("Estimate is partial: a directory was too large, unavailable, or redirected."); Layout.fillWidth: true }
                 Note {
                     visible: !view.storageBusy && view.storageReport.saves !== undefined
-                    text: Qt.platform.os !== "windows" ? qsTr("Disk usage is available. Catalogue cleanup is currently supported only on Windows.") : (view.storageReport.candidates || []).length ?
+                    text: Qt.platform.os !== "windows" ? qsTr("Disk usage is available. Catalogue cleanup isn't supported on this platform yet.") : (view.storageReport.candidates || []).length ?
                               qsTr("Eligible in the shared launcher catalogue cache (more than two days old): %1").arg(
                                   Array.from(view.storageReport.candidates).map(x => x.name + " (" + view.storageSize(Number(x.bytes)) + ")").join(", ")) :
                               qsTr("No safely removable catalogue files found. Worlds, mods, screenshots and game cache are never deleted here.")

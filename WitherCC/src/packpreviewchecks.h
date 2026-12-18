@@ -15,6 +15,14 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QClipboard>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QKeyEvent>
+#include <QMimeData>
+QT_BEGIN_NAMESPACE
+Q_GUI_EXPORT void qt_handleMouseEvent(QWindow *,const QPointF &,const QPointF &,
+    Qt::MouseButtons,Qt::MouseButton,QEvent::Type,Qt::KeyboardModifiers,int);
+QT_END_NAMESPACE
 #include <QJSValue>
 #include <QEventLoop>
 #include <QElapsedTimer>
@@ -211,16 +219,47 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
         for(int i=0;i<100 && !done;++i) wait(30);
         return done && !lib.sharedImportBusy() && (success==!importedId.isEmpty()) && !message.isEmpty();
     };
-    // Dropping a recognized ZIP must stop at memory review before starting a job.
-    if(!call(entry,"showEntry") || !click("packEntryLocal")) return 251;
-    entry->setProperty("automaticDrop",true);
-    if(!archive(zip) || !waitPreview()) return 251;
-    for(int i=0;i<50 && stage()!="memory";++i) wait(15);
-    if(stage()!="memory" || lib.sharedImportBusy() || lib.total()!=2 ||
-       submit->property("text").toString()!=QStringLiteral("Подтвердить")) return 252;
+    // Native Qt drop of recognized archives must keep the preview until an explicit click.
+    const auto secondZip=tmp.filePath("second-share.zip");
+    if(!QFile::copy(zip,secondZip)) return 251;
+    window->setProperty("currentPage",QStringLiteral("library"));
+    page->setProperty("edition",0);
+    wait(170);
+    const auto dropArchives=[&](const QList<QUrl> &files) {
+        auto *area=window->findChild<QQuickItem *>("libraryArchiveDropArea");
+        if(!area || !area->isVisible() || !area->isEnabled()) return false;
+        QMimeData mime;
+        mime.setUrls(files);
+        const auto point=area->mapToScene(QPointF(area->width()/2,area->height()/2)).toPoint();
+        QDragEnterEvent drag(point,Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+        QCoreApplication::sendEvent(window,&drag);
+        if(!drag.isAccepted()) return false;
+        QDropEvent drop(point,Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+        QCoreApplication::sendEvent(window,&drop);
+        return drop.isAccepted();
+    };
+    const auto url=QUrl::fromLocalFile(zip);
+    if(!dropArchives({url}) || !waitPreview()) return 251;
+    wait(230);
+    if(stage()!="file" || !submit->property("enabled").toBool() ||
+       !entry->property("archivePreview").toMap().contains("fingerprint") ||
+       lib.sharedImportBusy() || !lib.archiveImportRows().isEmpty() || lib.total()!=2 ||
+       !call(entry,"submit") || lib.sharedImportBusy() || lib.total()!=2 ||
+       !call(submit,"clicked") || stage()!="memory" || lib.sharedImportBusy()) return 252;
     if(!call(entry,"goBack") || stage()!="file") return 253;
     wait(180);
-    if(stage()!="file" || lib.sharedImportBusy() || !call(entry,"close")) return 253;
+    if(stage()!="file" || !click("packEntryCancel")) return 253;
+    wait(150);
+    if(!dropArchives({url,QUrl::fromLocalFile(secondZip)}) || !waitPreview()) return 254;
+    wait(170);
+    if(stage()!="file" || !entry->property("visible").toBool() ||
+       window->property("droppedArchiveQueue").value<QJSValue>().property("length").toInt()!=1) return 255;
+    QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+    QCoreApplication::sendEvent(window,&escape);
+    wait(170);
+    if(entry->property("visible").toBool() || lib.sharedImportBusy() || lib.total()!=2 ||
+       !lib.archiveImportRows().isEmpty() || !window->property("droppedArchiveReportReady").toBool() ||
+       window->property("droppedArchiveUnprocessed").toInt()!=2) return 256;
     for(int theme=0;theme<5;++theme) {
         window->setProperty("currentTheme",theme);
         if(!begin(zip)) return 184;
@@ -857,6 +896,138 @@ inline int checkPackPreview(QQuickWindow *window, Library &lib) {
     if(deletion.packRemovalBusy() || !deletion.previewPack(deleteId).isEmpty() ||
        QFileInfo::exists(deleteRoot) || readExternal(QDir(neighbor).filePath("game/saves/sample/level.dat"))!="fixture" ||
        !deletion.installationOperations().isEmpty()) return 243;
+
+    // Five real local ZIP drops: one automatic inspection failure and one failure after approval.
+    window->setProperty("currentPage",QStringLiteral("library"));
+    page->setProperty("edition",0);
+    wait(100);
+    const int batchBefore=lib.total();
+    QSet<QString> previousBatchIds;
+    for(int row=0; row<lib.count(); ++row)
+        previousBatchIds.insert(lib.data(lib.index(row),Library::PackId).toString());
+    QStringList batchFiles;
+    QList<QUrl> batchUrls;
+    for(int i=1;i<=5;++i) {
+        const auto candidate=tmp.filePath(QStringLiteral("batch-%1.zip").arg(i));
+        if(!QFile::copy(i==2?corrupted:zip,candidate)) return 801;
+        batchFiles<<candidate;
+        batchUrls<<QUrl::fromLocalFile(candidate);
+    }
+    batchUrls.insert(1,batchUrls.front()); // same source is queued once
+    if(!dropArchives(batchUrls)) return 802;
+    const auto batchReview=[&](int pos,bool ready) {
+        QElapsedTimer clock; clock.start();
+        while(clock.elapsed()<2500) {
+            auto *position=entry->findChild<QObject *>("packEntryBatchPosition");
+            const auto open=entry->property("visible").toBool() && stage()=="file" &&
+                entry->property("manifestFile").toUrl()==QUrl::fromLocalFile(batchFiles[pos-1]) &&
+                entry->property("droppedBatchSize").toInt()==5 &&
+                entry->property("droppedBatchPosition").toInt()==pos &&
+                position && position->property("visible").toBool() && !lib.archiveInspectBusy();
+            if(open && submit->property("enabled").toBool()==ready &&
+               (ready || !entry->property("notice").toString().isEmpty())) return true;
+            wait(15);
+        }
+        std::fprintf(stderr,"Batch review failed: position=%d path=%s size=%d text=%s\n",pos,
+                     qPrintable(entry->property("manifestFile").toUrl().toLocalFile()),
+                     entry->property("droppedBatchSize").toInt(),qPrintable(entry->property("notice").toString()));
+        return false;
+    };
+    const auto approveBatchFile=[&](int position,bool success) {
+        done=false;
+        entry->setProperty("packName",QStringLiteral("Queue confirmed %1").arg(position));
+        return confirmImport(4096) && finish(success);
+    };
+    if(!batchReview(1,true) || lib.total()!=batchBefore || !approveBatchFile(1,true) ||
+       !batchReview(3,true)) return 803;
+    {
+        const auto sameTimestamp=QFileInfo(batchFiles[2]).lastModified();
+        QFile altered(batchFiles[2]);
+        if(!altered.open(QIODevice::ReadWrite) || !altered.seek(12) || altered.write("X",1)!=1 ||
+           !altered.flush() || !altered.setFileTime(sameTimestamp,QFileDevice::FileModificationTime)) return 804;
+    }
+    if(!approveBatchFile(3,false) || !batchReview(4,true) || lib.total()!=batchBefore+1 ||
+       !approveBatchFile(4,true) || !batchReview(5,true) || lib.total()!=batchBefore+2 ||
+       !approveBatchFile(5,true)) return 805;
+    for(int i=0;i<100 && window->property("droppedBatchActive").toBool();++i) wait(15);
+    if(window->property("droppedBatchActive").toBool() || lib.total()!=batchBefore+3 ||
+       window->property("droppedArchiveImported").toInt()!=3 || window->property("droppedArchiveFailed").toInt()!=2 ||
+       window->property("droppedArchiveSkipped").toInt()!=0 || entry->property("visible").toBool() ||
+       !lib.archiveImportRows().isEmpty()) return 806;
+    wait(240); // Wait for the import modal to finish its exit transition.
+    auto *report=window->findChild<QObject *>("archiveBatchReport");
+    auto *reportList=window->findChild<QObject *>("archiveBatchReportList");
+    auto *reportButton=window->findChild<QQuickItem *>("archiveBatchReportButton");
+    if(!report || !reportList || !reportButton || !reportButton->isVisible()) {
+        std::fprintf(stderr,"Import report controls: dialog=%d list=%d button=%d visible=%d ready=%d\n",
+            bool(report),bool(reportList),bool(reportButton),reportButton&&reportButton->isVisible(),
+            window->property("droppedArchiveReportReady").toBool());
+        return 810;
+    }
+    const auto at=reportButton->mapToScene(reportButton->boundingRect().center());
+    if(!QRectF(0,0,window->width(),window->height()).contains(at)) {
+        std::fprintf(stderr,"Import report button outside the window: %g,%g.\n",at.x(),at.y());
+        return 810;
+    }
+    const auto global=QPointF(window->mapToGlobal(at.toPoint()));
+    qt_handleMouseEvent(window,at,global,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,22000);
+    wait(90);
+    qt_handleMouseEvent(window,at,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,22001);
+    qt_handleMouseEvent(window,at,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,22002);
+    wait(160);
+    if(!report->property("visible").toBool() || reportList->property("count").toInt()!=2) {
+        std::fprintf(stderr,"Import report after click: visible=%d count=%d.\n",
+            report->property("visible").toBool(),reportList->property("count").toInt());
+        return 810;
+    }
+    auto *reportContent=reportList->property("contentItem").value<QQuickItem *>();
+    QSet<QString> reported;
+    if(!reportContent) return 811;
+    for(const auto *row:reportContent->childItems()) {
+        const auto name=row->property("archiveName").toString();
+        if(name.isEmpty()) continue;
+        const bool failed=row->property("failure").toBool();
+        if((name!="batch-2.zip" && name!="batch-3.zip") || !failed || row->property("message").toString().isEmpty() ||
+           (name=="batch-3.zip" && !row->property("message").toString().contains(QStringLiteral("после предпросмотра")))) return 811;
+        reported.insert(name);
+    }
+    if(reported.size()!=2 || !call(report,"close")) return 811;
+    std::fputs("Import results: footer action lists the exact skipped and failed archives and the failure reason.\n",stderr);
+    QHash<QString,QString> batchCovers;
+    for(int row=0; row<lib.count(); ++row) {
+        const auto idx=lib.index(row);
+        const auto id=lib.data(idx,Library::PackId).toString();
+        if(!previousBatchIds.contains(id)) batchCovers.insert(id,lib.data(idx,Library::Cover).toString());
+    }
+    Library reopenedBatch;
+    if(batchCovers.size()!=3 || !reopenedBatch.setOwnedPath(tmp.filePath("catalog.json"))) return 807;
+    for(auto it=batchCovers.cbegin();it!=batchCovers.cend();++it)
+        if(it.value().isEmpty() || reopenedBatch.previewPack(it.key()).value("cover").toString()!=it.value()) return 807;
+
+    QTemporaryDir artworkLab;
+    const auto artworkPath=artworkLab.filePath("catalog.json");
+    Library artwork;
+    if(!artworkLab.isValid() || !artwork.setOwnedPath(artworkPath)) return 808;
+    QHash<QString,QString> choices;
+    QSet<QString> distinct;
+    for(int i=0;i<10;++i) {
+        const auto id=artwork.addPreviewPack(QStringLiteral("Artwork %1").arg(i),"1.21.1","Vanilla",{},{},false);
+        const auto cover=artwork.previewPack(id).value("cover").toString();
+        if(id.isEmpty() || cover.isEmpty() || distinct.contains(cover)) return 808;
+        choices.insert(id,cover);
+        distinct.insert(cover);
+    }
+    const auto adjusted=choices.constBegin().key();
+    const auto chosen=choices.value(adjusted)=="islands"?QStringLiteral("cherry"):QStringLiteral("islands");
+    if(!artwork.coverPreview(adjusted,chosen)) return 809;
+    choices[adjusted]=chosen;
+    if(artwork.addPreviewPack("After manual choice","1.21.1","Vanilla",{},{},false).isEmpty()) return 809;
+    Library reopenedArtwork;
+    if(!reopenedArtwork.setOwnedPath(artworkPath)) return 809;
+    for(auto it=choices.cbegin();it!=choices.cend();++it)
+        if(reopenedArtwork.previewPack(it.key()).value("cover").toString()!=it.value()) return 809;
+    std::fputs("Built-in covers: 10 distinct defaults; batch assignments persist on reload and explicit choice survives new imports.\n",stderr);
+    std::fputs("Five ZIP drop: duplicate ignored; every valid pack still required review and RAM approval; 3 imported, 1 skipped, 1 failed.\n",stderr);
 
     std::fprintf(stderr,"CurseForge checklist: required IDs, safe project URL construction, filter, scope, corrupt data protection, native clipboard untouched.\n");
     std::fprintf(stderr,"Archive preview: verified metadata before publication, read-only on cancel, changed same-length archive refused.\n");

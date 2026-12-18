@@ -42,10 +42,30 @@ inline bool validSource(const QJsonObject &o) {
         id.match(o.value("Version").toString()).hasMatch() &&
         hash.match(o.value("Sha512").toString()).hasMatch();
 }
+#ifdef Q_OS_WIN
+// Keep Win32 paths consistent with Qt's extended-length file I/O.
+inline std::wstring win32FilePath(const QString &path) {
+    const auto slash=QDir::fromNativeSeparators(path);
+    const auto native=QDir::toNativeSeparators(slash);
+    if(native.size()<248) return native.toStdWString();
+    if(QDir::cleanPath(slash)!=slash || !plain(slash)) return {};
+    const bool unc=slash.startsWith("//");
+    static const QRegularExpression drive(QStringLiteral("\\A[A-Za-z]:/"));
+    if(!unc && !drive.match(slash).hasMatch()) return {};
+    const auto parts=slash.mid(unc?2:3).split('/');
+    if(unc && parts.size()<2) return {};
+    for(const auto &part:parts)
+        if(part.isEmpty() || part.endsWith('.') || part.endsWith(' ') ||
+           part.contains(':') || part.contains('?') || part.contains('*')) return {};
+    return (unc?QStringLiteral("\\\\?\\UNC\\")+native.mid(2):
+                QStringLiteral("\\\\?\\")+native).toStdWString();
+}
+#endif
 inline bool redirected(const QFileInfo &info) {
     if(info.isSymLink() || info.isJunction()) return true;
 #ifdef Q_OS_WIN
-    const auto native=QDir::toNativeSeparators(info.absoluteFilePath()).toStdWString();
+    const auto native=win32FilePath(info.absoluteFilePath());
+    if(native.empty()) return true;
     const auto attrs=GetFileAttributesW(native.c_str());
     return attrs!=INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT);
 #else
@@ -127,9 +147,9 @@ inline QString suggestedManifestName(QString name) {
 }
 inline bool publishNewLocalFile(const QString &staged,const QString &target) {
 #ifdef Q_OS_WIN
-    const auto from=QDir::toNativeSeparators(staged).toStdWString();
-    const auto to=QDir::toNativeSeparators(target).toStdWString();
-    return MoveFileExW(from.c_str(),to.c_str(),0);
+    const auto from=win32FilePath(staged);
+    const auto to=win32FilePath(target);
+    return !from.empty() && !to.empty() && MoveFileExW(from.c_str(),to.c_str(),0);
 #else
     const auto from=QFile::encodeName(staged);
     const auto to=QFile::encodeName(target);

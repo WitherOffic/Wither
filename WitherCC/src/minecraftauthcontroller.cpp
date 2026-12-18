@@ -114,7 +114,9 @@ void MinecraftAuthController::clearProfileSkin() {
     skinTask_.reset();
     profileSkin_.clear();
     skinOwner_.clear();
+    skinNickname_.clear();
     skinDescriptor_.reset();
+    skinMetadataPresent_=false;
 }
 void MinecraftAuthController::refreshProfileSkin() {
     if(!current() || (!skinSource_ && !accountSkinSource_)) {
@@ -123,26 +125,30 @@ void MinecraftAuthController::refreshProfileSkin() {
     }
     const auto owner=identity_->id;
     const auto skin=identity_->skin;
+    const bool metadata=identity_->skinMetadataPresent;
     const auto nickname=identity_->name;
-    if(skinOwner_==owner && skinDescriptor_==skin && (!profileSkin_.isEmpty() || skinTask_)) return;
+    if(skinOwner_==owner && skinNickname_==nickname && skinMetadataPresent_==metadata && skinDescriptor_==skin && (!profileSkin_.isEmpty() || skinTask_)) return;
     clearProfileSkin();
     skinOwner_=owner;
+    skinNickname_=nickname;
     skinDescriptor_=skin;
+    skinMetadataPresent_=metadata;
     auto task=skinTask_=std::make_shared<ContentTransfer>();
     auto *watcher=new QFutureWatcher<QVariantMap>(this);
-    connect(watcher,&QFutureWatcher<QVariantMap>::finished,this,[this,watcher,task,owner,skin,nickname]{
+    connect(watcher,&QFutureWatcher<QVariantMap>::finished,this,[this,watcher,task,owner,skin,nickname,metadata]{
         const auto result=watcher->result();
         watcher->deleteLater();
         if(skinTask_!=task || task->cancelled()) return;
         skinTask_.reset();
-        if(!current() || identity_->id!=owner || identity_->name!=nickname || identity_->skin!=skin || result.isEmpty()) return;
+        if(!current() || identity_->id!=owner || identity_->name!=nickname || identity_->skin!=skin || identity_->skinMetadataPresent!=metadata || result.isEmpty()) return;
         profileSkin_=result;
         emit changed();
     });
-    watcher->setFuture(QtConcurrent::run([skin,task,owner,nickname,source=skinSource_,fallback=accountSkinSource_]{
+    watcher->setFuture(QtConcurrent::run([skin,task,owner,nickname,metadata,source=skinSource_,fallback=accountSkinSource_]{
         if(task->cancelled()) return QVariantMap{};
         auto portrait=skin && source ? source(skin->texture,skin->slim,*task) : QVariantMap{};
-        if(portrait.isEmpty() && !task->cancelled() && fallback)
+        // Never replace a known ACTIVE account texture with a potentially stale session portrait.
+        if(!metadata && !skin && !task->cancelled() && fallback)
             portrait=fallback(owner,nickname,*task);
         return task->cancelled()?QVariantMap{}:portrait;
     }));
@@ -168,6 +174,7 @@ bool MinecraftAuthController::uploadProfileSkin(const QString &sourcePngBase64,b
         skinUploadNotice_=result.notice;
         if(result.ok) {
             identity_->skin=result.skin;
+            identity_->skinMetadataPresent=true;
             refreshProfileSkin();
             emit changed();
         }

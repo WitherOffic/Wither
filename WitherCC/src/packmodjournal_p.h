@@ -33,4 +33,14 @@ bool write(const QString &stage, const QString &pack, const QJsonArray &entries,
 bool interrupted(const QString &instance, const QString &ownStage = {});
 bool lockNow(QLockFile &lock, const QString &path);
 bool renameNew(QFile &file, const QString &target, const QString &sourcePath = {});
+// Removal journals require an atomic no-overwrite move, not the two-step
+// hard link used by the installation transaction on POSIX.
+QString removalDirectoryId(const QString &path);
+bool moveRemovalFile(QFile &file,const QString &source,const QString &target,bool *moved=nullptr);
+bool openCleanupFile(QFile &file,const QString &path,bool movable);
+bool cleanupFileWritable(const QFile &file);
+bool eraseCleanupFile(QFile &file,const QString &path,const QString &parentId);
+bool eraseCleanupFolder(const QString &path,const QString &id,const QString &parentId);
+bool syncCleanupFolder(const QString &path,const QString &id);
+bool discardRemovalMarker(QFile &file,const QString &path);
 }

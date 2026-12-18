@@ -2,6 +2,7 @@
 #include "packmodbackup_p.h"
 #include "packmodinventory_p.h"
 #include "packmodstaging_p.h"
+#include "plainfabricupdate_p.h"
 #include <QDirIterator>
 #include <QTemporaryDir>
 #include <vector>
@@ -271,7 +272,16 @@ QVariantMap review(const Scan &scan, const QStringList &projects, Ticket &out) {
         if (found->enabled) changes.insert(project,next);
         rows.append(display(*found));
     }
-    if (!changes.isEmpty() && !scan->unknownActive.isEmpty()) return failure("unidentified",scan->unknownActive.first());
+    if (!changes.isEmpty() && !scan->unknownActive.isEmpty()) {
+        if(scan->scope.loader!="fabric") return failure("unidentified",scan->unknownActive.first());
+        const auto instance=PackFiles::ensureFolder(scan->scope.root,scan->scope.pack,false);
+        if(instance.isEmpty()) return failure("inventory");
+        for(const auto &name:scan->unknownActive) {
+            QFile f;
+            if(!Journal::openRegular(f,QDir(instance+"/game/mods").filePath(name),false) ||
+               !PlainFabricUpdate::read(f)) return failure("unidentified",name);
+        }
+    }
     const auto problems = dependencyProblems(scan->known,changes);
     if (problems.isEmpty()) {
         plan->projects = projects;
@@ -504,6 +514,30 @@ class Transaction {
         if (auto error = check(); !error.isEmpty()) return error;
         if (restore && !sameReceipt(*restore,receipt)) return "receipt";
         if (!unchanged(false)) return "changed";
+        QMap<QString,PlainFabricUpdate::Mod> localBefore, localAfter;
+        QSet<QString> updatedFiles;
+        bool localCheck=false;
+        if(plan.scan->scope.loader=="fabric" && !plan.scan->unknownActive.isEmpty()) {
+            for(const auto &project:plan.projects)
+                localCheck |= plan.scan->known.value(project).enabled;
+        }
+        // Verify local descriptors against the already witnessed inventory.
+        // On Windows a staged file uses a non-shareable handle; parse that handle directly.
+        if(localCheck) {
+            for(auto it=plan.scan->files.cbegin();it!=plan.scan->files.cend();++it) {
+                if(it.key().endsWith(".disabled",Qt::CaseInsensitive)) continue;
+                if(task.cancelled()) return "cancelled";
+                result.file=it.key();
+                QFile f;
+                if(!Journal::openRegular(f,QDir(mods).filePath(it.key()),false) ||
+                   !Staging::digestMatches(f,ModrinthContent::Asset{it.key(),{},f.size(),it.value()},task))
+                    return task.cancelled()?"cancelled":"changed";
+                const auto mod=PlainFabricUpdate::read(f);
+                if(!mod) return "unidentified";
+                localBefore.insert(it.key(),*mod);
+            }
+            localAfter=localBefore;
+        }
         for (const auto &project : plan.projects) {
             const auto &mod = plan.scan->known.constFind(project).value();
             result.file = mod.file;
@@ -514,9 +548,19 @@ class Transaction {
             const auto failure = Staging::prepare(move->replacement,download,task,plan.bytes,downloaded,expanded,
                                                   restore ? &move->localCopy : nullptr,cacheProfile);
             if (!failure.isEmpty()) return failure;
+            if(localCheck && mod.enabled) {
+                const auto verified=PlainFabricUpdate::read(move->replacement.file);
+                if(!verified) { result.file=mod.target(); return "unidentified"; }
+                localAfter.insert(mod.file,*verified);
+                updatedFiles.insert(mod.file);
+            }
         }
         if (auto error = check(); !error.isEmpty()) return error;
         if (!unchanged(false)) return "changed";
+        if(localCheck) {
+            const auto blocker=PlainFabricUpdate::validate(localBefore,localAfter,updatedFiles);
+            if(!blocker.isEmpty()) { result.file=blocker; return "unidentified"; }
+        }
         // Acquire and verify every original before touching the first one.
         for (const auto &move : changes) {
             result.file = move->mod.file;

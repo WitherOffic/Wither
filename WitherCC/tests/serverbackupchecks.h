@@ -116,7 +116,10 @@ inline int run(const QTemporaryDir &tmp) {
                  ctl.saveRunningWorld(id,runId)["code"]=="busy" && wait("complete"));
     BACKUP_CHECK(trace()==full && captures==1 && verify(state(),"snapshot") && verify(prior,"original") && archives().size()==2);
     BACKUP_CHECK(scenario("off") && run() && wait("already-disabled") && trace()=="save-off\n" && captures==1);
-    BACKUP_CHECK(scenario("fail") && run() && wait("failed") && trace()==full && captures==1);
+    const bool flushFailed=scenario("fail") && run() && wait("failed");
+    if(!flushFailed || trace()!=full || captures!=1)
+        qWarning() << "flush failure trace:" << trace() << "expected:" << full << "captures:" << captures.load();
+    BACKUP_CHECK(flushFailed && trace()==full && captures==1);
     for(const auto &value:{"error","alias","bad-meta"}) {
         BACKUP_CHECK(scenario(value) && run() && wait("failed") && trace()==full && archives().size()==2);
     }

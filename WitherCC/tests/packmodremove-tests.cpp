@@ -1,5 +1,8 @@
 #include "installedmodfixture.h"
 #include "../src/packmodremove.h"
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+#include <unistd.h>
+#endif
 
 namespace {
 const QString rootJar = "renamed.jar", baseJar = "base.jar", sideJar = "side.jar.disabled";
@@ -206,6 +209,18 @@ int failures() {
         CHECK(f.check() && put(f.instance+"/.withercc-mod-cleanup.json","pending"));
         CHECK(f.execute().code == "interrupted" && !f.check() && f.originals());
     }
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    {
+        Removal f;
+        CHECK(f.check());
+        const auto live = QFile::encodeName(f.mods+"/"+rootJar);
+        const auto copy = f.root.filePath("outside.jar");
+        CHECK(::link(live.constData(),QFile::encodeName(copy).constData()) == 0);
+        const auto r=f.execute();
+        CHECK(!r.ok() && r.removed==0 && r.rollbackFailed.isEmpty() && f.originals() &&
+              f.clean() && readFile(copy)==data(a));
+    }
+#endif
     std::puts("OK lost scope and editability, stale plans, new dependency, SHA and identity mismatch, cancellation after each move, exception, locks, foreign collisions and retry");
     return 0;
 }
@@ -260,11 +275,175 @@ int recoverRemoval(const QString &exe = {}) {
                               "OK provisional removal reversed by Wither startup on isolated portable data");
     return 0;
 }
+PackModRemove::RestoreTicket restorePlan(Removal &f,const QString &backup,QVariantMap *details=nullptr) {
+    PackModRemove::RestoreTicket ticket;
+    ContentTransfer inspect;
+    const auto report=PackModRemove::reviewRestore(f.scope,backup,f.metadata,inspect,ticket);
+    if(details) *details=report;
+    if(!report.value("verified").toBool()) ticket.reset();
+    return ticket;
+}
+
+bool removalBackupIntact(const QString &path) {
+    return QFileInfo::exists(path+"/removed.json") &&
+        readFile(path+"/originals/"+rootJar)==data(a) &&
+        readFile(path+"/originals/"+baseJar)==data(b) &&
+        readFile(path+"/originals/"+sideJar)==data(c);
+}
+
+int restoreChecks() {
+    {
+        Removal f;
+        const auto world=f.instance+"/game/world-marker.txt";
+        CHECK(put(world,"untouched-world") && f.check());
+        const auto removed=f.execute();
+        CHECK(removed.ok() && removalBackupIntact(removed.backupPath));
+        const auto listed=PackModRemove::backups(f.scope).value("rows").toList();
+        CHECK(listed.size()==1 && listed.first().toMap().value("backupPath").toString()==removed.backupPath);
+        const auto approved=restorePlan(f,removed.backupPath);
+        CHECK(approved);
+        ContentTransfer task;
+        const auto restored=PackModRemove::restore(approved,f.scope,f.metadata,task,f.editable);
+        if(!restored.ok()) std::fprintf(stderr,"restore failed: %s %s\n",qPrintable(restored.code),qPrintable(restored.file));
+        CHECK(restored.ok() && restored.restored==3 && f.originals() && restored.recoveryPath.isEmpty());
+        CHECK(removalBackupIntact(removed.backupPath) && readFile(world)=="untouched-world" && f.downloads==0);
+        QVariantMap duplicate;
+        CHECK(!restorePlan(f,removed.backupPath,&duplicate) && duplicate.value("error")=="collision");
+    }
+    {
+        Removal f;
+        CHECK(f.check());
+        const auto removed=f.execute();
+        CHECK(removed.ok());
+        auto approved=restorePlan(f,removed.backupPath);
+        CHECK(approved && put(f.mods+"/"+baseJar,"foreign"));
+        ContentTransfer task;
+        CHECK(PackModRemove::restore(approved,f.scope,f.metadata,task,f.editable).code=="collision");
+        CHECK(readFile(f.mods+"/"+baseJar)=="foreign" && !QFileInfo::exists(f.mods+"/"+rootJar) &&
+            removalBackupIntact(removed.backupPath));
+    }
+    {
+        Removal f;
+        CHECK(f.check());
+        const auto removed=f.execute();
+        CHECK(removed.ok());
+        auto approved=restorePlan(f,removed.backupPath);
+        CHECK(approved);
+        ContentTransfer task;
+        const auto result=PackModRemove::restore(approved,f.scope,f.metadata,task,f.editable,
+            [&](const QString &,int n){ if(n==2) task.cancel(); });
+        CHECK(result.code=="cancelled" && result.rollbackFailed.isEmpty() && result.recoveryPath.isEmpty());
+        CHECK(QDir(f.mods).entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden).isEmpty() &&
+            removalBackupIntact(removed.backupPath));
+    }
+    {
+        Removal f;
+        CHECK(f.check());
+        const auto removed=f.execute();
+        CHECK(removed.ok());
+        auto approved=restorePlan(f,removed.backupPath);
+        QFile changed(removed.backupPath+"/originals/"+rootJar);
+        CHECK(approved && changed.open(QIODevice::WriteOnly|QIODevice::Truncate) && changed.write("modified")==8);
+        changed.close();
+        ContentTransfer task;
+        CHECK(!PackModRemove::restore(approved,f.scope,f.metadata,task,f.editable).ok());
+        CHECK(readFile(removed.backupPath+"/originals/"+rootJar)=="modified" &&
+            !QFileInfo::exists(f.mods+"/"+rootJar) && !QFileInfo::exists(f.mods+"/"+baseJar));
+    }
+    {
+        Removal f;
+        CHECK(f.check());
+        const auto removed=f.execute();
+        CHECK(removed.ok());
+        auto approved=restorePlan(f,removed.backupPath);
+        CHECK(approved);
+        ContentTransfer task;
+        bool inserted=false;
+        const auto result=PackModRemove::restore(approved,f.scope,f.metadata,task,f.editable,
+            [&](const QString &,int n){ if(n==1) inserted=put(f.mods+"/"+baseJar,"late-foreign"); });
+        CHECK(inserted && result.code=="collision" && result.rollbackFailed.isEmpty() &&
+            result.recoveryPath.isEmpty() && readFile(f.mods+"/"+baseJar)=="late-foreign" &&
+            !QFileInfo::exists(f.mods+"/"+rootJar) && !QFileInfo::exists(f.mods+"/"+sideJar) &&
+            removalBackupIntact(removed.backupPath));
+    }
+    {
+        Removal f, other;
+        CHECK(f.check());
+        const auto removed=f.execute();
+        CHECK(removed.ok());
+        QVariantMap denied;
+        CHECK(!restorePlan(other,removed.backupPath,&denied) && denied.value("error")=="receipt" &&
+            other.originals() && removalBackupIntact(removed.backupPath));
+    }
+    std::puts("OK restore exact backup, preserve worlds, conflicts before and during restore, cancellation, tamper, isolated packs");
+    return 0;
+}
+
+int crashRestore(int n) {
+    Removal f(QDir::current().filePath("crash-XXXXXX"));
+    if(!f.check()) return 62;
+    const auto removed=f.execute();
+    if(!removed.ok()) return 64;
+    const auto ticket=restorePlan(f,removed.backupPath);
+    if(!ticket) return 65;
+    ContentTransfer task;
+    PackModRemove::restore(ticket,f.scope,f.metadata,task,f.editable,[&](const QString &,int i){
+        if(i==n) std::_Exit(86);
+    });
+    return 63;
+}
+
+int recoverRestore(const QString &exe = {}) {
+    for(int count: {1,2,3}) {
+        QTemporaryDir parent;
+        CHECK(parent.isValid());
+        QProcess child;
+        child.setWorkingDirectory(parent.path());
+        child.start(QCoreApplication::applicationFilePath(),{"--crash-restore",QString::number(count)});
+        CHECK(child.waitForFinished(15000) && child.exitCode()==86);
+        const auto dirs=QDir(parent.path()).entryList({"crash-*"},QDir::Dirs);
+        CHECK(dirs.size()==1);
+        const auto root=parent.filePath(dirs.first()), instance=root+"/instances/"+pack, mods=instance+"/game/mods";
+        const auto flags=QDir::Dirs|QDir::Hidden;
+        const auto stages=QDir(instance).entryList({".withercc-mod-install-*"},flags);
+        const auto backups=QDir(instance).entryList({".withercc-mod-removal-*"},flags);
+        CHECK(stages.size()==1 && backups.size()==1 && removalBackupIntact(instance+"/"+backups.first()));
+        const auto stage=instance+"/"+stages.first();
+        CHECK(QFileInfo::exists(stage+"/commit.json") && QFileInfo::exists(mods+"/"+rootJar));
+        if(exe.isEmpty()) {
+            const auto outcome=PackModInstall::recover(root,pack);
+            if(!outcome.ok()) std::fprintf(stderr,"restore recovery failed: %s %s\n",qPrintable(outcome.code),qPrintable(outcome.file));
+            CHECK(outcome.code=="rolled-back" && outcome.moved==count);
+        } else {
+            const QJsonObject local{{"Id",pack},{"Name","Restore fixture"},{"Minecraft","1.21.1"},{"Loader","Fabric"}};
+            CHECK(put(root+"/pack-catalog.json",QJsonDocument(QJsonObject{{"version",1},{"packs",QJsonArray{local}}}).toJson()));
+            QProcess app;
+            app.setWorkingDirectory(root);
+            app.start(exe,{"--portable-data",root});
+            CHECK(app.waitForStarted(8000));
+            QElapsedTimer clock;
+            clock.start();
+            while(QFileInfo::exists(stage) && clock.elapsed()<15000 && !app.waitForFinished(50)) {}
+            const bool running=app.state()==QProcess::Running;
+            if(running) { app.kill(); app.waitForFinished(5000); }
+            CHECK(running);
+        }
+        CHECK(!QFileInfo::exists(stage) && removalBackupIntact(instance+"/"+backups.first()));
+        for(const auto &name:all) CHECK(!QFileInfo::exists(mods+"/"+name));
+        CHECK(PackModInstall::recover(root,pack).code=="clean");
+    }
+    std::puts("OK interrupted restore reverts partial or fully published uncommitted copies and keeps backup");
+    return 0;
+}
 }
 
 int main(int argc,char **argv) {
     QCoreApplication app(argc,argv);
     const auto args = app.arguments();
+    if (argc == 3 && args[1] == "--crash-restore") return crashRestore(args[2].toInt());
+    if (argc == 3 && args[1] == "--restore-startup") return recoverRestore(args[2]);
+    if (argc == 2 && args[1] == "--restore-recovery") return recoverRestore();
+    if (argc == 2 && args[1] == "--restore") return restoreChecks();
     if (argc == 3 && args[1] == "--crash") return crash(args[2].toInt());
     if (argc == 3 && args[1] == "--startup") return recoverRemoval(args[2]);
     if (argc == 2 && args[1] == "--recovery") return recoverRemoval();

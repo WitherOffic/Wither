@@ -1082,8 +1082,10 @@ ColumnLayout {
                     Rule {}
                     BackupFields { enabled: !copies.control }
                     Note { text: copies.control ? "Расписание резервных копий пока недоступно." : "0 часов — без расписания. 0 копий — без лимита." }
-                    Note { text: "На работающем сервере нужна служба снимков Windows (VSS). Без доступа к VSS копия пропускается, сервер не перезапускается." }
-                    Toggle { title: "Автозапуск при входе в Windows"; enabled: !copies.control; checked: view.draft.autoStart; onToggled: next => view.draft.autoStart = next }
+                    Note { text: Qt.platform.os === "windows"
+                        ? "Для копии работающего сервера нужна служба снимков Windows (VSS). Если она недоступна, останови сервер перед копированием."
+                        : "Чтобы создать резервную копию, сначала останови сервер." }
+                    Toggle { visible: Qt.platform.os === "windows"; title: "Автозапуск при входе в Windows"; enabled: !copies.control; checked: view.draft.autoStart; onToggled: next => view.draft.autoStart = next }
                     Action { text: "Сохранить"; enabled: !copies.control; highlightedAction: true; Layout.alignment: Qt.AlignRight; onClicked: view.draft.saveBackup() }
                 }
             }
@@ -1121,7 +1123,7 @@ ColumnLayout {
                     Plate {
                         Head { text: "Запуск и перезапуск" }
                     Rule {}
-                        Toggle { enabled: !view.controller; title: "При входе в Windows"; checked: view.draft.autoStart; onToggled: next => view.draft.autoStart = next }
+                        Toggle { visible: Qt.platform.os === "windows"; enabled: !view.controller; title: "При входе в Windows"; checked: view.draft.autoStart; onToggled: next => view.draft.autoStart = next }
                         Toggle { enabled: !view.controller; title: "Перезапуск после сбоя"; checked: view.draft.restartOnCrash; onToggled: next => view.draft.restartOnCrash = next }
                         RowLayout {
                             NumberField { enabled: !view.controller; title: "Задержка после сбоя, с"; value: view.draft.crashDelay; onEdited: next => view.draft.crashDelay = next }
@@ -1335,7 +1337,8 @@ ColumnLayout {
                 AppRow { glyph: "Layers"; title: "Активная тема"; description: view.themeNames[view.currentTheme]; AppBadge { text: "Применена"; success: true } }
                 AppRow { glyph: "Settings"; title: "Анимации"
                     AppSelect {
-                        Layout.fillWidth: false; model: ["Как в Windows", "Всегда", "Меньше движения"]
+                        Layout.fillWidth: false; model: [Qt.platform.os === "windows" ? "Как в Windows" : "По умолчанию",
+                            "Всегда", "Меньше движения"]
                         enabled: !!view.preferences; currentIndex: view.preferences?.committed.motion || 0; Accessible.name: "Анимации"
                         onActivated: index => { if (!view.preferences.setAppearance("motion",index)) currentIndex = view.preferences.committed.motion }
                     }

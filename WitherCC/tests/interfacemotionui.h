@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QHoverEvent>
 #include <QJSValue>
+#include <QQmlEngine>
 #include <QColor>
 #include <QFontInfo>
 #include <QRawFont>
@@ -15,7 +16,9 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTimer>
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <cstdio>
 
 namespace InterfaceMotionUi {
@@ -166,6 +169,235 @@ inline int footer(QQuickWindow *window) {
     std::puts("Footer: centered contents, non-interactive API, three route states in five themes, free space and Windows caption hit testing.");
     return 0;
 }
+// A fixture-only click matrix. Use the actual scene coordinates, including
+// the parent flickable's clip, rather than invoking a button's clicked signal.
+template<class MouseClick,class CheckPack,class Finish>
+inline int packCards(QQuickWindow *window,QQuickItem *library,const QString &id,
+                     const QString &name,MouseClick click,CheckPack pack,Finish finish) {
+    auto *prefs=window->findChild<QObject *>("launcherSettingsState");
+    auto *editor=window->findChild<QObject *>("packDialog");
+    auto *actions=window->findChild<QObject *>("packActions");
+    auto *preview=window->findChild<QObject *>("launcherPreviewDialog");
+    auto *search=window->findChild<QObject *>("librarySearch");
+    if(!prefs || !editor || !actions || !preview || !search || !library) return 270;
+    auto *engine=qmlEngine(editor);
+    if(!engine) return 270;
+    auto stalePagination=std::make_shared<int>(0);
+    QObject::connect(engine,&QQmlEngine::warnings,window,[stalePagination](const QList<QQmlError> &warnings){
+        for(const auto &warning:warnings)
+            if(warning.url().fileName()=="PackContent.qml" && warning.description().contains("currentScope"))
+                ++*stalePagination;
+    });
+    const auto find=[&](const char *name){return visual(library,QString::fromLatin1(name));};
+    const auto isPending=[&](QObject *o){return o->property("visible").toBool();};
+    const auto method=[](QObject *o,const char *name){return QMetaObject::invokeMethod(o,name);};
+    const auto close=[&](QObject *o){return method(o,"close") && settle([&]{return !isPending(o);},750);};
+    const auto windowRect=[&]{return QRectF(QPointF(),QSizeF(window->size()));};
+    const auto scene=[](const QQuickItem *o){return o->mapRectToScene(o->boundingRect());};
+    const auto staged=[&]{return pack(id).value("stage").toInt();};
+    const auto showCard=[&] {
+        method(library,"forceLayout");
+        method(library,"positionViewAtEnd");
+        for(int i=0;i<8;++i) {
+            wait(25);
+            const auto card=find("libraryPackCardSurface");
+            if(!card || card->property("text").toString()!=name) continue;
+            const auto control=find("libraryPackCardPrimary");
+            if(control && scene(library).intersected(windowRect()).contains(scene(control).center())) return true;
+            const qreal shift=scene(card).center().y()-scene(library).center().y();
+            library->setProperty("contentY",library->property("contentY").toReal()+shift);
+        }
+        return false;
+    };
+    window->setProperty("previewAutoTick",false);
+    prefs->setProperty("initial",QVariantMap{{"motion",1},{"winter",false},{"language",0}});
+    search->setProperty("text",name);
+    wait(150);
+    if(!showCard()) return 271;
+    bool started=false;
+    const auto primary=find("libraryPackCardPrimary");
+    if(primary) started=click(primary);
+    if(!started || !settle([&]{return staged()!=0;},300) || isPending(editor) || isPending(preview)) return 272;
+    // Stop a preparation with the card's own Cancel button. No files are read
+    // or written: the fixture is Advanced by the caller, not by download.
+    if(!settle([&]{return find("libraryCancelInstall")!=nullptr;}) || !click(find("libraryCancelInstall")) ||
+       staged()==0 || !finish() || !pack(id).value("prepared").toBool()) return 273;
+    int checked=0;
+    for(const QSize size:{QSize(800,530),QSize(1180,720)}) {
+        window->resize(size);
+        for(int theme=0;theme<5;++theme) {
+            const bool english=theme%2;
+            window->setProperty("currentTheme",theme);
+            prefs->setProperty("initial",QVariantMap{{"motion",1},{"winter",false},{"language",int(english)}});
+            for(int mode=0;mode<3;++mode) {
+                if(!library->setProperty("atlasMode",mode) || !showCard()) return 274;
+                QQuickItem *const tile=find("libraryPackCardSurface");
+                const auto play=find("libraryPackCardPrimary");
+                const auto gear=find("atlasPackSettings");
+                const auto trash=find("atlasPackTrash");
+                if(!tile || !play || !gear || !trash) return 275;
+                auto *title=find("libraryPackCardTitle");
+                auto *hint=tile->property("fullTitleHint").value<QObject *>();
+                if(!title || !hint || title->property("text").toString()!=name || hint->property("text").toString()!=name ||
+                   title->property("lineCount").toInt()>2) return 276;
+                const auto tileRect=scene(tile).adjusted(-.65,-.65,.65,.65);
+                const auto p=scene(play),g=scene(gear),t=scene(trash);
+                const auto expected=english ? QStringLiteral("Play") : QStringLiteral("Играть");
+                const bool valid=tileRect.contains(p) && tileRect.contains(g) && tileRect.contains(t) &&
+                    !p.intersects(g) && !p.intersects(t) && !g.intersects(t) &&
+                    g.width()>=31.5 && t.width()>=31.5 && p.height()>=31.5 &&
+                    play->property("label").toString()==expected &&
+                    (mode!=0 || play->property("circle").toBool());
+                if(!valid) {
+                    std::fprintf(stderr,"Card geometry/action label %dx%d theme=%d mode=%d tile=[%.1f,%.1f,%.1f,%.1f] actions=[%.1f,%.1f,%.1f].\n",
+                        size.width(),size.height(),theme,mode,tileRect.x(),tileRect.y(),tileRect.width(),tileRect.height(),
+                        p.width(),g.width(),t.width());
+                    return 277;
+                }
+                if(!click(play) || !settle([&]{return isPending(preview);},500) ||
+                   preview->property("title").toString()!=expected || isPending(editor) || isPending(actions) ||
+                   !close(preview)) return 278;
+                if(!click(gear) || !settle([&]{return isPending(editor);},500) ||
+                   editor->property("packId").toString()!=id ||
+                   editor->property("mode").toString()!="settings" || isPending(actions) || !close(editor)) return 279;
+                if(!click(trash) || !settle([&]{return isPending(actions);},500) ||
+                   actions->property("packId").toString()!=id || actions->property("mode").toString()!="remove" ||
+                   isPending(editor) || pack(id).value("id").toString()!=id || !close(actions)) return 280;
+                ++checked;
+            }
+        }
+    }
+    if(*stalePagination!=0) {
+        std::fprintf(stderr,"Modrinth callbacks escaped the settings dialog: %d.\n",*stalePagination);
+        return 281;
+    }
+    std::fprintf(stdout,"Card actions: %d layouts, %d mouse clicks; RU/EN, long title, install/cancel, Play preview, settings and delete confirmation on the intended card. No game launch or deletion.\n",checked,checked*3+2);
+    return 0;
+}
+// Exercise the real viewport with dense fixture data, including actual Qt
+// mouse dispatch and the outgoing-scene snapshot. No download or game starts.
+template<class MouseClick>
+inline int denseWorkspace(QQuickWindow *window, QObject *library, MouseClick click, const QString &evidence) {
+    auto *motion=window->findChild<QObject *>("workspaceMotion");
+    auto *prefs=window->findChild<QObject *>("launcherSettingsState");
+    auto *creation=window->findChild<QObject *>("packEntry");
+    auto *root=window->contentItem();
+    if(!motion || !prefs || !creation || !library) return 201;
+    const auto current=[&]{return window->property("currentPage").toString();};
+    const auto pending=[&]{return motion->property("pending").toBool();};
+    const auto active=[&]{return motion->property("running").toBool();};
+    const auto pixels=[&]{return motion->property("snapshotPixels").toLongLong();};
+    const auto ticket=[&]{return motion->property("ticket").toInt();};
+    const auto method=[](QObject *o,const char *name){return QMetaObject::invokeMethod(o,name);};
+    const auto label=[&](const char *name){return visual(root,QString::fromLatin1(name));};
+    const auto motionEnabled=[&](int mode){
+        bool ok=false;
+        return QMetaObject::invokeMethod(prefs,"setAppearance",Q_RETURN_ARG(bool,ok),
+            Q_ARG(QString,QStringLiteral("motion")),Q_ARG(QVariant,QVariant(mode))) && ok;
+    };
+    const auto pageIs=[&](const char *name){return current()==QLatin1String(name) && !pending();};
+    const auto waitPage=[&](const char *name){return settle([&]{return pageIs(name);});};
+    const auto clean=[&]{return !active() && !pending() && pixels()==0;};
+    const auto capture=[&](const QString &name){
+        if(evidence.isEmpty()) return true;
+        const auto image=window->grabWindow();
+        return !image.isNull() && image.save(QDir(evidence).filePath(name+".png"));
+    };
+    if(!evidence.isEmpty() && !QDir().mkpath(evidence)) return 202;
+    if(!motionEnabled(1) || current()!="library") return 202;
+    window->setProperty("winter",false);
+    const auto offset=[&] {
+        return library->property("contentY").toReal()-library->property("originY").toReal();
+    };
+    QList<qint64> forward,reverse;
+    int pairs=0, duplicate=0, interrupted=0;
+    for(const QSize size:{QSize(800,530),QSize(1180,720)}) {
+        window->resize(size);
+        for(int theme=0;theme<5;++theme) {
+            window->setProperty("currentTheme",theme);
+            prefs->setProperty("initial",QVariantMap{{"motion",1},{"winter",false},{"language",theme%2}});
+            wait(65);
+            // Qt versions estimate the last GridView row differently while
+            // delegates are being recycled. Test a deep, explicit pixel anchor
+            // here; the separate dense-library test exercises both endpoints.
+            if(!method(library,"forceLayout")) return 204;
+            const auto targetOffset=double(2400+theme*480);
+            library->setProperty("contentY",library->property("originY").toReal()+targetOffset);
+            if(!settle([&]{return std::abs(offset()-targetOffset)<4;},600)) {
+                std::fprintf(stderr,"Could not position QA library: requested=%g actual=%g size=%dx%d theme=%d.\n",
+                    targetOffset,offset(),size.width(),size.height(),theme);
+                return 205;
+            }
+            wait(70);
+            const auto savedOffset=offset();
+            const auto y=library->property("contentY").toReal();
+            const auto origin=library->property("originY").toReal();
+            if(size.width()==1180 && theme==0 && !capture("01-library-256")) return 206;
+            QElapsedTimer latency; latency.start();
+            if(!click("serverModeButton") || !pending()) return 207;
+            const auto savedTicket=ticket();
+            // The input is delivered without an intervening render frame.
+            if(!click("serverModeButton") || !pending() || ticket()!=savedTicket) return 208;
+            ++duplicate;
+            if(!waitPage("server-catalogue") || !active() || pixels()<=0 || pixels()>1500000 ||
+               motion->property("originX").toReal()>=225 || !label("serverCatalogueSearch")) return 209;
+            forward.append(latency.elapsed());
+            if(!settle([&]{const auto phase=motion->property("phase").toReal();return phase>.12 && phase<.95;},1000)) return 210;
+            if(size.width()==1180 && theme==0 && !capture("02-library-to-servers")) return 211;
+            latency.restart();
+            if(!click("gameModeButton") || !waitPage("library") || !active() ||
+               !motion->property("reusedFrame").toBool()) return 212;
+            reverse.append(latency.elapsed());
+            if(!settle([&]{return std::abs(offset()-savedOffset)<=4;},350)) {
+                std::fprintf(stderr,"Library viewport not restored: y=%g -> %g; origin=%g -> %g; theme=%d.\n",
+                    y,library->property("contentY").toReal(),origin,library->property("originY").toReal(),theme);
+                return 213;
+            }
+            if(!settle(clean,1500)) return 214;
+            ++pairs;
+            // Clicking the active tab before the capture is ready cancels a
+            // pending swap. No deferred callback may send the user to servers.
+            if(!click("serverModeButton") || !pending() || !click("gameModeButton") || !clean()) return 215;
+            wait(220);
+            if(current()!="library" || !clean()) return 216;
+            ++interrupted;
+        }
+    }
+    // Real navigation and a control on the destination after the effect.
+    if(!click("serverModeButton") || !waitPage("server-catalogue") || !settle(clean,1500) ||
+       !capture("03-my-servers")) return 217;
+    if(!click("OpenCatalogueServer") || !waitPage("servers") ||
+       !settle([&]{return label("serverDetailHeader")!=nullptr;})) return 218;
+    // The catalogue and detail routes use different sidebar geometry.
+    // Wait for that layout to settle before the next coordinate-based click.
+    wait(120);
+    const bool gameClicked=click("gameModeButton");
+    if(!gameClicked || !waitPage("library") || !settle(clean,1500)) {
+        std::fprintf(stderr,"Return from server detail: mouse=%d page=%s pending=%d active=%d pixels=%lld.\n",
+            gameClicked,qUtf8Printable(current()),pending(),active(),static_cast<long long>(pixels()));
+        return 219;
+    }
+    if(!method(library,"positionViewAtBeginning")) return 220;
+    wait(150);
+    if(!click("NewInstance") || !settle([&]{return creation->property("visible").toBool();},500)) {
+        std::fprintf(stderr,"Create pack button was not reachable after returning to the top of the library.\n");
+        return 221;
+    }
+    if(!method(creation,"close") || !settle([&]{return !creation->property("visible").toBool();},500)) return 222;
+    wait(170);
+    if(!motionEnabled(2) || !click("serverModeButton") || !pageIs("servers") || !clean() ||
+       !click("gameModeButton") || !pageIs("library") || !clean()) return 223;
+    const auto minMax=[](const QList<qint64> &samples) {
+        const auto mm=std::minmax_element(samples.cbegin(),samples.cend());
+        return qMakePair(*mm.first,*mm.second);
+    };
+    const auto f=minMax(forward), r=minMax(reverse);
+    std::fprintf(stdout,"Dense workspace: %d animation pairs, %d duplicates coalesced, %d pending swaps canceled; create pack and open server controls reachable; reduced motion immediate. "
+        "UI dispatch to page change (includes test polling): forward %lld-%lld ms, reverse %lld-%lld ms.\n",
+        pairs,duplicate,interrupted,static_cast<long long>(f.first),static_cast<long long>(f.second),
+        static_cast<long long>(r.first),static_cast<long long>(r.second));
+    return 0;
+}
 inline int run(QQuickWindow *window, const QString &shotFolder) {
     const auto find=[&](const char *name){return window->findChild<QObject *>(name);};
     const auto click=[&](const char *name) {
@@ -194,6 +426,48 @@ inline int run(QQuickWindow *window, const QString &shotFolder) {
         auto *settings=find("launcherSettings");
         return settings ? settings->property("headingShift").value<QObject *>() : nullptr;
     };
+    for(const QSize size:{QSize(800,530),QSize(1024,620),QSize(1440,820)}) {
+        window->resize(size);
+        wait(90);
+        const auto bounds=[&](const char *name) {
+            const auto *item=visual(window->contentItem(),QString::fromLatin1(name));
+            return item ? item->mapRectToScene(item->boundingRect()) : QRectF{};
+        };
+        const auto badge=bounds("launcherVersionBadge"), game=bounds("gameModeButton"), server=bounds("serverModeButton");
+        const auto gameText=bounds("gameModeButtonCaption"), serverText=bounds("serverModeButtonCaption");
+        const auto settings=bounds("workspaceNav-settings"), profile=bounds("railProfileShortcut");
+        if(badge.isEmpty() || badge.left()<window->width()*.65 || badge.right()>window->width() || badge.bottom()>48 ||
+           game.isEmpty() || server.isEmpty() || game.left()<0 || server.right()>225 ||
+           game.intersects(server) || gameText.isEmpty() || serverText.isEmpty() ||
+           !game.contains(gameText) || !server.contains(serverText) ||
+           settings.isEmpty() || profile.isEmpty() || settings.top()<profile.bottom() ||
+           settings.bottom()>=window->height()-30) {
+            std::fprintf(stderr,"Navigation layout did not fit at %dx%d.\n",size.width(),size.height());
+            return 57;
+        }
+    }
+    // The short rail still contains every route, including the last one. Check
+    // scene bounds rather than isVisible(), which is true for clipped delegates.
+    for(const QSize size:{QSize(800,530),QSize(950,640),QSize(1024,620),QSize(1200,640),QSize(950,680)}) {
+        window->resize(size);
+        wait(90);
+        auto *rail=visual(window->contentItem(),QStringLiteral("workspaceNavigation"));
+        const auto railViewport=rail ? rail->mapRectToScene(rail->boundingRect()) : QRectF{};
+        if(railViewport.isEmpty()) return 58;
+        qreal previousBottom=railViewport.top();
+        for(const char *route : {"library","friends","journals","screenshots","profile","achievements"}) {
+            const auto name=QStringLiteral("workspaceNav-")+QString::fromLatin1(route);
+            auto *row=visual(window->contentItem(),name);
+            const auto bounds=row ? row->mapRectToScene(row->boundingRect()) : QRectF{};
+            if(!row || !row->isEnabled() || bounds.height()<27 || bounds.top()<previousBottom-.5 ||
+               !railViewport.adjusted(-.5,-.5,.5,.5).contains(bounds)) {
+                std::fprintf(stderr,"Non-scrolling rail %dx%d: %s (%g..%g) not inside %g..%g.\n",
+                             size.width(),size.height(),route,bounds.top(),bounds.bottom(),railViewport.top(),railViewport.bottom());
+                return 58;
+            }
+            previousBottom=bounds.bottom();
+        }
+    }
     window->resize(1024,620);
     if(!setMotion(1)) return 2;
     wait(90);
@@ -225,7 +499,8 @@ inline int run(QQuickWindow *window, const QString &shotFolder) {
         window->setProperty("currentTheme",theme);
         wait(30);
         if(!click("serverModeButton") || !waitPage("server-catalogue") || !moving() ||
-            motion->property("snapshotPixels").toDouble()<=0 || motion->property("snapshotPixels").toDouble()>1500000) return 10;
+            motion->property("snapshotPixels").toDouble()<=0 || motion->property("snapshotPixels").toDouble()>1500000 ||
+            motion->property("originX").toDouble()>=225 || motion->property("originY").toDouble()<=0) return 10;
         wait(140);
         const double phase=motion->property("phase").toReal();
         if(!(phase>0 && phase<1)) return 11;

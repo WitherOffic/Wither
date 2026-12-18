@@ -11,6 +11,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QScopeGuard>
 #include <QThread>
 #include <QEvent>
@@ -82,8 +84,24 @@ int run(QGuiApplication &app,QObject *root,MinecraftAuthController &auth,WitherT
         page->setProperty("selectedKey",pack);
         if(!wait([&]{
             auto *chip=root->findChild<QObject *>("libraryPlaytimeChip");
-            return totals(total,seconds) && chip &&
-                chip->property("visible").toBool() && chip->property("text").toString().startsWith(chipText);
+            if(!totals(total,seconds)) return false;
+            if(chip && chip->property("visible").toBool()) return chip->property("text").toString().startsWith(chipText);
+            auto *window=qobject_cast<QQuickWindow *>(root);
+            if(!window) return false;
+            const auto scan=[&](auto &self,QQuickItem *item)->bool {
+                if(!item || !item->isVisible()) return false;
+                if(item->objectName()=="atlasPackActivity" || item->objectName()=="libraryPackCardRuntime") {
+                    for(auto *card=item->parentItem();card;card=card->parentItem()){
+                        if(card->objectName()!="libraryPackCard") continue;
+                        return card->property("atlasCoverKey").toString()==pack &&
+                            card->property("playedSeconds").toInt()==seconds &&
+                            item->property("text").toString().contains(chipText.section(' ',0,3));
+                    }
+                }
+                for(auto *child:item->childItems()) if(self(self,child)) return true;
+                return false;
+            };
+            return scan(scan,window->contentItem());
         },2000)) {std::fprintf(stderr,"hours: pack card, expected %d and %d\n",total,seconds);return false;}
         root->setProperty("currentPage",QStringLiteral("profile"));
         if(!wait([&]{

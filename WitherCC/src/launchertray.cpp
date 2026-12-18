@@ -5,6 +5,12 @@
 #include <QLocalSocket>
 #include <QGuiApplication>
 #include <QTimer>
+#include <QElapsedTimer>
+#include <QThread>
+#include <QRegularExpression>
+#ifdef Q_OS_WIN
+#include <QWinEventNotifier>
+#endif
 #include <QCollator>
 #include <QLocale>
 #include <QSet>
@@ -25,7 +31,13 @@ QString LauncherWake::nameFor(const QString &root) {
 #ifdef Q_OS_WIN
     absolute=absolute.toCaseFolded();
 #endif
-    const auto scope=(QDir::homePath()+QChar(0)+absolute).toUtf8();
+    QString identity=QDir::homePath()+QChar(0)+absolute;
+#ifdef Q_OS_WIN
+    DWORD session=0;
+    if(!ProcessIdToSessionId(GetCurrentProcessId(),&session)) return {};
+    identity+=QChar(0)+QString::number(session);
+#endif
+    const auto scope=identity.toUtf8();
     return QStringLiteral("Wither-restore-v1-")+QString::fromLatin1(QCryptographicHash::hash(scope,QCryptographicHash::Sha256).toHex());
 }
 bool LauncherWake::listenFor(const QString &root,std::function<void()> restore) {
@@ -47,11 +59,33 @@ bool LauncherWake::listenFor(const QString &root,std::function<void()> restore) 
 bool LauncherWake::notify(const QString &root) {
     const auto name=nameFor(root);
     if(name.isEmpty()) return false;
+#ifdef Q_OS_WIN
+    QElapsedTimer age;age.start();
+    do {
+        QLocalSocket peer;
+        peer.connectToServer(name,QIODevice::WriteOnly);
+        if(peer.waitForConnected(120)) return true;
+        QThread::msleep(40);
+    } while(age.elapsed()<1300);
+    return false;
+#else
     QLocalSocket peer;
     peer.connectToServer(name,QIODevice::WriteOnly);
     return peer.waitForConnected(160);
+#endif
 }
-
+#ifdef Q_OS_WIN
+bool LauncherWake::observeShortcut(std::function<void()> restore) {
+    const QString name=qEnvironmentVariable("WITHER_DESKTOP_WAKE_EVENT");
+    if(!QRegularExpression(QStringLiteral(R"(\ALocal\\Wither\.Desktop\.Wake\.v1\.[0-9a-f]{64}\z)")).match(name).hasMatch()) return false;
+    HANDLE native=OpenEventW(SYNCHRONIZE,FALSE,reinterpret_cast<const wchar_t *>(name.utf16()));
+    if(!native) return false;
+    auto held=std::shared_ptr<void>(native,[](void *event){CloseHandle(event);});
+    auto *notify=new QWinEventNotifier(native,this);
+    QObject::connect(notify,&QWinEventNotifier::activated,this,[held,restore=std::move(restore)]{restore();});
+    return true;
+}
+#endif
 struct LauncherTray::Native {
     explicit Native(LauncherTray &self):self(self) {}
     LauncherTray &self;

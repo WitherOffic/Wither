@@ -262,8 +262,8 @@ int main(int argc, char **argv) {
            afterImport.removePackPermanently(deleting,expected) || !QFileInfo::exists(unknown) ||
            afterImport.previewPack(deleting).isEmpty() || !QFile::remove(unknown)) return 74;
         // True means the operation was queued, not that any files were removed.
-        const auto runRemoval=[&](const QString &id,const QStringList &paths) {
-            if(!afterImport.removePackPermanently(id,paths) || !afterImport.packRemovalBusy()) return false;
+        const auto waitRemoval=[&] {
+            if(!afterImport.packRemovalBusy()) return false;
             QEventLoop loop;
             QTimer deadline;
             deadline.setSingleShot(true);
@@ -274,6 +274,9 @@ int main(int argc, char **argv) {
             deadline.start(10000);
             if(afterImport.packRemovalBusy()) loop.exec();
             return !afterImport.packRemovalBusy();
+        };
+        const auto runRemoval=[&](const QString &id,const QStringList &paths) {
+            return afterImport.removePackPermanently(id,paths) && waitRemoval();
         };
         const auto lock=PackRestore::lockPath(target);
         if(!write(lock,"interrupted") || !runRemoval(deleting,expected) ||
@@ -294,7 +297,8 @@ int main(int argc, char **argv) {
             if(!attributes(probe,false) || !QFile::remove(probe) || !attributes(history,true) ||
                !runRemoval(deleting,expected) || !QFileInfo::exists(history) ||
                !QFileInfo::exists(target+"/game/saves/test/level.dat") || !QFileInfo::exists(backups) ||
-               afterImport.previewPack(deleting).isEmpty() || !attributes(history,false)) return 79;
+               afterImport.previewPack(deleting).isEmpty() || afterImport.stagedPackDeletionPending() ||
+               !attributes(history,false)) return 79;
             std::puts("OK first irreversible boundary: write-protected history leaves owned paths and original catalogue intact");
         }
 #endif
@@ -326,7 +330,20 @@ int main(int argc, char **argv) {
             const auto receipt=QDir(parent).filePath(current.first()+"/delete-receipt.json");
             if(!QFileInfo::exists(kept) || !QFileInfo::exists(receipt) || !attributes(kept,false) ||
                !QFileInfo::exists(external) || !QFileInfo::exists(other+"/sentinel")) return 83;
-            std::puts("OK partial irreversible failure: no false success, catalogue not restored, remainder and exact receipt retained");
+            {
+                Library restarted;
+                if(!restarted.setOwnedPath(saved) || restarted.stagedPackDeletionPending() ||
+                   restarted.interruptedPackDeletionFolders()!=QStringList{QDir::toNativeSeparators(QFileInfo(receipt).absolutePath())} ||
+                   restarted.retryStagedPackDeletion() || !QFileInfo::exists(kept) ||
+                   !QFileInfo::exists(external) || !QFileInfo::exists(other+"/sentinel")) return 85;
+                const auto separate=root.filePath("restart-separate/packs.json");
+                if(!restarted.setOwnedPath(separate) || !restarted.interruptedPackDeletionFolders().isEmpty()) return 86;
+            }
+            if(!afterImport.stagedPackDeletionPending() ||
+               !afterImport.retryStagedPackDeletion() || !waitRemoval() ||
+               afterImport.stagedPackDeletionPending() || QFileInfo::exists(kept) || QFileInfo::exists(receipt) ||
+               staging()!=old || !QFileInfo::exists(external) || !QFileInfo::exists(other+"/sentinel")) return 84;
+            std::puts("OK partial irreversible failure: preserved receipt; retry finished exact remainder without touching other data");
         }
 #endif
         if(!afterImport.removePreview(bystander) || !QFileInfo::exists(other+"/sentinel")) return 78;
@@ -348,6 +365,7 @@ int main(int argc, char **argv) {
             if(!QFileInfo::exists(target+"/world.marker") || !QFileInfo::exists(sentinel) ||
                afterImport.previewPack(trashed).value("id").toString()!=trashed) return 43;
             std::puts("OK recycle unavailable: preserved owned fixture and its catalogue row");
+            if(!afterImport.removePreview(trashed) || !QFileInfo::exists(target+"/world.marker")) return 43;
         } else {
             if(QFileInfo::exists(target) || !QFileInfo::exists(sentinel) ||
                !afterImport.previewPack(trashed).isEmpty() || !afterImport.trashPackPath(trashed).isEmpty() || !QFileInfo::exists(folder+"/untouched.txt")) return 44;

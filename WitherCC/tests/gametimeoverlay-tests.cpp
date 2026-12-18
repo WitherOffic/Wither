@@ -90,6 +90,25 @@ int main(int argc,char **argv) {
     overlay.refresh();
     CHECK(text()=="02:02:30");
     CHECK(waitFor([&]{return text()=="02:02:31";},2200));
+    const auto badgeAboveGame=[&] {
+        for(auto w=GetWindow(h,GW_HWNDPREV); w; w=GetWindow(w,GW_HWNDPREV))
+            if(w==badge) return true;
+        return false;
+    };
+    // Borderless fullscreen can promote the game above other topmost windows.
+    CHECK(SetWindowPos(h,HWND_TOPMOST,x,y,820,590,SWP_NOACTIVATE));
+    CHECK(!badgeAboveGame());
+    overlay.refresh();
+    CHECK(IsWindowVisible(badge) && badgeAboveGame());
+    // The game can promote itself again without moving or changing style/size.
+    CHECK(SetWindowPos(h,HWND_TOPMOST,0,0,0,0,SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE));
+    CHECK(!badgeAboveGame());
+    CHECK(waitFor([&]{return badgeAboveGame();},1800));
+    CHECK(GetForegroundWindow()==prevFocus);
+    CHECK(SetWindowPos(h,HWND_NOTOPMOST,x,y,768,520,SWP_NOACTIVATE));
+    CHECK(waitFor([&]{return badgeRect()==expected;},450));
+    CHECK(IsWindowVisible(badge) && badgeAboveGame());
+    qInfo()<<"Borderless enter, same-size topmost recovery, and return passed.";
     foreground=nullptr;
     overlay.refresh();
     CHECK(!IsWindowVisible(badge));

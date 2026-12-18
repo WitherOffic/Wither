@@ -18,7 +18,7 @@ int optionalClosure() {
     const auto old=jar(R"({"schemaVersion":1,"id":"base_api","version":"1.1.0","provides":["shared_api"]})");
     const auto extra=jar(R"({"schemaVersion":1,"id":"extra_mod","version":"2.0.0"})");
     const auto missing=jar(R"({"schemaVersion":1,"id":"base_api","version":"1.2.0","provides":["shared_api"],"depends":{"nonexistent_dep":"*"}})");
-    for(int test=0;test<11;++test) {
+    for(int test=0;test<13;++test) {
         QJsonArray rows;
         const auto primary=test==3?conflicting:test==4?satisfied:normal;
         const auto candidate=test==1?old:test==8?missing:good;
@@ -37,12 +37,13 @@ int optionalClosure() {
         const auto archivePath=root.filePath("test-"+QString::number(test)+".mrpack");
         const auto encoded=jar(QJsonDocument(manifest).toJson(),"modrinth.index.json");
         if(!put(archivePath,encoded)) return 21;
-        int unexpected=0, optional=0;
+        int unexpected=0, optional=0, prompts=0;
         const auto source=[&](const QUrl &url,qint64 size,QIODevice &out,ContentTransfer &) {
             if(url.host()!="cdn.modrinth.com") {++unexpected; return false;}
             const auto leaf=url.fileName();
             if(leaf=="main.jar") return out.write(primary)==size;
             ++optional;
+            if(prompts!=1) {++unexpected; return false;}
             if(leaf=="dep.jar") return out.write(test==7?QByteArray(candidate.size(),'!'):candidate)==size;
             if(leaf=="extra.jar") return out.write(extra)==size;
             if(leaf=="another.jar") return out.write(good)==size;
@@ -52,7 +53,14 @@ int optionalClosure() {
         if(!QDir().mkpath(work)) return 22;
         ContentTransfer meter;
         const auto fingerprint=QCryptographicHash::hash(encoded,QCryptographicHash::Sha256).toHex();
-        const auto result=PackExternalImport::read(work,archivePath,{}, {},meter,1,false,fingerprint,source,{}, {},test!=9);
+        PackExternalImport::DependencyConsent consent;
+        if(test!=12) consent=[&](const QString &name,const QStringList &missingIds) {
+            ++prompts;
+            if(optional || name!=QStringLiteral("Optional fixture") || missingIds!=QStringList{"shared_api"})
+                ++unexpected;
+            return test!=11;
+        };
+        const auto result=PackExternalImport::read(work,archivePath,{}, {},meter,1,false,fingerprint,source,{}, {},test!=9,consent);
         if(!result.error.isEmpty() || !result.stage || unexpected) return 30+test;
         const auto base=result.stage->filePath("instance/game/mods/");
         const auto receiptPath=result.stage->filePath("instance/import-verified.json");
@@ -60,7 +68,8 @@ int optionalClosure() {
         if(readFile(base+"main.jar")!=primary || QFileInfo::exists(base+"extra.jar") || QFileInfo::exists(base+"another.jar") ||
            QFileInfo::exists(base+"dep.jar")!=(test==0) || receipts.contains("mods/dep.jar")!=(test==0)) return 50+test;
         if(test==0 && readFile(base+"dep.jar")!=good) return 62;
-        if((test==4 || test==9) && optional) return 63+test;
+        const bool promptExpected=test!=4 && test!=9 && test!=12;
+        if(prompts!=int(promptExpected) || ((!promptExpected || test==11) && optional)) return 63+test;
     }
     return 0;
 }

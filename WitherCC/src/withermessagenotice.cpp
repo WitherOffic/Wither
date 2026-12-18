@@ -1,5 +1,8 @@
 #include "withertime.h"
 #include "chatpage.h"
+#ifdef Q_OS_MACOS
+#include "macmessagenotice.h"
+#endif
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFile>
@@ -130,6 +133,10 @@ bool WitherTime::messageNoticeMayShow(bool initial) const {
     DWORD pid=0;
     GetWindowThreadProcessId(top,&pid);
     return pid==GetCurrentProcessId();
+#elif defined(Q_OS_MACOS)
+    Q_UNUSED(initial);
+    return QGuiApplication::platformName()==QStringLiteral("cocoa") &&
+           QGuiApplication::applicationState()==Qt::ApplicationActive;
 #else
     Q_UNUSED(initial);
     return false;
@@ -188,16 +195,46 @@ void WitherTime::placeMessageNotice(QObject *popup,QObject *owner,bool prepare) 
 #endif
 }
 
+#ifdef Q_OS_MACOS
+bool MacMessageNotice::playSample() {
+    static const auto wave=[] {
+        QFile clip(QStringLiteral(":/wither-notice/assets/social/notice.wav"));
+        return clip.open(QIODevice::ReadOnly)?clip.readAll():QByteArray{};
+    }();
+    return !wave.isEmpty() && playNative(wave.constData(),std::size_t(wave.size()));
+}
+#endif
+
+void WitherTime::postMacMessageNotice(bool english,bool sound) {
+#ifdef Q_OS_MACOS
+    if(noticeFixtureForeground_ || !trackingAllowed() || !noticeOfferActive_ ||
+       QGuiApplication::platformName()!=QStringLiteral("cocoa") ||
+       QGuiApplication::applicationState()==Qt::ApplicationActive) return;
+    const auto now=noticeClock();
+    if(noticeLastSound_>=0 && now-noticeLastSound_<1500) return;
+    noticeLastSound_=now;
+    MacMessageNotice::post(english,sound);
+#else
+    Q_UNUSED(english);
+    Q_UNUSED(sound);
+#endif
+}
+
 void WitherTime::playMessageNoticeSound() {
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     if(noticeFixtureForeground_) return;
     const auto now=noticeClock();
     if(noticeLastSound_>=0 && now-noticeLastSound_<1500) return;
+#ifdef Q_OS_MACOS
+    if(QGuiApplication::platformName()==QStringLiteral("cocoa") && MacMessageNotice::playSample())
+        noticeLastSound_=now;
+#else
     static const auto wave=[] {
         QFile clip(QStringLiteral(":/wither-notice/assets/social/notice.wav"));
         return clip.open(QIODevice::ReadOnly)?clip.readAll():QByteArray{};
     }();
     if(!wave.isEmpty() && PlaySoundW(reinterpret_cast<LPCWSTR>(wave.constData()),nullptr,SND_MEMORY|SND_ASYNC|SND_NODEFAULT))
         noticeLastSound_=now;
+#endif
 #endif
 }

@@ -28,6 +28,8 @@ inline const Event *find(const QString &key) {
         {"mods-in","Добавлен мод",2},
         {"mods-updated","Обновлены моды",2},
         {"mods-restored","Восстановлены предыдущие версии модов",2},
+        {"mods-removed","Моды перенесены в резервную копию",2},
+        {"mods-returned","Моды возвращены из резервной копии",2},
         {"pending-verified","Добавлен проверенный файл Modrinth",2},
         {"game-options","Сохранены настройки Minecraft",1},
         {"restored-options","Восстановлены настройки Minecraft из копии",1},

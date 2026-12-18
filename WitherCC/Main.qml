@@ -111,7 +111,7 @@ ApplicationWindow {
     readonly property bool interfaceMotion: guideMotion && visible && visibility !== Window.Minimized
     readonly property bool navigationMotion: interfaceMotion && !guide.active && !guideWelcome.visible
     readonly property var ownVerifiedSkin: accountState.online ?
-        (accountState.accountSkins[accountState.account] || root.minecraftAuth?.profileSkin || (root.profileFixtureMode ? root.skinRenderer.fixture(false) : {})) :
+        (root.profileFixtureMode && !accountState.onlineSkin.face ? root.skinRenderer.fixture(false) : accountState.onlineSkin) :
         accountState.offline ? accountState.localSkin : ({})
     readonly property var ownEquippedVisuals: accountState.online ? (witherTime?.ownOutfit || ({})) : ({})
     readonly property bool ownFounderFrame: ownEquippedVisuals["1"] === "founder-frame"
@@ -129,39 +129,67 @@ ApplicationWindow {
     property string rememberedGamePage: "library"
     property string rememberedServerPage: "server-catalogue"
     property int rememberedServerTab: 0
+    property real rememberedLibraryOffset: -1
+    property bool rememberedLibraryEnd: false
     function isServerPage(key: string): bool { return key === "servers" || key === "server-catalogue" }
     function switchWorkspace(toServer: bool) {
         if (toServer === serverArea) {
             if (workspaceMotion.pending) workspaceMotion.settle()
             return
         }
+        const direction = toServer ? -1 : 1
+        // Repeated clicks for the same destination must not restart snapshot
+        // capture or extend its deadline. Clicking the active tab still cancels.
+        if (workspaceMotion.pending && workspaceMotion.direction === direction) return
         const origin = currentPage
         const tab = rememberedServerTab
         const target = toServer ? rememberedServerPage : rememberedGamePage
         const enter = () => {
             if (currentPage !== origin) return false
+            if (toServer && origin === "library") {
+                rememberedLibraryOffset = Math.max(0, gameLibrary.contentY - gameLibrary.originY)
+                rememberedLibraryEnd = rememberedLibraryOffset > 0 && gameLibrary.atYEnd
+                gameLibrary.cancelFlick()
+            }
             if (!toServer && origin === "servers") rememberedServerTab = otherPage.tab
-            navigate(target, toServer && target === "servers" ? () => { otherPage.tab = tab } : null)
+            navigate(target, () => {
+                if (toServer && target === "servers") otherPage.tab = tab
+                if (!toServer && target === "library" && rememberedLibraryOffset >= 0) {
+                    const offset = rememberedLibraryOffset
+                    rememberedLibraryOffset = -1
+                    gameLibrary.forceLayout()
+                    if (rememberedLibraryEnd) gameLibrary.positionViewAtEnd()
+                    else if (offset <= 1) gameLibrary.positionViewAtBeginning()
+                    else {
+                        gameLibrary.contentY = gameLibrary.originY + offset
+                        gameLibrary.returnToBounds()
+                    }
+                }
+            })
             return currentPage === target
         }
         // Dirty settings still get the normal confirmation, not a delayed route.
         if (origin === "settings" && launcherPrefs.dirty) { workspaceMotion.settle(); enter(); return }
-        workspaceMotion.play(toServer ? -1 : 1, toServer ? serverModeButton : gameModeButton, enter)
+        workspaceMotion.play(direction, toServer ? serverModeButton : gameModeButton, enter)
     }
     property int winterMonth: new Date().getMonth()
     property bool winter: launcherPrefs.committed.winter && (winterMonth === 11 || winterMonth < 2)
     property var windowsEditionStatus: null
     property string visualVersion: ""
     readonly property bool footerEnglish: launcherPrefs.committed.language === 1
+    readonly property string currentGameNotice: {
+        const original = vanillaClientControl?.notice || ""
+        return footerEnglish ? (vanillaClientControl?.noticeForLanguage?.(true) || original) : original
+    }
     readonly property int serverInstalls: vanillaServerControl?.preparing ? 1 : 0
     readonly property int clientInstalls: libraryModel.runningJobs + (vanillaClientControl?.preparing ? 1 : 0)
     property int activeInstallCount: 0
     ListModel { id: installationRows; objectName: "installationProgressRows" }
     function refreshInstallationRows(eager: bool) {
-        const all = libraryModel.installationOperations()
+        const all = libraryModel.installationOperations(root.footerEnglish)
         const horizon = windowsEditionStatus?.installationOperation?.()
         if (horizon?.key) all.push(horizon)
-        const game = vanillaClientControl?.installationOperation()
+        const game = vanillaClientControl?.installationOperation(root.footerEnglish)
         if (game?.key) all.push(game)
         const servers = vanillaServerControl?.installationOperations() ?? []
         for (const server of servers) all.push(server)
@@ -347,6 +375,41 @@ ApplicationWindow {
         }
         currentPage=page
         if(action) action()
+    }
+    // Repeated launches stay in the same window and extend one quiet notice.
+    function showExistingLauncherNotice() { existingLauncherNotice.visible = true; existingLauncherDismiss.restart() }
+    Timer {
+        id: existingLauncherDismiss
+        interval: 3200
+        onTriggered: existingLauncherNotice.visible = false
+    }
+    Rectangle {
+        id: existingLauncherNotice
+        objectName: "existingLauncherNotice"
+        parent: Overlay.overlay
+        visible: false
+        z: 100
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: 54
+        anchors.rightMargin: 20
+        width: Math.min(parent.width - 40, existingLauncherText.implicitWidth + 28)
+        height: Math.max(36, existingLauncherText.implicitHeight + 14)
+        radius: 9
+        color: root.theme[11]
+        border.color: root.theme[6]
+        Accessible.role: Accessible.StaticText
+        Accessible.name: existingLauncherText.text
+        Label {
+            id: existingLauncherText
+            anchors.centerIn: parent
+            width: parent.width - 22
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: root.footerEnglish ? "Wither is already running" : "Wither уже запущен"
+            color: root.theme[14]
+            font.pixelSize: 13
+        }
     }
     MessageNotice {
         id: messageNotice
@@ -646,9 +709,20 @@ ApplicationWindow {
     }
     readonly property bool serverArea: isServerPage(currentPage)
     property bool serverSettingsOnly: false
+    function serverRailText(row): string {
+        if (!serverArea || !footerEnglish || row.key === "server-detail") return row.title
+        if (row.key === "server-catalogue") return "Servers"
+        if (row.key === "server-settings") return "Settings"
+        if (row.tab >= 0)
+            return ["Overview","Console","Mods and plugins","Startup and Java","World and network","Players",
+                "Files","Backups","Scheduler","Logs","Settings"][row.tab] || row.title
+        return ({"РАБОЧАЯ ОБЛАСТЬ":"WORKSPACE","МОИ СЕРВЕРЫ":"MY SERVERS","СЕРВЕР":"SERVER",
+                  "КОНФИГУРАЦИЯ":"CONFIGURATION","УПРАВЛЕНИЕ":"MANAGEMENT","ДАННЫЕ":"DATA",
+                  "ПРИЛОЖЕНИЕ":"LAUNCHER"})[row.title] || row.title
+    }
     readonly property var serverCatalogueRows: {
         const base = [{tab:-1,title:"РАБОЧАЯ ОБЛАСТЬ"},{key:"server-catalogue",title:"Серверы",glyph:"Grid"},
-            {key:"server-settings",title:"Настройки",glyph:"Settings"},{tab:-1,title:"МОИ СБОРКИ",divider:true}]
+            {key:"server-settings",title:"Настройки",glyph:"Settings"},{tab:-1,title:"МОИ СЕРВЕРЫ",divider:true}]
         if (vanillaServerControl)
             return base.concat(vanillaServerControl.profiles.map(p => ({key:"server-detail",id:p.id,title:p.name,glyph:"Cube",active:p.selected,running:p.running})))
         return base.concat([{key:"server-detail",title:serverFixture.name,glyph:"Cube",active:true,running:serverConsoleModel.running}])
@@ -901,6 +975,7 @@ ApplicationWindow {
     }
     Dialog {
         id: previewDialog
+        objectName: "launcherPreviewDialog"
         property string kind
         modal: true
         width: Math.min(480, root.width - 44)
@@ -947,7 +1022,29 @@ ApplicationWindow {
         playerFace: root.ownVerifiedSkin?.face || ""
         theme: root.theme
     }
-    PackDialog { id: packDialog; theme: root.theme; libraryModel: root.libraryModel; versionCatalog: root.gameCreationVersions; clientControl: root.vanillaClientControl; safeRamLimit: root.settingsBridge.memoryLimit; onRequestUpdates: id => packUpdates.showFor(id) }
+    PackDialog {
+        id: packDialog
+        theme: root.theme; libraryModel: root.libraryModel
+        versionCatalog: root.gameCreationVersions; clientControl: root.vanillaClientControl
+        safeRamLimit: root.settingsBridge.memoryLimit
+        detailsEnglish: root.footerEnglish
+        detailsPlayAvailable: {
+            if (!packId || root.libraryModel.readOnly) return false
+            const revision = root.libraryModel.count + root.libraryModel.runningJobs + root.libraryModel.cleaningJobs
+            const row = root.libraryModel.previewPack(packId)
+            if (!row.id || row.stage) return false
+            if (root.libraryModel.fixtureMode) return !!row.prepared
+            return !gameLibrary.requiredArchiveFiles(packId) && gameLibrary.localAction(packId) === "vanillaLaunch" &&
+                !root.vanillaClientControl?.busy && !root.vanillaClientControl?.runningId
+        }
+        onRequestUpdates: id => packUpdates.showFor(id)
+        onPlayDetails: id => {
+            if (!detailsPlayAvailable || id !== packId) return
+            close()
+            if (root.libraryModel.fixtureMode) root.showPreview(detailsEnglish ? "Play" : "Играть","details")
+            else gameLibrary.activatePrimaryPack(id)
+        }
+    }
     PackUpdates { id: packUpdates; theme: root.theme; libraryModel: root.libraryModel; editor: packDialog
         onNewReleaseAdded: id => { root.currentPage="library"; gameLibrary.choosePack(id) }
     }
@@ -1066,23 +1163,106 @@ ApplicationWindow {
         }
     }
     property var droppedArchiveQueue: []
+    property bool reviewingDroppedArchive: false
+    property int awaitingDroppedArchive: 0
+    property int droppedArchiveSequence: 0
+    property string droppedArchiveFileKey: ""
+    property int droppedArchiveTotal: 0
+    property int droppedArchiveImported: 0
+    property int droppedArchiveSkipped: 0
+    property int droppedArchiveFailed: 0
+    property int droppedArchiveUnprocessed: 0
+    property bool droppedArchiveReportReady: false
+    property bool droppedBatchActive: false
+    ListModel { id: droppedArchiveReport; objectName: "archiveBatchReportModel" }
+    function addArchiveReportRow(failed, reason) {
+        const path = droppedArchiveFileKey.split(/[?#]/)[0]
+        const pieces = path.replace(/\/$/, "").split("/")
+        let name = pieces.pop() || ""
+        try { name = decodeURIComponent(name) } catch (_) {}
+        droppedArchiveReport.append({archiveName: name, failure: failed, message: reason || ""})
+    }
+    function archiveBatchResult() {
+        return footerEnglish ? ("Imported: " + droppedArchiveImported + " · Skipped: " + droppedArchiveSkipped + " · Failed: " + droppedArchiveFailed)
+                             : ("Импортировано: " + droppedArchiveImported + " · Пропущено: " + droppedArchiveSkipped + " · Ошибок: " + droppedArchiveFailed)
+    }
+    function finishDroppedBatch() {
+        if (!droppedBatchActive || reviewingDroppedArchive || awaitingDroppedArchive || droppedArchiveQueue.length) return
+        droppedBatchActive = false
+        droppedArchiveReportReady = droppedArchiveTotal > 1 || droppedArchiveFailed > 0 || droppedArchiveSkipped > 0
+    }
+    function enqueueDroppedArchives(files) {
+        if (libraryModel.readOnly) return
+        const next = droppedArchiveQueue.slice()
+        const have = new Set(next.map(file => file.toString()))
+        if (droppedArchiveFileKey) have.add(droppedArchiveFileKey)
+        if (packEntry.visible && packEntry.manifestFile) have.add(packEntry.manifestFile.toString())
+        let added = 0
+        for (const file of files) {
+            const key = file.toString()
+            if (!have.has(key)) { next.push(file); have.add(key); ++added }
+        }
+        if (!added) return
+        if (!droppedBatchActive) {
+            droppedArchiveReportReady = false
+            droppedArchiveUnprocessed = 0
+            droppedArchiveReport.clear()
+            droppedArchiveTotal = 0
+            droppedArchiveImported = 0
+            droppedArchiveSkipped = 0
+            droppedArchiveFailed = 0
+            droppedBatchActive = true
+        }
+        droppedArchiveTotal += added
+        droppedArchiveQueue = next
+        pickNextDroppedArchive()
+    }
+    function discardDroppedArchives() {
+        droppedArchiveUnprocessed = droppedArchiveQueue.length + (reviewingDroppedArchive ? 1 : 0)
+        droppedArchiveReportReady = droppedArchiveTotal > 1 && droppedArchiveUnprocessed > 0
+        droppedArchiveQueue = []
+        reviewingDroppedArchive = false
+        awaitingDroppedArchive = 0
+        droppedArchiveFileKey = ""
+        droppedBatchActive = false
+    }
     function pickNextDroppedArchive() {
-        if (root.serverArea || packEntry.visible || !droppedArchiveQueue.length || !libraryModel.archiveImportSlot) return
+        if (!droppedArchiveQueue.length) { finishDroppedBatch(); return }
+        if (root.serverArea || packEntry.visible || reviewingDroppedArchive ||
+            awaitingDroppedArchive || libraryModel.sharedImportBusy || libraryModel.archiveInspectBusy ||
+            !libraryModel.archiveImportSlot) return
         const files = droppedArchiveQueue.slice()
         const file = files.shift()
         droppedArchiveQueue = files
+        reviewingDroppedArchive = true
+        droppedArchiveFileKey = file.toString()
         packEntry.showEntry()
         packEntry.showArchive(false)
+        // Correlate completion to this explicit review, never by file path or friendly title.
+        droppedArchiveSequence = droppedArchiveSequence >= 2147483647 ? 1 : droppedArchiveSequence + 1
+        packEntry.archiveReviewToken = droppedArchiveSequence
         if (!root.libraryModel.fixtureMode && libraryModel.isLocalPackFolder(file)) {
             packEntry.pickFolder(file)
             return
         }
-        packEntry.automaticDrop = !root.libraryModel.fixtureMode
+        packEntry.localArchiveDrop = !root.libraryModel.fixtureMode
         packEntry.pickArchive(file)
     }
     Connections {
         target: root.libraryModel
         function onSharedImportChanged() { Qt.callLater(root.pickNextDroppedArchive) }
+        function onArchiveInspectChanged() { Qt.callLater(root.pickNextDroppedArchive) }
+        function onReviewedArchiveFinished(reviewToken, success) {
+            if (!reviewToken || reviewToken !== root.awaitingDroppedArchive) return
+            root.awaitingDroppedArchive = 0
+            if (success) ++root.droppedArchiveImported
+            else {
+                ++root.droppedArchiveFailed
+                root.addArchiveReportRow(true, root.libraryModel.jobNotice)
+            }
+            root.droppedArchiveFileKey = ""
+            Qt.callLater(root.pickNextDroppedArchive)
+        }
     }
     Connections {
         target: root
@@ -1090,7 +1270,37 @@ ApplicationWindow {
     }
     PackEntry {
         id: packEntry
-        onClosed: Qt.callLater(root.pickNextDroppedArchive)
+        droppedBatchSize: root.reviewingDroppedArchive ? root.droppedArchiveTotal : 0
+        droppedBatchPosition: root.droppedArchiveTotal - root.droppedArchiveQueue.length
+        onArchiveInspectionFailed: (reviewToken,reason) => {
+            if (!reviewToken || reviewToken !== root.droppedArchiveSequence ||
+                !root.reviewingDroppedArchive || root.droppedArchiveTotal <= 1) return
+            ++root.droppedArchiveFailed
+            root.addArchiveReportRow(true,reason)
+            root.reviewingDroppedArchive = false
+            root.droppedArchiveFileKey = ""
+            packEntry.close()
+        }
+        onArchiveReviewSkipped: {
+            if (!root.reviewingDroppedArchive) return
+            ++root.droppedArchiveSkipped
+            root.addArchiveReportRow(false, packEntry.notice)
+            root.reviewingDroppedArchive = false
+            root.droppedArchiveFileKey = ""
+        }
+        onArchiveReviewCommitted: {
+            if (!root.reviewingDroppedArchive) return
+            ++root.droppedArchiveImported
+            root.droppedArchiveFileKey = ""
+        }
+        onClosed: {
+            if (root.reviewingDroppedArchive && !acceptedArchiveReview) root.discardDroppedArchives()
+            root.reviewingDroppedArchive = false
+            Qt.callLater(root.pickNextDroppedArchive)
+        }
+        onArchiveReviewAbandoned: {
+            if (root.reviewingDroppedArchive) root.discardDroppedArchives()
+        }
         onServerArchiveRequested: archive => root.navigate("server-catalogue", () => entryPage.openServerArchiveWizard(archive))
         progressMotion: root.interfaceMotion
         versionCatalog: root.gameCreationVersions
@@ -1101,12 +1311,114 @@ ApplicationWindow {
         libraryModel: root.libraryModel
         mrpackDownloadAvailable: root.mrpackDownloadAvailable
         onBackgroundArchiveStarted: details => {
+            if (root.reviewingDroppedArchive) root.awaitingDroppedArchive = packEntry.archiveReviewToken
             gameLibrary.beginBackgroundArchive(details)
             if (root.currentPage === "library" && gameLibrary.edition === 0)
                 gameLibrary.positionViewAtBeginning()
             root.refreshInstallationRows(false)
         }
         onAdded: id => { root.currentPage = "library"; gameLibrary.edition = 0; gameLibrary.choosePack(id); gameLibrary.positionViewAtBeginning() }
+    }
+    WDialog {
+        id: archiveReportDialog
+        objectName: "archiveBatchReport"
+        theme: root.theme
+        title: root.footerEnglish ? "Import results" : "Итоги импорта"
+        emblem: "TrayDownload"
+        wrapHeading: true
+        contentItem: ColumnLayout {
+            spacing: 10
+            Label {
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                text: root.archiveBatchResult()
+                color: root.theme[14]; font.bold: true; wrapMode: Text.Wrap
+            }
+            Label {
+                visible: root.droppedArchiveUnprocessed > 0
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                text: (root.footerEnglish ? "Not processed: " : "Не обработано: ") + root.droppedArchiveUnprocessed
+                color: root.theme[15]; wrapMode: Text.Wrap
+            }
+            ListView {
+                objectName: "archiveBatchReportList"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(contentHeight, Math.max(104, root.height - 230))
+                visible: count > 0
+                model: droppedArchiveReport
+                clip: true
+                spacing: 8
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                delegate: Column {
+                    id: archiveResultRow
+                    required property string archiveName
+                    required property bool failure
+                    required property string message
+                    width: Math.max(0, ListView.view.width - 14)
+                    spacing: 3
+                    Label {
+                        width: parent.width
+                        text: (archiveResultRow.failure
+                            ? (root.footerEnglish ? "Failed: " : "Ошибка: ")
+                            : (root.footerEnglish ? "Skipped: " : "Пропущен: ")) + archiveResultRow.archiveName
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap; color: root.theme[14]; font.bold: true
+                    }
+                    Label {
+                        width: parent.width
+                        visible: text.length > 0
+                        text: archiveResultRow.message; textFormat: Text.PlainText
+                        wrapMode: Text.Wrap; color: root.theme[15]
+                    }
+                }
+            }
+            WButton {
+                Layout.alignment: Qt.AlignRight
+                theme: root.theme
+                text: root.footerEnglish ? "Close" : "Закрыть"
+                onClicked: archiveReportDialog.close()
+            }
+        }
+    }
+    WDialog {
+        id: interruptedPackDeletionDialog
+        objectName: "interruptedPackDeletionDialog"
+        theme: root.theme
+        title: root.footerEnglish ? "Unfinished deletion" : "Незавершённое удаление"
+        emblem: "Trash"
+        wrapHeading: true
+        contentItem: ColumnLayout {
+            spacing: 10
+            Label {
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                text: root.footerEnglish
+                    ? "Wither found temporary deletion folders in this library. Nothing was moved or deleted on restart. Check the folders before cleaning them up; they may still contain worlds or backups."
+                    : "В этой библиотеке найдены временные папки удаления. При перезапуске Wither ничего не перемещал и не удалял. Перед очисткой проверь папки: в них могут остаться миры или резервные копии."
+                wrapMode: Text.Wrap
+                color: root.theme[14]
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(140, Math.max(70, root.height - 310))
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                TextArea {
+                    objectName: "interruptedPackDeletionPaths"
+                    readOnly: true
+                    selectByMouse: true
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.WrapAnywhere
+                    text: root.libraryModel.interruptedPackDeletionFolders.join("\n\n")
+                    color: root.theme[14]
+                }
+            }
+            WButton {
+                Layout.alignment: Qt.AlignRight
+                theme: root.theme
+                text: root.footerEnglish ? "Close" : "Закрыть"
+                onClicked: interruptedPackDeletionDialog.close()
+            }
+        }
     }
     property string friendsZipStatus: ""
     property string friendsZipPending: ""
@@ -1236,6 +1548,75 @@ ApplicationWindow {
         else if (kind === "history") packUpdates.showHistory(id)
         else packActions.showFor(kind,id)
     }
+    Connections {
+        target: root.vanillaClientControl || null
+        function onArchiveLaunchWarningRequested(token, packTitle) {
+            archiveLaunchWarning.ticket = token
+            archiveLaunchWarning.packTitle = packTitle
+            archiveLaunchWarning.open()
+        }
+    }
+    WDialog {
+        id: archiveLaunchWarning
+        objectName: "archiveLaunchWarning"
+        theme: root.theme
+        title: root.footerEnglish ? "Unverified pack archive" : "Непроверенный архив сборки"
+        emblem: "Play"
+        wrapHeading: true
+        property string ticket: ""
+        property string packTitle: ""
+        // Outside clicks never approve; Escape or the title close button cancels.
+        closePolicy: Popup.CloseOnEscape
+        onOpened: archiveLaunchCancel.forceActiveFocus()
+        onClosed: if (ticket) {
+            root.vanillaClientControl?.answerArchiveLaunchWarning(ticket,false)
+            ticket = ""
+        }
+        contentItem: ColumnLayout {
+            spacing: 10
+            Label {
+                Layout.fillWidth: true
+                text: archiveLaunchWarning.packTitle
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: root.theme[14]
+                font.bold: true
+            }
+            Label {
+                objectName: "archiveLaunchRiskText"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: root.theme[15]
+                text: root.footerEnglish
+                    ? "The source of this archive has not been verified. Mods can run code with your permissions. If you continue, you launch this pack at your own risk. Continue only if you trust the source."
+                    : "Происхождение архива не подтверждено. Моды могут выполнять код с твоими правами. Если продолжишь, запускаешь сборку на свой страх и риск. Продолжай, только если доверяешь источнику."
+            }
+        }
+        footer: RowLayout {
+            Item { Layout.fillWidth: true }
+            WButton {
+                id: archiveLaunchCancel
+                objectName: "archiveLaunchCancel"
+                theme: root.theme
+                text: root.footerEnglish ? "Cancel" : "Отмена"
+                highlightedAction: true
+                onClicked: archiveLaunchWarning.close()
+            }
+            WButton {
+                objectName: "archiveLaunchAnyway"
+                theme: root.theme
+                text: root.footerEnglish ? "Launch anyway" : "Всё равно запустить"
+                enabled: !!archiveLaunchWarning.ticket
+                onClicked: {
+                    const ticket = archiveLaunchWarning.ticket
+                    archiveLaunchWarning.ticket = ""
+                    archiveLaunchWarning.close()
+                    if (ticket) root.vanillaClientControl?.answerArchiveLaunchWarning(ticket,true)
+                }
+            }
+        }
+    }
     WDialog {
         id: offlineForm
         objectName: "offlineGameProfile"
@@ -1318,6 +1699,15 @@ ApplicationWindow {
         onTriggered: root.libraryModel.advancePreview()
     }
     function showPreview(title: string, kind: string) {
+        if (kind === "atlasCreate" || kind === "atlasImport" || kind === "atlasModrinth") {
+            if (root.libraryModel.readOnly || packEntry.visible || packEntry.inspectingArchive ||
+                (kind === "atlasModrinth" && !root.mrpackDownloadAvailable && !root.libraryModel.fixtureMode)) return
+            packEntry.showEntry()
+            if (kind === "atlasImport") packEntry.showArchive(false)
+            else if (kind === "atlasModrinth") packEntry.showCatalogue()
+            else packEntry.chooseCreate()
+            return
+        }
         if (kind === "tour") { openGuide(); return }
         if (kind === "create") { if(!root.libraryModel.readOnly) packEntry.showEntry(); return }
         if (kind === "friendsExportZip") { root.openFriendsZipExport(); return }
@@ -1365,7 +1755,7 @@ ApplicationWindow {
         WinterTrim { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; height: 16; style: 2; visible: root.winter && (!root.activeSeasonId || root.activeSeasonId === "winter") }
         SeasonalChrome {
             objectName: "seasonalChrome"
-            x: workspaceSwitcher.x + workspaceSwitcher.width + 20
+            x: Math.max(parent.width * .42, brandRow.x + brandRow.width + 16)
             anchors.top: parent.top
             width: Math.max(0, Math.min(337, headerActions.x - x - 12))
             height: parent.height
@@ -1384,12 +1774,12 @@ ApplicationWindow {
                 sourceSize: Qt.size(pixelEdge,pixelEdge); smooth: false; mipmap: false
             }
             Label { text: "Wither"; font.pixelSize: 13; font.weight: Font.DemiBold; color: root.theme[14] }
-            Label { text: root.visualVersion; color: root.theme[16]; font.pixelSize: 10; leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3; background: Rectangle { radius: 11; color: root.theme[4]; border.color: root.theme[5] } }
+
             Control {
                 id: seasonBadge
                 objectName: "seasonalChromeBadge"
                 readonly property string seasonTitle: root.footerEnglish ? launcherPrefs.selectedSeasonNameEn : launcherPrefs.selectedSeasonName
-                readonly property real room: Math.max(0, workspaceSwitcher.x - brandRow.x - x - 12)
+                readonly property real room: Math.max(0, Math.min(290, headerActions.x - brandRow.x - x - 18))
                 readonly property bool showExpiry: !!root.seasonalExpiry &&
                     room >= 16 + seasonTitleLabel.implicitWidth + endDate.implicitWidth + 40
                 visible: !!root.activeSeasonId && room >= 48
@@ -1437,36 +1827,19 @@ ApplicationWindow {
                 }
             }
         }
-        Rectangle {
-            id: workspaceSwitcher
-            objectName: "WorkspaceSwitcher"
-            anchors.centerIn: parent
-            width: 221; height: 33; radius: 10; anchors.horizontalCenterOffset: 1; anchors.verticalCenterOffset: 1
-            color: Wpf.tone(root.theme,"#191622"); border.color: Wpf.tone(root.theme,"#4b3b5f")
-            RowLayout {
-                anchors.fill: parent; anchors.margins: 3; anchors.leftMargin: 4; anchors.rightMargin: 4; spacing: 3
-                WorkspaceTab {
-                    id: serverModeButton
-                    objectName: "serverModeButton"; theme: root.theme; text: "Серверы"; selected: root.serverArea; highlightedAction: selected; flatRail: true
-                    Layout.fillWidth: true; Layout.preferredWidth: 105; Layout.preferredHeight: 27
-                    tabGlyph: "Layers"
-                    onClicked: root.switchWorkspace(true)
-                }
-                WorkspaceTab {
-                    id: gameModeButton
-                    objectName: "gameModeButton"; theme: root.theme; text: "Игра"; selected: !root.serverArea; highlightedAction: selected; flatRail: true
-                    Layout.fillWidth: true; Layout.preferredWidth: 105; Layout.preferredHeight: 27
-                    tabGlyph: "Gamepad"
-                    onClicked: root.switchWorkspace(false)
-                }
-            }
-        }
         RowLayout {
             id: headerActions
             objectName: "launcherHeaderActions"
-            visible: !root.serverArea || Qt.platform.os === "windows"
             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
             spacing: 5
+            Label {
+                objectName: "launcherVersionBadge"
+                visible: !!text
+                text: root.visualVersion; textFormat: Text.PlainText
+                Accessible.name: (root.footerEnglish ? "Wither version " : "Версия Wither ") + text
+                color: root.theme[16]; font.pixelSize: 10; leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
+                background: Rectangle { radius: 8; color: root.theme[4]; border.color: root.theme[5] }
+            }
             WButton {
                 id: launcherUpgrade
                 objectName: "launcherHeaderUpdateArrow"
@@ -1514,10 +1887,11 @@ ApplicationWindow {
             }
             WButton {
                 theme: root.theme; flatRail: true; implicitHeight: 28; implicitWidth: 29
-                Accessible.name: "Настройки"
-                WitherHint { visible: parent.hovered; text: "Настройки" }
+                visible: root.serverArea && Qt.platform.os === "windows"
+                Accessible.name: root.footerEnglish ? "Server settings" : "Настройки серверов"
+                WitherHint { visible: parent.hovered; text: parent.Accessible.name }
                 contentItem: Item { LibraryGlyph { anchors.centerIn: parent; name: "Gear"; ink: root.theme[15] } }
-                onClicked: { if (root.serverArea) root.openServerSettings(); else root.navigate("settings",null) }
+                onClicked: root.openServerSettings()
             }
             WButton {
                 theme: root.theme; flatRail: true; implicitHeight: 28; implicitWidth: 29
@@ -1552,13 +1926,16 @@ ApplicationWindow {
         leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
         contentItem: Item {
             LibraryGlyph {
+                visible: (parent.width - workspaceCaption.implicitWidth) / 2 >= 25
                 anchors.left: parent.left; anchors.leftMargin: 7; anchors.verticalCenter: parent.verticalCenter
-                width: 15; height: 15; name: tab.tabGlyph
+                width: 13; height: 13; name: tab.tabGlyph
                 ink: tab.selected ? root.theme[17] : root.theme[15]
             }
             WitherDisplayTitle {
+                id: workspaceCaption
                 objectName: tab.objectName + "Caption"
-                anchors.centerIn: parent; text: tab.text; wrapMode: Text.NoWrap; font.pixelSize: 12
+                anchors.centerIn: parent; text: tab.text; wrapMode: Text.NoWrap
+                font.pixelSize: tab.width < 69 ? 10 : 11
                 color: tab.selected ? root.theme[17] : root.theme[15]
             }
         }
@@ -1642,6 +2019,7 @@ ApplicationWindow {
         RowLayout {
         id: workspaceRail
         readonly property bool narrowGame: !root.serverArea && root.width <= 870
+        readonly property bool shortGame: !root.serverArea && root.height < 680
         anchors.fill: parent
         anchors.bottomMargin: root.workspaceFooterHeight - 36
         spacing: 0
@@ -1666,23 +2044,50 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.margins: 14
                 anchors.rightMargin: 15
-                anchors.topMargin: root.currentPage === "server-catalogue" || root.serverSettingsOnly && root.serverArea ? 20 : root.serverArea ? 14 : 18; anchors.bottomMargin: 16
-                spacing: 8
+                anchors.topMargin: workspaceRail.shortGame ? 9 : root.currentPage === "server-catalogue" || root.serverSettingsOnly && root.serverArea ? 20 : root.serverArea ? 14 : 18
+                anchors.bottomMargin: workspaceRail.shortGame ? 8 : 16
+                spacing: workspaceRail.shortGame ? 4 : 8
+                Rectangle {
+                    id: workspaceSwitcher
+                    objectName: "WorkspaceSwitcher"
+                    Layout.fillWidth: true; Layout.preferredHeight: 33; radius: 9
+                    color: Wpf.tone(root.theme,"#191622"); border.color: Wpf.tone(root.theme,"#4b3b5f")
+                    RowLayout {
+                        anchors.fill: parent; anchors.margins: 3; spacing: 3
+                        WorkspaceTab {
+                            id: gameModeButton
+                            objectName: "gameModeButton"; theme: root.theme; text: root.footerEnglish ? "Game" : "Игра"
+                            selected: !root.serverArea; highlightedAction: selected; flatRail: true
+                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0; Layout.preferredHeight: 27
+                            tabGlyph: "Gamepad"
+                            onClicked: root.switchWorkspace(false)
+                        }
+                        WorkspaceTab {
+                            id: serverModeButton
+                            objectName: "serverModeButton"; theme: root.theme; text: root.footerEnglish ? "Servers" : "Серверы"
+                            selected: root.serverArea; highlightedAction: selected; flatRail: true
+                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0; Layout.preferredHeight: 27
+                            tabGlyph: "Layers"
+                            onClicked: root.switchWorkspace(true)
+                        }
+                    }
+                }
                 SidebarButton {
                     visible: root.currentPage === "servers" && !root.serverSettingsOnly
-                    Layout.fillWidth: true; theme: root.theme; text: "Все серверы"; leadingText: true
+                    objectName: "serverBackToCatalogue"
+                    Layout.fillWidth: true; theme: root.theme; text: root.footerEnglish ? "All servers" : "Все серверы"; leadingText: true
                     implicitHeight: 30; leftPadding: 8
                     contentItem: RowLayout {
                         spacing: 7
                         LibraryGlyph { name: "Back"; width: 14; height: 14; ink: root.theme[15] }
-                        Label { Layout.fillWidth: true; text: "Все серверы"; color: root.theme[14] }
+                        Label { Layout.fillWidth: true; text: root.footerEnglish ? "All servers" : "Все серверы"; color: root.theme[14] }
                     }
                     onClicked: root.currentPage = "server-catalogue"
                 }
                 Rectangle {
                     visible: root.currentPage === "servers" && !root.serverSettingsOnly
                     Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4
-                    implicitHeight: 46; radius: 10; color: root.theme[13]; border.color: root.theme[6]
+                    implicitHeight: Math.max(46, serverIdentityText.implicitHeight + 16); radius: 10; color: root.theme[13]; border.color: root.theme[6]
                     RowLayout {
                         anchors.fill: parent; anchors.margins: 8; spacing: 8
                         Rectangle {
@@ -1690,8 +2095,9 @@ ApplicationWindow {
                             LibraryGlyph { anchors.centerIn: parent; name: "Layers"; ink: root.theme[16] }
                         }
                         ColumnLayout {
-                            Layout.fillWidth: true; spacing: 2
-                            Label { Layout.fillWidth: true; text: serverFixture.name; color: root.theme[14]; font.pixelSize: 12; font.bold: true; elide: Text.ElideRight; textFormat: Text.PlainText }
+                            id: serverIdentityText
+                            Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
+                            Label { Layout.fillWidth: true; text: serverFixture.name; color: root.theme[14]; font.pixelSize: 12; font.bold: true; elide: Text.ElideNone; wrapMode: Text.Wrap; maximumLineCount: 3; clip: true; textFormat: Text.PlainText }
                             Label { Layout.fillWidth: true; text: root.vanillaServerControl ? root.vanillaServerControl.loader : "Vanilla"; color: root.theme[15]; font.pixelSize: 10 }
                         }
                     }
@@ -1700,7 +2106,7 @@ ApplicationWindow {
                     clip: true
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    spacing: root.serverArea ? 4 : 3
+                    spacing: root.serverArea ? 4 : workspaceRail.shortGame ? 1 : 3
                     id: railNavigation
                     objectName: "workspaceNavigation"
                     ScrollBar.vertical: ScrollBar { width: 12; padding: 5; visible: size < 1; contentItem: Rectangle { implicitWidth: 2; radius: 1; color: root.theme[15] } }
@@ -1713,25 +2119,24 @@ ApplicationWindow {
                             {tab:-1,title:"ПРИЛОЖЕНИЕ"},{tab:10,title:"Настройки",glyph:"Settings"}] : [{tab:-1,title:"ЛАУНЧЕР"}, {key:"library", title:"Библиотека",glyph:"Layers"}, {key:"friends",title:"Друзья",glyph:"Players"},
                             {key:"journals",title:"Журналы",glyph:"Terminal"}, {key:"screenshots",title:"Скриншоты",glyph:"Folder"},
                             {tab:-1,title:"ПРОФИЛЬ"}, {key:"profile",title:"Мой профиль",glyph:"Players"},
-                            {key:"settings",title:"Настройки",glyph:"Gear"}, {key:"achievements",title:"Достижения",glyph:"Star"}]
+                            {key:"achievements",title:"Достижения",glyph:"Star"}]
                     delegate: Item {
                         id: rail
                         required property var modelData
                         width: ListView.view.width - (ListView.view.contentHeight > ListView.view.height ? 12 : 0)
-                        readonly property bool settingsGap: !root.serverArea && modelData.key === "settings"
-                        height: rowLoader.height + rowLoader.y
+                        height: rowLoader.height
                         Loader {
                             id: rowLoader
                             width: rail.width
-                            y: rail.settingsGap ? 10 : 0
+
                             sourceComponent: rail.modelData.tab === -1 ? groupHeader : railButton
                         }
                         Component {
                             id: groupHeader
                             Item {
-                                implicitHeight: rail.modelData.divider ? 43 : !root.serverArea && rail.modelData.title === "ПРОФИЛЬ" ? 43 : root.serverArea ? 23 : 24
-                                Rectangle { visible: !!rail.modelData.divider || (!root.serverArea && rail.modelData.title === "ПРОФИЛЬ"); x: 5; y: 10; width: parent.width-10; height: 1; color: root.theme[5] }
-                                Label { x: 10; anchors.bottom: parent.bottom; anchors.bottomMargin: 3; text: rail.modelData.title; color: root.railInk(root.theme[15],root.theme[16],0.57); font.pixelSize: 10; font.letterSpacing: 1.65; font.bold: true }
+                                implicitHeight: workspaceRail.shortGame ? 19 : rail.modelData.divider ? 43 : !root.serverArea && rail.modelData.title === "ПРОФИЛЬ" ? 43 : root.serverArea ? 23 : 24
+                                Rectangle { visible: !workspaceRail.shortGame && (!!rail.modelData.divider || (!root.serverArea && rail.modelData.title === "ПРОФИЛЬ")); x: 5; y: 10; width: parent.width-10; height: 1; color: root.theme[5] }
+                                Label { x: 10; anchors.bottom: parent.bottom; anchors.bottomMargin: 3; text: root.serverRailText(rail.modelData); color: root.railInk(root.theme[15],root.theme[16],0.57); font.pixelSize: 10; font.letterSpacing: 1.65; font.bold: true }
                             }
                         }
                         Component {
@@ -1741,22 +2146,23 @@ ApplicationWindow {
                                 navRow: true
                                 theme: root.theme
                                 objectName: "workspaceNav-" + (rail.modelData.key || String(rail.modelData.tab))
-                                text: rail.modelData.title
+                                text: root.serverRailText(rail.modelData)
                                 leadingText: true
                                 flatRail: true
                                 readonly property bool serverName: rail.modelData.key === "server-detail"
                                 implicitHeight: serverName ? Math.max(37,railTitle.implicitHeight+13) :
-                                    root.currentPage === "servers" && !root.serverSettingsOnly ? 30 : 39
+                                    root.currentPage === "servers" && !root.serverSettingsOnly ? 30 : workspaceRail.shortGame ? 28 : (!root.serverArea && root.width < 1050 ? 34 : 39)
                                 leftPadding: 11; rightPadding: workspaceRail.narrowGame ? 1 : 11
                                 contentItem: RowLayout {
                                     spacing: 8
                                     LibraryGlyph { Layout.preferredWidth: 16; Layout.preferredHeight: 16; Layout.rightMargin: 2; visible: !!rail.modelData.glyph; name: rail.modelData.glyph || ""; ink: routeButton.railIconInk }
                                     Label {
                                         id: railTitle
-                                        Layout.fillWidth: true; text: rail.modelData.title; textFormat: Text.PlainText
-                                        fontSizeMode: workspaceRail.narrowGame ? Text.HorizontalFit : Text.FixedSize; minimumPixelSize: 12
-                                        font.pixelSize: 14; font.weight: routeButton.selected ? Font.Bold : Font.DemiBold; color: routeButton.railLabelInk; elide: Text.ElideRight
-                                        wrapMode: rail.modelData.key === "server-detail" ? Text.WordWrap : Text.NoWrap
+                                        Layout.fillWidth: true; text: root.serverRailText(rail.modelData); textFormat: Text.PlainText
+                                        font.pixelSize: root.serverArea || root.width < 1050 ? 12 : 14
+                                        font.weight: routeButton.selected ? Font.Bold : Font.DemiBold; color: routeButton.railLabelInk
+                                        elide: root.serverArea || root.width < 1050 ? Text.ElideNone : Text.ElideRight
+                                        wrapMode: root.serverArea || root.width < 1050 ? Text.WordWrap : Text.NoWrap
                                         maximumLineCount: 3
                                     }
                                     Rectangle {
@@ -1870,13 +2276,13 @@ ApplicationWindow {
                     Label { objectName: "railFriendsPlayingCount"; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; text: accountState.online && (root.profileFixtureMode || socialState.liveReady) ? String(socialState.playingCount) : "–"; color: root.theme[14]; font.bold: true; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; background: Rectangle { radius: 7; color: root.theme[13] } }
                 }
                 SidebarButton {
-                    id: railProfile; Layout.topMargin: 3; objectName: "railProfileShortcut"; visible: !root.serverArea; Layout.fillWidth: true; theme: root.theme; implicitHeight: Math.max(workspaceRail.narrowGame ? 46 : 50, railIdentityText.implicitHeight + topPadding + bottomPadding + 4)
-                    leftPadding: 9; rightPadding: 9; topPadding: 5; bottomPadding: 5; Accessible.name: "Мой профиль"
+                    id: railProfile; Layout.topMargin: workspaceRail.shortGame ? 1 : 3; objectName: "railProfileShortcut"; visible: !root.serverArea; Layout.fillWidth: true; theme: root.theme; implicitHeight: Math.max((root.width < 1050) ? 46 : 50, railIdentityText.implicitHeight + topPadding + bottomPadding + 4)
+                    leftPadding: 9; rightPadding: (root.width < 1050) ? 5 : 9; topPadding: 5; bottomPadding: 5; Accessible.name: "Мой профиль"
                     onClicked: root.navigate("profile", null)
                     contentItem: RowLayout {
                         spacing: 8
                         Rectangle {
-                            Layout.preferredWidth: workspaceRail.narrowGame ? 30 : 34; Layout.preferredHeight: Layout.preferredWidth
+                            Layout.preferredWidth: workspaceRail.shortGame ? 27 : (root.width < 1050) ? 30 : 34; Layout.preferredHeight: Layout.preferredWidth
                             radius: 7; color: root.theme[13]; border.color: root.theme[6]
                             Image {
                                 objectName: "railVerifiedSkin"; id: railFace
@@ -1885,30 +2291,38 @@ ApplicationWindow {
                                 visible: status === Image.Ready
                             }
                             LibraryGlyph { visible: !railFace.visible; anchors.centerIn: parent; name: "Players"; ink: root.theme[15] }
-                            RankBadge { objectName: "railFounderFrame"; logicalEdge: workspaceRail.narrowGame ? 30 : 34; anchors.fill: parent; visible: root.ownFounderFrame; level: 1; creatorFrame: true }
+                            RankBadge { objectName: "railFounderFrame"; logicalEdge: workspaceRail.shortGame ? 27 : (root.width < 1050) ? 30 : 34; anchors.fill: parent; visible: root.ownFounderFrame; level: 1; creatorFrame: true }
                         }
                         ColumnLayout { id: railIdentityText; Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 3
+                            GridLayout {
+                                columns: root.width < 1050 && !workspaceRail.shortGame ? 1 : 2
+                                Layout.fillWidth: true; columnSpacing: 3; rowSpacing: 1
                                 Label {
                                     id: railNickname
                                     Layout.fillWidth: true; Layout.minimumWidth: 0
-                                    wrapMode: Text.NoWrap; elide: Text.ElideRight
+                                    wrapMode: (root.width < 1050) ? Text.Wrap : Text.NoWrap
+                                    elide: !root.serverArea && root.width < 1050 ? Text.ElideNone : Text.ElideRight
+                                    maximumLineCount: (root.width < 1050) ? 2 : 1
+                                    clip: (root.width < 1050)
                                     Accessible.name: railNickname.text
                                     ToolTip.visible: railProfile.hovered && railNickname.truncated
                                     ToolTip.text: railNickname.text
                                     text: accountState.online || accountState.offline ? accountState.nickname : "Мой профиль"
                                     textFormat: Text.PlainText; color: progressState.rank?.badge === "creator" ? "#FFCF85" : root.theme[14]
-                                    font.pixelSize: 12; font.weight: Font.DemiBold
+                                    font.pixelSize: (root.width < 1050) ? 11 : 12; font.weight: Font.DemiBold
                                 }
-                                RankBadge { objectName: "railRankBadge"; visible: accountState.online && progressState.available; level: progressState.rank?.level || 0; Layout.preferredWidth: 19; Layout.preferredHeight: 19 }
-                                RankBadge { objectName: "railCreatorBadge"; visible: accountState.online && root.ownFounderSeal; creator: true; level: 1; Layout.preferredWidth: 19; Layout.preferredHeight: 19 }
+                                RowLayout {
+                                    visible: accountState.online && (progressState.available || root.ownFounderSeal)
+                                    spacing: 3
+                                    RankBadge { objectName: "railRankBadge"; visible: accountState.online && progressState.available; level: progressState.rank?.level || 0; Layout.preferredWidth: 19; Layout.preferredHeight: 19 }
+                                    RankBadge { objectName: "railCreatorBadge"; visible: accountState.online && root.ownFounderSeal; creator: true; level: 1; Layout.preferredWidth: 19; Layout.preferredHeight: 19 }
+                                }
                             }
                             Label {
                                 Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap
                                 objectName: "miniProfileTime"
                                 text: accountState.online ? (progressState.timeAvailable ? root.miniDuration(progressState.totalSeconds) :
-                                      root.ownOverview.totalSeconds !== undefined ? root.miniDuration(root.ownOverview.totalSeconds) : "—") + " в Wither" :
+                                      root.ownOverview.totalSeconds !== undefined ? root.miniDuration(root.ownOverview.totalSeconds) : "—") + (workspaceRail.shortGame ? "" : " в Wither") :
                                       accountState.offline ? "Локальный профиль" : "0 мин на ПК"
                                 color: root.theme[15]; font.pixelSize: 10
                             }
@@ -1917,20 +2331,40 @@ ApplicationWindow {
                                 Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap; elide: Text.ElideNone
                                 text: root.ownOverview.last || ""
                                 textFormat: Text.PlainText
-                                visible: !!text
+                                visible: !!text && !workspaceRail.shortGame
                                 color: root.theme[15]; font.pixelSize: 9
                             }
                         }
                         LibraryGlyph { visible: !workspaceRail.narrowGame; name: "Chevron"; ink: root.theme[15]; Layout.preferredWidth: 12; Layout.preferredHeight: 12 }
                     }
-                    WinterTrim { visible: root.winter; style: 1; width: parent.width-24; height: 12; anchors.horizontalCenter: parent.horizontalCenter; y: -7 }
+                    WinterTrim { visible: root.winter; style: 1; width: parent.width-24; height: 12; anchors.horizontalCenter: parent.horizontalCenter; y: workspaceRail.shortGame ? -4 : -7 }
+                }
+                SidebarButton {
+                    id: railLauncherSettings
+                    objectName: "workspaceNav-settings"
+                    visible: !root.serverArea
+                    Layout.fillWidth: true
+                    implicitHeight: 31
+                    theme: root.theme; navRow: true; flatRail: true; leadingText: true
+                    text: root.footerEnglish ? "Settings" : "Настройки"
+                    selected: root.currentPage === "settings"
+                    leftPadding: 10; rightPadding: 8
+                    contentItem: RowLayout {
+                        spacing: 8
+                        LibraryGlyph { name: "Gear"; Layout.preferredWidth: 16; Layout.preferredHeight: 16; ink: railLauncherSettings.railIconInk }
+                        Label {
+                            Layout.fillWidth: true; text: railLauncherSettings.text; color: railLauncherSettings.railLabelInk
+                            font.pixelSize: root.width < 1050 ? 12 : 14
+                            font.weight: railLauncherSettings.selected ? Font.Bold : Font.DemiBold
+                        }
+                    }
+                    onClicked: root.navigate("settings",null)
                 }
                 ColumnLayout {
                     visible: root.currentPage === "server-catalogue" || (root.serverArea && root.serverSettingsOnly)
-                    Label { text: "Локальная установка"; Layout.leftMargin: 10; font.pixelSize: 12; font.weight: Font.DemiBold; color: root.theme[14] }
-                    Label { text: "Данные хранятся на ПК"; Layout.leftMargin: 10; font.pixelSize: 12; color: root.theme[15] }
+                    Label { text: root.footerEnglish ? "Local setup" : "Локальная установка"; Layout.leftMargin: 10; font.pixelSize: 12; font.weight: Font.DemiBold; color: root.theme[14] }
                 }
-                Label { visible: root.currentPage === "servers" && !root.serverSettingsOnly; text: root.serverConsoleModel.running ? "●  Запущен" : "○  Остановлен"; color: root.theme[15]; leftPadding: 9; bottomPadding: 4 }
+                Label { visible: root.currentPage === "servers" && !root.serverSettingsOnly; text: root.serverConsoleModel.running ? (root.footerEnglish ? "●  Running" : "●  Запущен") : (root.footerEnglish ? "○  Stopped" : "○  Остановлен"); color: root.theme[15]; leftPadding: 9; bottomPadding: 4 }
             }
         }
         ColumnLayout {
@@ -1947,6 +2381,8 @@ ApplicationWindow {
                 Library {
                     anchors.fill: parent
                     id: gameLibrary
+                    atlasEnglish: root.footerEnglish
+                    modrinthAvailable: root.mrpackDownloadAvailable || root.libraryModel.fixtureMode
                     archiveDropHost: archiveDropWorkspace
                     archiveDropEnabled: !root.serverArea && (root.currentPage !== "library" || edition === 0) &&
                         !packEntry.visible && !packDialog.visible && !guide.active && !guideWelcome.visible && !openIndex.visible && !(root.currentPage === "settings" && launcherPrefs.dirty) &&
@@ -1965,18 +2401,7 @@ ApplicationWindow {
                     onOpenRequested: openIndex.open()
                     onPackAction: (kind,id) => root.openPackAction(kind,id)
                     onModsDropped: (id, files) => packDialog.acceptLibraryModDrop(root.libraryModel.previewPack(id),files)
-                    onArchiveDropped: files => {
-                        if (root.libraryModel.readOnly) return
-                        const next = root.droppedArchiveQueue.slice()
-                        const have = new Set(next.map(file => file.toString()))
-                        if (packEntry.visible && packEntry.manifestFile) have.add(packEntry.manifestFile.toString())
-                        for (const file of files) {
-                            const key = file.toString()
-                            if (!have.has(key)) { next.push(file); have.add(key) }
-                        }
-                        root.droppedArchiveQueue = next
-                        root.pickNextDroppedArchive()
-                    }
+                    onArchiveDropped: files => root.enqueueDroppedArchives(files)
                     onPackSettings: function(name, minecraft, loader, memory, id) {
                         packDialog.packId = id
                         packDialog.packName = name
@@ -2036,11 +2461,13 @@ ApplicationWindow {
                     frameOverride: profileDialog.equippedFrame
                     ownOutfit: profileDialog.outfit
                     ownOverview: root.ownOverview
+                    serverEnglish: root.footerEnglish
                     pageKey: root.currentPage === "library" || root.currentPage === "server-catalogue" ? "friends" : root.currentPage
                     onAction: function(title, kind) { root.showPreview(title, kind) }
                 }
                 ServerEntry {
                     id: entryPage
+                    english: root.footerEnglish
                     versionCatalog: root.serverCreationVersions
                     objectName: "serverEntry"
                     theme: root.theme; running: root.serverConsoleModel.running; fixture: serverFixture
@@ -2165,8 +2592,8 @@ ApplicationWindow {
                                 return root.libraryModel.wpfImportStatus()
                             }
                             return root.libraryModel.wpfImportNotice ||
-                                (root.vanillaClientControl && root.vanillaClientControl.busy ? root.vanillaClientControl.notice :
-                                 root.libraryModel.jobNotice || (root.vanillaClientControl ? root.vanillaClientControl.notice : ""))
+                                (root.vanillaClientControl && root.vanillaClientControl.busy ? root.currentGameNotice :
+                                 root.libraryModel.jobNotice || root.currentGameNotice)
                         }
                         color: root.theme[15]; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
                         Layout.leftMargin: footerProfileButton.visible ? 10 : 0
@@ -2176,6 +2603,35 @@ ApplicationWindow {
                         }
                         WitherHint { theme: root.theme; visible: footerNotice.truncated && migrationNoticeHover.hovered; text: footerNotice.text }
                         HoverHandler { id: migrationNoticeHover }
+                    }
+                    WButton {
+                        objectName: "archiveBatchReportButton"
+                        visible: !root.serverArea && root.droppedArchiveReportReady && !root.droppedBatchActive
+                        theme: root.theme; implicitHeight: 22; font.pixelSize: 11
+                        leftPadding: 7; rightPadding: 7; topPadding: 0; bottomPadding: 0
+                        text: footerRow.compact ? (root.footerEnglish ? "Results" : "Итоги") :
+                              (root.footerEnglish ? "Import results" : "Итоги импорта")
+                        Accessible.name: root.footerEnglish ? "Archive import results" : "Итоги импорта архивов"
+                        onClicked: archiveReportDialog.open()
+                    }
+                    WButton {
+                        objectName: "interruptedPackDeletionButton"
+                        visible: !root.serverArea && root.libraryModel.interruptedPackDeletionFolders.length > 0
+                        theme: root.theme; implicitHeight: 22; font.pixelSize: 11
+                        leftPadding: 7; rightPadding: 7; topPadding: 0; bottomPadding: 0
+                        text: footerRow.compact ? (root.footerEnglish ? "Check files" : "Проверить файлы")
+                              : (root.footerEnglish ? "Unfinished deletion" : "Незавершённое удаление")
+                        Accessible.name: root.footerEnglish ? "Review unfinished deletion" : "Проверить незавершённое удаление"
+                        onClicked: interruptedPackDeletionDialog.open()
+                    }
+                    WButton {
+                        objectName: "retryStagedPackDeletion"
+                        visible: !root.serverArea && root.libraryModel.stagedPackDeletionPending
+                        enabled: !root.libraryModel.packRemovalBusy
+                        theme: root.theme; implicitHeight: 22; font.pixelSize: 11
+                        leftPadding: 7; rightPadding: 7; topPadding: 0; bottomPadding: 0
+                        text: root.footerEnglish ? "Retry deletion" : "Повторить удаление"
+                        onClicked: root.libraryModel.retryStagedPackDeletion()
                     }
                     WButton {
                         id: cancelWpfImport
@@ -2274,6 +2730,7 @@ ApplicationWindow {
         anchors.fill: workspaceSurface
         z: 5
         allowed: root.navigationMotion
+        anchorWithinSurface: true
         sourceSurface: workspaceSurface
         themeIndex: root.paletteThemeIndex
     }

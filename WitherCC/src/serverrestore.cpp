@@ -53,8 +53,8 @@ bool writeNew(const QString &path,const QByteArray &bytes) {
 bool moveFolder(const QString &from,const QString &to) {
     if(!PackFiles::plainDirectoryTree(from) || exists(to) || !PackFiles::plainDirectoryTree(QFileInfo(to).absolutePath())) return false;
 #ifdef Q_OS_WIN
-    return MoveFileExW(QDir::toNativeSeparators(from).toStdWString().c_str(),
-                       QDir::toNativeSeparators(to).toStdWString().c_str(),MOVEFILE_WRITE_THROUGH);
+    const auto source=PackFiles::win32FilePath(from), target=PackFiles::win32FilePath(to);
+    return !source.empty() && !target.empty() && MoveFileExW(source.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH);
 #else
     return QDir().rename(from,to);
 #endif

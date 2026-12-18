@@ -160,6 +160,7 @@ bool VanillaLaunch::Plan::appendLocalServer(quint16 port) {
 
 VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString &version,
     const QByteArray &officialMetadata,const QStringList &javaHomes,int memoryMiB,ContentTransfer &task,const FabricProfile::Profile *fabric,const QString &instanceGame,const ForgeClientPrep::Profile *forge,bool localOnly) {
+    task.activity=ContentTransfer::GameInstalledCheck;
     const auto failure=[](const QString &text){ Plan r;r.error=text;return r; };
     if((fabric && forge) || task.cancelled() || !QDir::isAbsolutePath(gameRoot) || gameRoot.startsWith("//") ||
        !PackFiles::plainDirectoryTree(gameRoot) || !WorldZip::safeName(version) || memoryMiB<512 || memoryMiB>32768)
@@ -359,6 +360,7 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
     if(!plan.natives->isValid()) return failure(QStringLiteral("Не удалось создать временную папку платформенных библиотек."));
     QSet<QString> names;
     qint64 written=0;
+    if(!extractArchives.isEmpty()) task.activity=ContentTransfer::GameNativeExtract;
     for(const auto &rel:extractArchives) {
         QFile jar(game.filePath(rel));
         WorldZip::Layout layout;
@@ -383,6 +385,7 @@ VanillaLaunch::Plan VanillaLaunch::prepare(const QString &gameRoot,const QString
     }
     // Recent LWJGL versions provide platform jars as normal classpath artifacts;
     // just like WPF, Java loads their resource binaries from the verified jars.
+    task.activity=ContentTransfer::GameLaunchConfig;
     const auto args=data["arguments"].toObject();
     const auto officialGame=args["game"].toArray();
     plan.multiplayerQuickPlay=supportsQuickPlay(officialGame,"--quickPlayMultiplayer", "${quickPlayMultiplayer}","is_quick_play_multiplayer");

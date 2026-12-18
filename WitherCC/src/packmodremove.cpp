@@ -131,8 +131,8 @@ class Transaction {
     bool marked = false;
 
     bool safe() const {
-        return !stageId.isEmpty() && !originalsId.isEmpty() && Journal::directoryId(stage) == stageId &&
-               Journal::directoryId(originals) == originalsId && PackFiles::plainDirectoryTree(mods);
+        return !stageId.isEmpty() && !originalsId.isEmpty() && Journal::removalDirectoryId(stage) == stageId &&
+               Journal::removalDirectoryId(originals) == originalsId && PackFiles::plainDirectoryTree(mods);
     }
     QString check() const {
         if (task.cancelled()) return "cancelled";
@@ -174,8 +174,8 @@ class Transaction {
         for (auto &item : moves) {
             result.file = item->name;
             if (auto reason = check(); !reason.isEmpty()) return reason;
-            if (!Journal::renameNew(item->file,originals+"/"+item->name)) return "backup";
-            item->saved = true;
+            if (!Journal::moveRemovalFile(item->file,mods+"/"+item->name,originals+"/"+item->name,&item->saved))
+                return "backup";
             if (!item->verified(task)) return "sha512";
             ++count;
             if (notify) notify(item->name,count);
@@ -184,7 +184,7 @@ class Transaction {
         if (!unchanged(true)) return "changed";
         if (!plan.current.load() || !safe() || Journal::interrupted(instance,stage)) return "interrupted";
         if (!task.beginCommit()) return "cancelled";
-        if (!Journal::renameNew(marker,stage+"/removed.json")) return "journal";
+        if (!Journal::moveRemovalFile(marker,stage+"/commit.json",stage+"/removed.json")) return "journal";
         result.file.clear();
         result.removed = count;
         return "removed";
@@ -195,20 +195,12 @@ class Transaction {
         for (auto it = moves.rbegin(); it != moves.rend(); ++it) {
             auto &item = **it;
             if (!item.saved) continue;
-            if (!safe() || !item.verified(restore) || !Journal::renameNew(item.file,mods+"/"+item.name))
+            if (!safe() || !item.verified(restore) || !Journal::moveRemovalFile(item.file,originals+"/"+item.name,mods+"/"+item.name))
                 result.rollbackFailed.append(item.name);
         }
         if (!result.rollbackFailed.isEmpty() || !safe()) return;
         // Never unlink a path that may have been occupied by somebody else.
-        if (marked) {
-#ifdef Q_OS_WIN
-            if (!marker.isOpen()) return;
-            FILE_DISPOSITION_INFO drop{TRUE};
-            const auto h = reinterpret_cast<HANDLE>(_get_osfhandle(marker.handle()));
-            if (!SetFileInformationByHandle(h,FileDispositionInfo,&drop,sizeof(drop))) return;
-            marker.close();
-#endif
-        }
+        if (marked && !Journal::discardRemovalMarker(marker,stage+"/commit.json")) return;
         if (QDir().rmdir(originals) && QDir().rmdir(stage)) result.backupPath.clear();
     }
 public:
@@ -221,8 +213,8 @@ public:
         stage = directory.path();
         originals = stage+"/originals";
         if (!QDir().mkdir(originals)) { QDir().rmdir(stage); return {"stage"}; }
-        stageId = Journal::directoryId(stage);
-        originalsId = Journal::directoryId(originals);
+        stageId = Journal::removalDirectoryId(stage);
+        originalsId = Journal::removalDirectoryId(originals);
         Result result;
         result.backupPath = stage;
         try { result.code = execute(notify,result); }
@@ -243,7 +235,7 @@ QVariantMap review(Scope scope, const QStringList &files, const Metadata &metada
 
 Result apply(Ticket ticket, Scope scope, const Metadata &metadata, ContentTransfer &task,
              const Editable &editable, const PackModInstall::Published &moved) {
-#ifndef Q_OS_WIN
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX) && !defined(Q_OS_MACOS)
     return {"unsupported"};
 #else
     scope.loader = ModrinthContent::clientLoader(scope.loader);

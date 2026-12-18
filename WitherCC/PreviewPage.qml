@@ -25,6 +25,7 @@ ScrollView {
     property string launcherVersion: ""
     property bool motion: true
     property bool winterDecoration: false
+    property bool serverEnglish: false
     signal requestServerPower()
     signal requestCover()
     required property var themeNames
@@ -111,7 +112,7 @@ ScrollView {
             transform: HeadingShift { watched: achievementsHeading }
             visible: !["friends","servers","profile","journals","screenshots","settings"].includes(view.pageKey)
             Layout.fillWidth: true
-            Label { objectName: view.pageKey === "achievements" ? "AchievementsTitle" : ""; text: view.definition[0]; color: view.theme[14]; font.pixelSize: 34; font.letterSpacing: -1.95; font.weight: Font.Bold; Layout.fillWidth: true; elide: Text.ElideRight }
+            Label { objectName: view.pageKey === "achievements" ? "AchievementsTitle" : ""; text: view.pageKey === "achievements" && view.launcherSettingsState.committed.language === 1 ? "Achievements" : view.definition[0]; color: view.theme[14]; font.pixelSize: 34; font.letterSpacing: -1.95; font.weight: Font.Bold; Layout.fillWidth: true; elide: Text.ElideRight }
             WButton {
                 visible: ["friends","profile","servers"].includes(view.pageKey)
                 theme: view.theme
@@ -120,7 +121,7 @@ ScrollView {
                 onClicked: view.action(text, view.pageKey === "profile" ? "workshop" : view.pageKey)
             }
         }
-        Label { visible: !["friends","servers","profile","journals","screenshots","settings"].includes(view.pageKey); text: view.definition[1]; font.pixelSize: 12; color: view.theme[15]; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+        Label { visible: !["friends","servers","profile","journals","screenshots","settings"].includes(view.pageKey); text: view.pageKey === "achievements" && view.launcherSettingsState.committed.language === 1 ? "Only progress verified by Wither is shown." : view.definition[1]; font.pixelSize: 12; color: view.theme[15]; Layout.fillWidth: true; wrapMode: Text.WordWrap }
         Flow {
             Layout.fillWidth: true
             visible: view.pageKey !== "servers" && view.definition[2].length > 0
@@ -211,6 +212,7 @@ ScrollView {
         ProgressPage {
             theme: view.theme
             progress: view.progressState
+            english: view.launcherSettingsState.committed.language === 1
         }
     }
 
@@ -228,6 +230,7 @@ ScrollView {
         id: servers
         ServerPreview {
             objectName: "serverPreview"
+            english: view.serverEnglish
             consoleModel: view.serverConsoleModel
             playersModel: view.serverPlayersModel
             fixture: view.serverFixture

@@ -10,6 +10,13 @@ Dialog {
     property var versionCatalog: null
     property var clientControl: null
     property string loaderBuild: ""
+    property bool detailsPlayAvailable: false
+    property bool detailsEnglish: false
+    function words(ru: string, en: string): string { return detailsEnglish ? en : ru }
+    function memoryText(mib: int): string {
+        return mib >= 1024 ? (mib / 1024) + words(" ГБ"," GB") : mib + words(" МБ"," MB")
+    }
+    signal playDetails(string id)
     readonly property string effectiveLoaderBuild: loader === "Forge" && loaderBuild.startsWith(minecraft + "-")
         ? loaderBuild.slice(minecraft.length + 1) : loaderBuild
     property string selectedLoaderBuild: ""
@@ -212,7 +219,7 @@ Dialog {
     }
     property string status: ""
     readonly property var navSections: [0,5,1,2,3,4]
-    readonly property var nav: ["Основное","Моды","Ресурспаки","Шейдеры","Миры"]
+    readonly property var nav: [words("Основное","General"),words("Моды","Mods"),words("Ресурспаки","Resource packs"),words("Шейдеры","Shaders"),words("Миры","Worlds")]
     readonly property var displayed: Content.rowsFor(contentDraft,section,query,0)
     function show(kind) { draftName=packName; const saved=libraryModel.previewPack(packId); loaderBuild=saved.build || ""; backupDays=saved.backupDays || 0; draftBackupDays=backupDays; mode = kind; memoryInMiB = false; draftMemory(memoryMiB); section = 0; query = ""; status = ""; open() }
     onSectionChanged: {
@@ -222,61 +229,84 @@ Dialog {
     }
     modal: true
     closePolicy: Popup.CloseOnEscape
-    width: Math.min(mode === "settings" ? 1080 : 660, parent.width - 30)
-    height: Math.min(mode === "settings" ? 920 : mode === "game-options" ?
+    width: Math.min(mode === "settings" ? 1000 : 660, parent.width - 30)
+    height: Math.min(mode === "settings" ? 760 : mode === "game-options" ?
         (!optionSection ? (width >= 595 ? 465 : 610) : optionSection === "resources" ? 490 :
          advancedSection ? 505 : shaderSection ? 325 : 600) : 575, parent.height - 30)
     x: (parent.width - width) / 2
     y: (parent.height - height) / 2
-    padding: view.mode === "settings" ? 18 : 14
-    background: Rectangle { radius: 15; color: view.mode === "settings" ? view.theme[3] : view.theme[4]; border.color: view.theme[6] }
+    padding: 14
+    background: Rectangle { radius: 15; color: view.theme[4]; border.color: view.theme[6] }
     header: Rectangle {
-        implicitHeight: view.mode === "settings" ? 90 : 50
-        radius: 13; color: view.mode === "settings" ? "transparent" : view.theme[10]
+        objectName: "packSettingsHeader"
+        implicitHeight: view.mode === "settings" ? Math.max(84, headingGroup.implicitHeight + 20) : 50
+        radius: 13
+        color: view.theme[10]
         Rectangle {
             visible: view.mode === "settings"
-            x: 19; y: 16; width: 41; height: 41; radius: 10
-            color: view.theme[12]; border.color: view.theme[5]
-            LibraryGlyph { anchors.centerIn: parent; name: "Settings"; ink: view.theme[16]; width: 19; height: 19 }
+            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+            anchors.leftMargin: 14; anchors.rightMargin: 14
+            height: 1; color: view.theme[5]
         }
         RowLayout {
-            visible: view.mode !== "settings"
-            anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10
+            anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 12
+            anchors.topMargin: 8; anchors.bottomMargin: 8
             spacing: 10
             Rectangle {
-                Layout.preferredWidth: 32; Layout.preferredHeight: 32
-                radius: 8; color: view.theme[12]
-                LibraryGlyph { anchors.centerIn: parent; name: "Settings"; ink: view.theme[16]; width: 17; height: 17 }
+                Layout.preferredWidth: view.mode === "settings" ? 38 : 32
+                Layout.preferredHeight: Layout.preferredWidth
+                radius: 9; color: view.theme[12]; border.color: view.theme[6]
+                LibraryGlyph { anchors.centerIn: parent; name: view.mode === "settings" ? "Cube" : "Settings"; ink: view.theme[16]; width: 18; height: 18 }
             }
             ColumnLayout {
-                Layout.fillWidth: true; spacing: 1
+                id: headingGroup
+                Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
                 Label {
-                    visible: !!view.optionSection; Layout.fillWidth: true
-                    text: "НАСТРОЙКИ MINECRAFT"; color: view.theme[15]
-                    font.pixelSize: 9; font.letterSpacing: 1
+                    visible: view.mode === "settings" || !!view.optionSection
+                    Layout.fillWidth: true
+                    text: view.mode === "settings" ? view.words("НАСТРОЙКИ СБОРКИ","PACK SETTINGS") :
+                        view.words("НАСТРОЙКИ MINECRAFT","MINECRAFT SETTINGS")
+                    font.pixelSize: 10; font.letterSpacing: .9; font.weight: Font.DemiBold
+                    color: view.theme[15]
                 }
                 Head {
-                    font.pixelSize: view.optionSection ? 14 : 16
-                    text: view.optionSection ? optionsEditor.item?.titleFor?.(view.optionSection) || "Настройки Minecraft" : "Настройки Minecraft"
+                    id: packTitle
+                    objectName: "packSettingsHeading"
+                    font.pixelSize: view.mode === "settings" ? 21 : 16
+                    font.weight: Font.Bold
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    clip: true
+                    text: view.mode === "settings" ? view.packName || view.words("Настройки сборки","Pack settings") :
+                        (view.optionSection ? optionsEditor.item?.titleFor?.(view.optionSection) : "") || view.words("Настройки Minecraft","Minecraft settings")
+                    WitherHint { visible: headingHover.hovered && packTitle.truncated; text: packTitle.text }
+                    HoverHandler { id: headingHover }
+                }
+                Label {
+                    objectName: "packSettingsRuntimeSummary"
+                    visible: view.mode === "settings"
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    text: ["Minecraft " + view.minecraft, [view.loader, view.effectiveLoaderBuild].filter(value => !!value).join(" "),
+                        view.memoryMiB ? view.memoryText(view.memoryMiB) : ""].filter(value => !!value).join(" · ")
+                    font.pixelSize: 11; color: view.theme[15]
+                    wrapMode: Text.WordWrap
                 }
             }
-            WButton { theme: view.theme; text: "×"; flatRail: true; Accessible.name: "Закрыть"; onClicked: view.close() }
-        }
-        Head {
-            visible: view.mode === "settings"; x: 19; y: 72; width: Math.max(0,parent.width - 54)
-            text: view.section > 0 && view.packName ? "Настройки сборки · " + view.packName : "Настройки сборки"; font.pixelSize: 21
-        }
-        WButton {
-            visible: view.mode === "settings"; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12
-            theme: view.theme; text: "×"; Accessible.name: "Закрыть"; flatRail: true; onClicked: view.close()
+            Command {
+                objectName: "packSettingsClose"
+                Layout.preferredWidth: 32; implicitHeight: 32; padding: 7
+                Accessible.name: view.words("Закрыть","Close")
+                contentItem: Item { LibraryGlyph { anchors.centerIn: parent; name: "Close"; width: 16; height: 16; ink: view.theme[14] } }
+                onClicked: view.close()
+            }
         }
     }
+
     footer: Rectangle {
         objectName: "packDialogFooter"
         color: "transparent"
         implicitHeight: footerButtons.implicitHeight + 20
         Rectangle {
-            visible: view.mode === "game-options"
             width: parent.width - 28; height: 1; x: 14
             color: view.theme[5]
         }
@@ -284,10 +314,20 @@ Dialog {
             id: footerButtons
             anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
             anchors.leftMargin: 14; anchors.rightMargin: 14; spacing: 7
+        Command {
+            objectName: "packDetailsPlay"
+            visible: view.mode === "settings" && view.section === 0 && view.detailsPlayAvailable
+            enabled: visible && !view.running && view.draftName.trim() === view.packName &&
+                     view.proposedMiB === view.memoryMiB && view.draftBackupDays === view.backupDays
+            theme: view.theme
+            text: view.detailsEnglish ? "Play" : "Играть"
+            highlightedAction: true
+            onClicked: view.playDetails(view.packId)
+        }
         Item { Layout.fillWidth: true; visible: view.mode !== "game-options" }
-        WButton {
+        Command {
             objectName: "packDialogBack"
-            theme: view.theme; text: view.mode === "game-options" ? "Назад" : "Закрыть"
+            text: view.mode === "game-options" ? view.words("Назад","Back") : view.words("Закрыть","Close")
             onClicked: {
                 if (view.mode === "game-options") {
                     view.status = ""
@@ -296,18 +336,18 @@ Dialog {
                 } else view.close()
             }
         }
-        WButton {
+        Command {
             objectName: "savePackSettingsButton"
             visible: view.mode === "settings" && view.section === 0 && !!view.packId && !view.libraryModel.readOnly
             enabled: view.proposedMiB>0 && !!view.draftName.trim() && (view.draftName.trim()!==view.packName || view.proposedMiB!==view.memoryMiB || view.draftBackupDays!==view.backupDays)
-            theme: view.theme; text: "Сохранить"; highlightedAction: true
+            theme: view.theme; text: view.words("Сохранить","Save"); highlightedAction: true
             onClicked: if(view.commitSettings(false)) view.close()
         }
         Item { Layout.fillWidth: true; visible: view.mode === "game-options" }
-        WButton {
+        Command {
             objectName: "saveGameOptions"
             visible: view.mode === "game-options" && view.optionSection !== "" && !view.running && !view.confirmOptionsRestore
-            theme: view.theme; text: "Сохранить"; highlightedAction: true
+            theme: view.theme; text: view.words("Сохранить","Save"); highlightedAction: true
             enabled: view.mode === "game-options" && (view.libraryModel.fixtureMode ? optionsEditor.item?.invalidKeys?.length === 0 :
                 view.shaderSection ? view.shaderData.available === true && view.shaderSelectionValid && view.shaderSelection !== view.shaderData.current :
                 view.optionsAvailable && (view.advancedSection ? Object.keys(view.advancedDraft).length>0 : view.optionSection === "resources" ? view.resourceOptionsAvailable && view.resourceDraftChanged :
@@ -321,19 +361,9 @@ Dialog {
         active: view.visible
         sourceComponent: ({settings: detail, "game-options": gameOptions})[view.mode]
     }
-    component Head: Label { color: view.theme[14]; font.weight: Font.DemiBold; Layout.fillWidth: true; elide: Text.ElideRight }
+    component Head: Label { color: view.theme[14]; font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.WordWrap; elide: Text.ElideNone }
+    component Command: WButton { theme: view.theme; wrapCaption: true; font.pixelSize: 12; font.weight: Font.DemiBold }
     component Note: Label { color: view.theme[15]; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-    component HeroFact: Rectangle {
-        id: fact
-        property string key
-        property string value
-        implicitWidth: Math.max(100, labels.implicitWidth+16); implicitHeight: 44
-        radius: 8; color: view.theme[11]; border.color: view.theme[5]
-        Column { id: labels; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; anchors.leftMargin: 8; spacing: 2
-            Label { text: fact.key; color: view.theme[15]; font.pixelSize: 10 }
-            Label { text: fact.value; color: view.theme[14]; font.pixelSize: 11; font.weight: Font.DemiBold }
-        }
-    }
     component Field: TextField { Layout.fillWidth: true; color: view.theme[14]; placeholderTextColor: view.theme[15]; background: Rectangle { radius: 7; color: view.theme[11]; border.color: parent.activeFocus ? view.theme[16] : view.theme[5] } }
     component Select: WpfSettingsChoice { theme: view.theme; Layout.fillWidth: true }
     component Plate: Rectangle {
@@ -352,52 +382,6 @@ Dialog {
             id: settingsLayout
             property alias modsPanel: installedPackContent
             spacing: 10
-                Rectangle {
-                    visible: view.section === 0 && settingsLayout.height >= 426
-                    Layout.fillWidth: true
-                    implicitHeight: 148
-                    color: view.theme[3]; border.color: view.theme[5]; radius: 11; clip: true
-                    Image {
-                        objectName: "packHeroArtwork"
-                        anchors.fill: parent; anchors.margins: 1
-                        source: "assets/pack/snow.jpg"; asynchronous: true
-                        fillMode: Image.PreserveAspectCrop; horizontalAlignment: Image.AlignRight
-                        sourceSize.width: 192
-                        smooth: true; mipmap: true; opacity: .76
-                    }
-                    Rectangle {
-                        anchors.fill: parent; radius: 11
-                        gradient: Gradient { orientation: Gradient.Horizontal
-                            GradientStop { position: 0.00; color: view.theme[3] }
-                            GradientStop { position: 0.31; color: view.theme[3] }
-                            GradientStop { position: 0.55; color: Qt.alpha(view.theme[3],.80) }
-                            GradientStop { position: 0.86; color: Qt.alpha(view.theme[3],.12) }
-                            GradientStop { position: 1.00; color: Qt.alpha(view.theme[3],.25) }
-                        }
-                    }
-                    Rectangle {
-                        anchors.fill: parent; radius: 11; border.color: view.theme[5]
-                        gradient: Gradient {
-                            GradientStop { position: 0; color: Qt.alpha(view.theme[3],.22) }
-                            GradientStop { position: .36; color: "transparent" }
-                            GradientStop { position: .64; color: "transparent" }
-                            GradientStop { position: 1; color: Qt.alpha(view.theme[3],.58) }
-                        }
-                    }
-                    ColumnLayout {
-                        anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.margins: 16
-                        width: parent.width * 0.58
-                        Note { text: "МОЯ СБОРКА"; font.letterSpacing: 1.1 }
-                        Head { text: view.packName; font.pixelSize: 22 }
-                        Note { text: "Minecraft " + view.minecraft + "  ·  " + view.loader }
-                        Item { Layout.fillHeight: true }
-                        RowLayout {
-                            spacing: 6
-                            HeroFact { key: "Наиграно в сборке"; value: "—" }
-                            HeroFact { key: "Последний запуск"; value: "Не запускалась" }
-                        }
-                    }
-                }
                 Note { visible: view.running; text: "Игра запущена. Изменения настроек запуска применятся в следующий раз. Файлы текущей игры не изменятся." }
                 GridLayout {
                     id: detailGrid
@@ -408,18 +392,18 @@ Dialog {
                     rowSpacing: 8
                     Rectangle {
                         Layout.alignment: Qt.AlignTop
-                        Layout.preferredWidth: detailGrid.columns === 2 ? 153 : settingsLayout.width
+                        Layout.preferredWidth: detailGrid.columns === 2 ? 162 : settingsLayout.width
                         Layout.minimumWidth: Layout.preferredWidth
                         Layout.maximumWidth: Layout.preferredWidth
                         implicitHeight: tabs.implicitHeight+12
-                        radius: 14; color: view.theme[3]; border.color: view.theme[5]
+                        radius: 12; color: view.theme[10]; border.color: view.theme[5]
                         Flow {
                         id: tabs
                         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 6
                         spacing: 2
                         Repeater {
-                            model: [view.nav[0],qsTr("Загрузчик"),...view.nav.slice(1)]
-                            delegate: WButton {
+                            model: [view.nav[0],view.words("Загрузчик","Loader"),...view.nav.slice(1)]
+                            delegate: Command {
                                 required property int index
                                 required property string modelData
                                 id: tab
@@ -427,11 +411,11 @@ Dialog {
                                 implicitHeight: 29
                                 font.pixelSize: 12
                                 theme: view.theme; text: modelData; selected: view.section === view.navSections[index]; flatRail: true
-                                objectName: index === 1 ? "packLoaderTab" : ""
+                                objectName: ["packSettingsGeneralTab","packLoaderTab","packSettingsModsTab","packSettingsResourcesTab","packSettingsShadersTab","packSettingsWorldsTab"][index]
                                 contentItem: RowLayout {
                                     spacing: 5
                                     LibraryGlyph { name: ["Gear","Cube","Cube","Layers","Grid","World"][tab.index]; ink: view.theme[16] }
-                                    Label { Layout.fillWidth: true; text: tab.text; color: view.theme[14] }
+                                    Label { Layout.fillWidth: true; text: tab.text; textFormat: Text.PlainText; color: view.theme[14]; wrapMode: Text.WordWrap }
                                 }
                                 onClicked: view.section = view.navSections[index]
                             }
@@ -442,6 +426,7 @@ Dialog {
                         id: scroll
                         Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0
                         clip: true
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                         contentItem: Flickable {
                             id: detailFlick
                             objectName: "packSettingsScroller"
@@ -462,33 +447,33 @@ Dialog {
                         id: settingsBody
                         width: Math.max(0,detailFlick.width - 10)
                         spacing: 6
-                        Head { text: view.section === 5 ? qsTr("Загрузчик") : (view.nav[view.section] || ""); font.pixelSize: 17 }
+                        Head { text: view.section === 5 ? view.words("Загрузчик","Loader") : (view.nav[view.section] || ""); font.pixelSize: 17 }
                         Plate {
                             visible: view.section === 0
-                            Head { text: "Название сборки" }
-                            Field { objectName: "packSettingsNameInput"; text: view.draftName; maximumLength: 84; readOnly: view.libraryModel.readOnly; placeholderText: "Название сборки"; onTextEdited: { view.draftName=text; view.status="" } }
+                            Head { text: view.words("Название сборки","Pack name") }
+                            Field { objectName: "packSettingsNameInput"; text: view.draftName; maximumLength: 84; readOnly: view.libraryModel.readOnly; placeholderText: view.words("Название сборки","Pack name"); onTextEdited: { view.draftName=text; view.status="" } }
                         }
                         Plate {
                             visible: view.section === 0
-                            Head { text: "Память при запуске" }
-                            Note { text: "Выделенная память · " + (view.proposedMiB ? view.proposedMiB / 1024 + " ГБ" : "—") }
+                            Head { text: view.words("Память при запуске","Launch memory") }
+                            Note { text: view.words("Выделенная память","Allocated memory") + " · " + (view.proposedMiB ? view.memoryText(view.proposedMiB) : "—") }
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 5
                                 Repeater {
                                     model: [0.5, 2, 4, 8, 16, 32]
-                                    delegate: WButton {
+                                    delegate: Command {
                                         required property int index
                                         required property real modelData
                                         theme: view.theme
-                                        implicitWidth: 75
-                                        implicitHeight: 68
+                                        implicitWidth: 67
+                                        implicitHeight: 50
                                         selected: memory.value === modelData
-                                        text: modelData === 0.5 ? "512 МБ" : modelData + " ГБ"
+                                        text: view.memoryText(Math.round(modelData * 1024))
                                         contentItem: Column {
                                             spacing: 3
-                                            Image { anchors.horizontalCenter: parent.horizontalCenter; source: "assets/pack/ram-" + index + ".png"; width: 43; height: 28; fillMode: Image.PreserveAspectFit; asynchronous: true }
-                                            Label { anchors.horizontalCenter: parent.horizontalCenter; text: modelData === 0.5 ? "512 МБ" : modelData + " ГБ"; color: view.theme[14] }
+                                            Image { anchors.horizontalCenter: parent.horizontalCenter; source: "assets/pack/ram-" + index + ".png"; width: 29; height: 19; fillMode: Image.PreserveAspectFit; asynchronous: true }
+                                            Label { anchors.horizontalCenter: parent.horizontalCenter; text: view.memoryText(Math.round(modelData * 1024)); color: view.theme[14] }
                                         }
                                         objectName: "packMemoryPreset-" + index
                                         enabled: !view.libraryModel.readOnly && modelData * 1024 <= view.ramLimit
@@ -512,42 +497,45 @@ Dialog {
                                 }
                             }
                             RowLayout {
-                                Note { text: "Точное значение"; Layout.fillWidth: false }
+                                Note { text: view.words("Точное значение","Exact amount"); Layout.fillWidth: false }
                                 Field { objectName: "packSettingsMemoryInput"; text: view.memoryEntry; maximumLength: 14; readOnly: view.libraryModel.readOnly; onTextEdited: { view.memoryEntry=text; if(view.proposedMiB) view.previewMemory=view.proposedMiB }
-                                    Accessible.name: "Точное количество памяти" }
-                                Select { Layout.fillWidth: false; Layout.preferredWidth: 75; menuMinimumWidth: 75; model: ["ГБ","МиБ"]; currentIndex: view.memoryInMiB ? 1 : 0
+                                    Accessible.name: view.words("Точное количество памяти","Exact memory amount") }
+                                Select { Layout.fillWidth: false; Layout.preferredWidth: 75; menuMinimumWidth: 75; model: view.detailsEnglish ? ["GB","MiB"] : ["ГБ","МиБ"]; currentIndex: view.memoryInMiB ? 1 : 0
                                     onActivated: function(index) {
                                         const current=view.proposedMiB
                                         view.memoryInMiB=index===1
                                         view.memoryEntry=current ? String(view.memoryInMiB?current:current/1024) : ""
                                     }
                                 }
-                                WButton { objectName: "packSettingsApplyMemory"; theme: view.theme; text: "Применить"; enabled: !!view.packId && !view.libraryModel.readOnly && view.proposedMiB > 0 && view.proposedMiB!==view.memoryMiB; onClicked: view.commitSettings(true) }
+                                Command { objectName: "packSettingsApplyMemory"; theme: view.theme; text: view.words("Применить","Apply"); enabled: !!view.packId && !view.libraryModel.readOnly && view.proposedMiB > 0 && view.proposedMiB!==view.memoryMiB; onClicked: view.commitSettings(true) }
                             }
                             Note {
-                                text: view.proposedMiB === 0 ? qsTr("Допустимо от 512 МБ до %1 ГБ.").arg(view.ramLimit / 1024)
-                                                            : qsTr("Лимит на этом ПК: %1 ГБ с запасом для системы.").arg(view.ramLimit / 1024)
+                                text: view.proposedMiB === 0 ? view.words("Допустимо от 512 МБ до %1 ГБ.","Allowed: 512 MB to %1 GB.").arg(view.ramLimit / 1024)
+                                                            : view.words("Лимит на этом ПК: %1 ГБ с запасом для системы.","Limit on this PC: %1 GB, with memory reserved for the system.").arg(view.ramLimit / 1024)
                                 color: view.proposedMiB === 0 ? view.theme[18] : view.theme[15]
                             }
                         }
                         Plate {
                             visible: view.section === 0
-                            Head { text: "Ежедневные резервные копии" }
+                            Head { text: view.words("Ежедневные резервные копии","Daily backups") }
                             Select { objectName: "WitherInstanceBackupRetention"; Layout.maximumWidth: 350; Layout.alignment: Qt.AlignHCenter; implicitHeight: 32
                                 menuMinimumWidth: 170
                                 enabled: !view.libraryModel.readOnly; currentIndex: view.draftBackupDays
-                                Accessible.name: "Ежедневные резервные копии"
-                                model: ["Отключено","Хранить: 1 день","Хранить: 2 дня","Хранить: 3 дня","Хранить: 4 дня","Хранить: 5 дней","Хранить: 6 дней","Хранить: 7 дней"]
+                                Accessible.name: view.words("Ежедневные резервные копии","Daily backups")
+                                model: view.detailsEnglish ? ["Off","Keep 1 day","Keep 2 days","Keep 3 days","Keep 4 days","Keep 5 days","Keep 6 days","Keep 7 days"] : ["Отключено","Хранить: 1 день","Хранить: 2 дня","Хранить: 3 дня","Хранить: 4 дня","Хранить: 5 дней","Хранить: 6 дней","Хранить: 7 дней"]
                                 function chooseRetention(choice: int) {
                                     if (!enabled || choice < 0 || choice > 7) return
                                     view.draftBackupDays = choice; view.status = ""
                                 }
                                 onActivated: choice => chooseRetention(choice)
                             }
-                            Note { text: view.libraryModel.readOnly ? "Этот список открыт только для чтения." :
-                                "В копию входят миры, моды и настройки. Не чаще раза в день, пока Wither открыт и сборка не запущена. Пропущенные дни не догоняются. Ручные ZIP не удаляются." }
-                            WButton { visible: true; enabled: view.libraryModel.canUpdatePack(view.packId); text: "Обновления"; theme: view.theme; onClicked: view.requestUpdates(view.packId) }
-                            WButton { objectName: "openGameOptions"; visible: view.libraryModel.fixtureMode || (!view.libraryModel.readOnly && !!view.packId); text: "Настройки Minecraft"; theme: view.theme; onClicked: view.openGameOptions() }
+                            Note { text: view.libraryModel.readOnly ? view.words("Этот список открыт только для чтения.","This list is read-only.") :
+                                view.words("В копию входят миры, моды и настройки. Не чаще раза в день, пока Wither открыт и сборка не запущена. Пропущенные дни не догоняются. Ручные ZIP не удаляются.","Includes worlds, mods, and settings. Runs once a day at most while Wither is open and the pack is stopped. Missed days are not backfilled. Manual ZIPs are never deleted.") }
+                            Flow {
+                                Layout.fillWidth: true; spacing: 6
+                                Command { visible: true; enabled: view.libraryModel.canUpdatePack(view.packId); text: view.words("Обновления","Updates"); onClicked: view.requestUpdates(view.packId) }
+                                Command { objectName: "openGameOptions"; visible: view.libraryModel.fixtureMode || (!view.libraryModel.readOnly && !!view.packId); text: view.words("Настройки Minecraft","Minecraft settings"); onClicked: view.openGameOptions() }
+                            }
                         }
                         ColumnLayout {
                             visible: view.section === 5
@@ -555,14 +543,14 @@ Dialog {
                             spacing: 8
                             Note { text: qsTr("Minecraft %1 • %2 %3").arg(view.minecraft).arg(view.loader).arg(view.loaderBuild || "—") }
                             Note {
-                                text: view.loader === "Vanilla" ? qsTr("Эта сборка не использует загрузчик модов.") :
-                                    !view.canChangeLoaderBuild ? qsTr("Эту сборку сейчас нельзя изменить. Закрой игру и дождись завершения подготовки или импорта.") :
-                                    qsTr("Можно изменить только версию текущего загрузчика. Миры, моды, конфиги и настройки останутся на месте.")
+                                text: view.loader === "Vanilla" ? view.words("Эта сборка не использует загрузчик модов.","This pack does not use a mod loader.") :
+                                    !view.canChangeLoaderBuild ? view.words("Эту сборку сейчас нельзя изменить. Закрой игру и дождись завершения подготовки или импорта.","This pack cannot be changed now. Close the game and wait for setup or import to finish.") :
+                                    view.words("Можно изменить только версию текущего загрузчика. Миры, моды, конфиги и настройки останутся на месте.","You can only change the current loader version. Worlds, mods, configurations, and settings remain in place.")
                             }
                             Note {
                                 visible: view.canChangeLoaderBuild && (!view.loaderCatalogMatches || view.versionCatalog.busy || !view.loaderChoices.length)
-                                text: view.versionCatalog?.busy ? qsTr("Загружаю список версий…") :
-                                    (view.versionCatalog?.notice || qsTr("Нет доступных версий для этой сборки."))
+                                text: view.versionCatalog?.busy ? view.words("Загружаю список версий","Loading versions") :
+                                    (view.versionCatalog?.notice || view.words("Нет доступных версий для этой сборки.","No versions are available for this pack."))
                             }
                             WpfSettingsChoice {
                                 objectName: "packLoaderBuildChoice"
@@ -571,36 +559,36 @@ Dialog {
                                 enabled: view.canChangeLoaderBuild && view.loaderChoices.length > 0
                                 model: view.loaderChoices
                                 currentIndex: view.loaderChoices.indexOf(view.selectedLoaderBuild)
-                                displayText: currentIndex < 0 ? qsTr("Выбрать версию") : currentText
+                                displayText: currentIndex < 0 ? view.words("Выбрать версию","Choose version") : currentText
                                 onActivated: choice => {
                                     view.selectedLoaderBuild = view.loaderChoices[choice] || ""
                                     view.confirmLoaderBuild = false
                                     view.status = ""
                                 }
                             }
-                            WButton {
+                            Command {
                                 objectName: "requestPackLoaderBuild"
                                 visible: !view.confirmLoaderBuild
                                 enabled: view.canChangeLoaderBuild && view.loaderChoices.includes(view.selectedLoaderBuild) &&
                                     view.selectedLoaderBuild !== view.effectiveLoaderBuild
-                                text: qsTr("Сменить версию"); theme: view.theme
+                                text: view.words("Сменить версию","Change version"); theme: view.theme
                                 onClicked: view.confirmLoaderBuild = true
                             }
                             Note {
                                 visible: view.confirmLoaderBuild
-                                text: qsTr("Сменить %1 с %2 на %3? При следующем запуске Wither подготовит выбранную версию. Не все моды могут с ней работать.")
+                                text: view.words("Сменить %1 с %2 на %3? При следующем запуске Wither подготовит выбранную версию. Не все моды могут с ней работать.","Change %1 from %2 to %3? Wither will prepare the selected version at the next launch. Some mods may not work with it.")
                                     .arg(view.loader).arg(view.loaderBuild).arg(view.selectedLoaderBuild)
                             }
                             RowLayout {
                                 visible: view.confirmLoaderBuild
-                                WButton {
+                                Command {
                                     objectName: "confirmPackLoaderBuild"
                                     enabled: view.canChangeLoaderBuild
-                                    text: qsTr("Подтвердить"); theme: view.theme
+                                    text: view.words("Подтвердить","Confirm"); theme: view.theme
                                     onClicked: view.applyLoaderBuild()
                                 }
-                                WButton {
-                                    text: qsTr("Отмена"); theme: view.theme
+                                Command {
+                                    text: view.words("Отмена","Cancel"); theme: view.theme
                                     onClicked: view.confirmLoaderBuild = false
                                 }
                             }
@@ -616,6 +604,7 @@ Dialog {
                             id: installedPackContent
                             visible: !view.libraryModel.readOnly && (view.section === 1 || (view.section > 1 && view.section <= 4 && !view.running))
                             libraryModel: view.libraryModel; packId: view.packId; packName: view.packName
+                            maintenanceEnglish: view.detailsEnglish
                             theme: view.theme; kind: view.section === 5 ? 1 : view.section; locked: view.running
                             compactList: view.section >= 1 && view.section <= 3
                             panelHeight: detailFlick.height

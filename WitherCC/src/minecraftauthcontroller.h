@@ -79,7 +79,8 @@ private:
     std::optional<MinecraftAuth::Identity> identity_;
     std::shared_ptr<ContentTransfer> skinTask_;
     QVariantMap profileSkin_;
-    QString skinOwner_;
+    QString skinOwner_, skinNickname_;
+    bool skinMetadataPresent_=false;
     std::shared_ptr<ContentTransfer> skinUploadTask_;
     QString skinUploadNotice_;
     std::optional<MinecraftAuth::Skin> skinDescriptor_;

@@ -16,6 +16,46 @@ Item {
     required property double playedSeconds
     required property bool selected
     property bool winter: false
+    property int atlasMode: -1
+    property bool atlasEnglish: false
+    property var atlasPalette: null
+    property bool atlasNarrow: false
+    property double lastLaunchMs: 0
+    property string atlasCoverKey: ""
+    property bool favorite: false
+    property bool canRemove: false
+    function atlasWords(ru: string,en: string): string { return atlasEnglish ? en : ru }
+    readonly property string atlasCover: {
+        const ids = ["mountains","ruins","pines","desert","snow","mushrooms","coast","swamp","cherry","islands"]
+        let index = 0
+        for (let i=0; i<atlasCoverKey.length; ++i) index = (index*31+atlasCoverKey.charCodeAt(i)) % ids.length
+        // Honor the actual cover selected in the catalogue. The fallback stays stable across sorting and renaming.
+        return "assets/server/covers/" + (ids.includes(cover) ? cover : ids[index]) + "/summer/sunset.jpg"
+    }
+    readonly property string atlasActivity: {
+        const labels = []
+        if (lastLaunchMs > 0) {
+            const last = new Date(lastLaunchMs), now = new Date(), yesterday = new Date()
+            yesterday.setDate(yesterday.getDate()-1)
+            if (last.toDateString() === now.toDateString()) labels.push(atlasWords("Сегодня","Today"))
+            else if (last.toDateString() === yesterday.toDateString()) labels.push(atlasWords("Вчера","Yesterday"))
+            else labels.push(Qt.formatDateTime(last,atlasEnglish ? "yyyy-MM-dd" : "dd.MM.yyyy"))
+        }
+        if (playedSeconds >= 60) {
+            const h=Math.floor(playedSeconds/3600), m=Math.floor(playedSeconds%3600/60)
+            labels.push((h ? h + atlasWords(" ч"," h") : "") +
+                        (m ? (h ? " " : "") + m + atlasWords(" мин"," min") : ""))
+        }
+        if (!lastLaunchMs && playedSeconds < 60 && minecraft) labels.push(atlasWords("Не запускалась","Never launched"))
+        return labels.join(" · ")
+    }
+    readonly property string atlasVersion: minecraft ? "Minecraft " + minecraft : ""
+    readonly property string atlasInfo: [atlasVersion, atlasActivity].filter(value => !!value).join(" · ")
+    function runAtlasPrimary() {
+        if (gameRunning || clientBlocked || jobStage !== 0) return
+        if (checkLocal || !prepared) prepare()
+        else { choose(); action(atlasWords("Играть","Play"),"details") }
+    }
     property bool checkLocal: false
     property bool missingArchiveFiles: false
     property bool installLocal: false
@@ -42,6 +82,15 @@ Item {
     readonly property string source: provider.toLowerCase() === "modrinth" ? "Modrinth" :
                                      provider.toLowerCase() === "curseforge" ? "CurseForge" : ""
     readonly property string runtimeMetadata: [minecraft, [loader, loaderVersion].filter(s => s.length).join(" ")].filter(s => s.length).join(" \u00b7 ")
+    Loader {
+        id: cardContent
+        anchors.fill: parent
+        readonly property Item packCard: card
+        sourceComponent: card.atlasMode >= 0 ? atlasTile : existingTile
+    }
+    Component { id: atlasTile; PolarPackTile { card: cardContent.packCard } }
+    Component {
+    id: existingTile
     ItemDelegate {
         id: tile
         anchors.fill: parent
@@ -259,5 +308,6 @@ Item {
             Item { Layout.fillHeight: true }
         }
         TapHandler { acceptedButtons: Qt.RightButton; onTapped: { if (card.jobStage === 0 && !card.gameRunning) card.openMenu(tile) } }
+    }
     }
 }

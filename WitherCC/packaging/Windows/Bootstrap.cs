@@ -6,10 +6,8 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-#if LEGACY_BRIDGE
 using System.Security.Principal;
 using System.Text;
-#endif
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -79,15 +77,7 @@ internal static partial class Bootstrap
 #elif LEGACY_BRIDGE
             return RunLegacyBridge(args);
 #elif PORTABLE
-            var home = Path.GetDirectoryName(Application.ExecutablePath);
-            var cell = Path.Combine(home, ".WitherRuntime");
-            var runtime = Path.Combine(cell, Version + "-" + PayloadDigest());
-            var data = Path.Combine(home, "WitherData");
-            AssertNoLinks(data);
-            EnsureRuntime(runtime);
-            Directory.CreateDirectory(data);
-            StartWither(runtime, data);
-            return 0;
+            return RunPortable();
 #else
             Application.Run(new SetupForm());
             return 0;
@@ -110,9 +100,7 @@ internal static partial class Bootstrap
         var home=Path.GetDirectoryName(Application.ExecutablePath);
         AssertNoLinks(home);
         string upgrade=null, link=null;
-#if WITHER_WINDOWS_GITHUB_UPDATER
         string supervision=null;
-#endif
         if(args.Length==2 && args[0]=="--wither-update-ready") {
             Guid nonce;
             var targetName=Path.GetFileName(Application.ExecutablePath);
@@ -153,27 +141,32 @@ internal static partial class Bootstrap
                     // Let the already-running launcher receive an explicit Discord link using its
                     // authenticated local IPC; do not start a second managed owner.
                     if(link!=null) return RunBridgeChild(home,null,link,installed,null);
-                    return upgrade==null?0:15;
+                    if(upgrade==null && supervision==null) { SignalDesktopWake(DesktopWakeName(sid,installed)); return 0; }
+                    return 15;
                 }
                 try {
-                    var path=Path.Combine(local,"Wither","data","config","manager.lock");
-                    AssertNoLinks(path);
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    using(var marker=new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
-                    using(var maintenance=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Wither.Setup.Close."+installed))
-                    using(var forceMaintenance=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Wither.Setup.ForceClose."+installed)) {
-                        maintenance.Reset();
-                        forceMaintenance.Reset();
-                        // Same ownership check as the standalone Wither setup. A foreign
-                        // protocol handler is never replaced, and this cannot block game start.
-                        try { DiscordProtocol.Register(Registry.CurrentUser,DiscordProtocol.Path,Application.ExecutablePath,LegacyExecutable); }
-                        catch(IOException) {}
-                        catch(UnauthorizedAccessException) {}
-                        catch(System.Security.SecurityException) {}
+                    var wakeName=DesktopWakeName(sid,installed);
+                    using(var wake=CreateDesktopWake(wakeName,upgrade==null && supervision==null)) {
+                        if(wake==null)return upgrade==null && supervision==null?0:15;
+                        var path=Path.Combine(local,"Wither","data","config","manager.lock");
+                        AssertNoLinks(path);
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        using(var marker=new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+                        using(var maintenance=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Wither.Setup.Close."+installed))
+                        using(var forceMaintenance=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Wither.Setup.ForceClose."+installed)) {
+                            maintenance.Reset();
+                            forceMaintenance.Reset();
+                            // Same ownership check as the standalone Wither setup. A foreign
+                            // protocol handler is never replaced, and this cannot block game start.
+                            try { DiscordProtocol.Register(Registry.CurrentUser,DiscordProtocol.Path,Application.ExecutablePath,LegacyExecutable); }
+                            catch(IOException) {}
+                            catch(UnauthorizedAccessException) {}
+                            catch(System.Security.SecurityException) {}
 #if WITHER_WINDOWS_GITHUB_UPDATER
-                        if(supervision!=null)return RunBridgeChild(home,null,null,installed,maintenance,supervision);
+                            if(supervision!=null)return RunBridgeChild(home,null,null,installed,maintenance,supervision,wakeName);
 #endif
-                        return RunBridgeChild(home,upgrade,link,installed,maintenance);
+                            return RunBridgeChild(home,upgrade,link,installed,maintenance,null,wakeName);
+                        }
                     }
                 } finally {lifecycle.ReleaseMutex();}
             }
@@ -195,7 +188,7 @@ internal static partial class Bootstrap
         }
     }
 
-    static int RunBridgeChild(string home,string upgrade,string link,string installed,EventWaitHandle maintenance,string supervision=null) {
+    static int RunBridgeChild(string home,string upgrade,string link,string installed,EventWaitHandle maintenance,string supervision=null,string wakeName=null) {
         var local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 #if WITHER_WINDOWS_GITHUB_UPDATER
         if(upgrade==null && link==null && maintenance!=null && installed!=null && supervision==null) {
@@ -222,6 +215,7 @@ internal static partial class Bootstrap
         };
         // Propagate maintenance only to the registered child while we hold its lifecycle lock.
         launchInfo.EnvironmentVariables.Remove("WITHER_SETUP_MAINTENANCE_ID");
+        BindDesktopWake(launchInfo,wakeName);
         if(installed!=null && maintenance!=null) launchInfo.EnvironmentVariables["WITHER_SETUP_MAINTENANCE_ID"]=installed;
 #if WITHER_WINDOWS_GITHUB_UPDATER
         // Ordinary registered launch path, compiled only in this isolated
@@ -269,6 +263,7 @@ internal static partial class Bootstrap
                 RedirectStandardInput=true,RedirectStandardOutput=true
             };
             launch.EnvironmentVariables["WITHER_SETUP_MAINTENANCE_ID"]=owner;
+            BindDesktopWake(launch,normal.EnvironmentVariables["WITHER_DESKTOP_WAKE_EVENT"]);
             using(var child=Process.Start(launch)){
                 if(child==null)return 16;
                 RetailInstalledStartupProvider.SignedApplyPermit permit;
@@ -496,6 +491,78 @@ internal static partial class Bootstrap
                              catch (UnauthorizedAccessException) { } }
             } finally {
                 if (Directory.Exists(stage)) { CheckTree(stage); Directory.Delete(stage,true); }
+            }
+        }
+    }
+    // A signal only: no process commands, paths, messages or externally trusted input.
+    // Session-local name and explicit current-user ACL, independent of Qt pipe naming.
+    static string DesktopWakeName(string sid,string scope) {
+        using(var sha=SHA256.Create())
+            return @"Local\Wither.Desktop.Wake.v1."+BitConverter.ToString(
+                sha.ComputeHash(Encoding.UTF8.GetBytes(sid+"\0"+scope))).Replace("-","").ToLowerInvariant();
+    }
+    static EventWaitHandle CreateDesktopWake(string name,bool nudgeExisting=true) {
+        using(var identity=WindowsIdentity.GetCurrent()) {
+            if(identity.User==null)throw new IOException("Cannot determine Wither desktop owner.");
+            var acl=new System.Security.AccessControl.EventWaitHandleSecurity();
+            acl.SetAccessRuleProtection(true,false);
+            acl.AddAccessRule(new System.Security.AccessControl.EventWaitHandleAccessRule(identity.User,
+                System.Security.AccessControl.EventWaitHandleRights.FullControl,System.Security.AccessControl.AccessControlType.Allow));
+            bool created;
+            var signal=new EventWaitHandle(false,EventResetMode.AutoReset,name,out created,acl);
+            if(!created) {
+                // A surviving Qt owner can still hold its event after a wrapper exits.
+                using(signal){if(nudgeExisting)signal.Set();}
+                return null;
+            }
+            return signal;
+        }
+    }
+    static bool SignalDesktopWake(string name) {
+        var age=Stopwatch.StartNew();
+        do {
+            try {
+                using(var signal=EventWaitHandle.OpenExisting(name,System.Security.AccessControl.EventWaitHandleRights.Modify))
+                    return signal.Set();
+            } catch(WaitHandleCannotBeOpenedException) {
+                Thread.Sleep(40); // primary still opening its protected event
+            } catch(UnauthorizedAccessException) {return false;}
+        } while(age.ElapsedMilliseconds<1400);
+        return false; // don't launch a second owner if it isn't responsive
+    }
+    static void BindDesktopWake(ProcessStartInfo launch,string wakeName) {
+        launch.EnvironmentVariables.Remove("WITHER_DESKTOP_WAKE_EVENT");
+        if(wakeName!=null)launch.EnvironmentVariables["WITHER_DESKTOP_WAKE_EVENT"]=wakeName;
+    }
+    static int RunPortable() {
+        var home=Path.GetDirectoryName(Application.ExecutablePath);
+        using(var identity=WindowsIdentity.GetCurrent()){
+            if(identity.User==null)throw new IOException("Cannot determine Wither portable owner.");
+            var wakeName=DesktopWakeName(identity.User.Value,"portable:"+Path.GetFullPath(home).ToUpperInvariant());
+            using(var lifecycle=new Mutex(false,wakeName+".owner")){
+                bool acquired;
+                try{acquired=lifecycle.WaitOne(0);}catch(AbandonedMutexException){acquired=true;}
+                if(!acquired){SignalDesktopWake(wakeName);return 0;}
+                try {
+                    using(var wake=CreateDesktopWake(wakeName)){
+                        if(wake==null)return 0;
+                        var runtime=Path.Combine(home,".WitherRuntime",Version+"-"+PayloadDigest());
+                        var data=Path.Combine(home,"WitherData");
+                        AssertNoLinks(data);
+                        EnsureRuntime(runtime);
+                        Directory.CreateDirectory(data);
+                        var launch=new ProcessStartInfo(Executable(runtime),"--portable-data "+Quote(data)){
+                            WorkingDirectory=Path.Combine(runtime,"bin"),UseShellExecute=false
+                        };
+                        launch.EnvironmentVariables.Remove("WITHER_SETUP_MAINTENANCE_ID");
+                        BindDesktopWake(launch,wakeName);
+                        using(var child=Process.Start(launch)){
+                            if(child==null)return 16;
+                            child.WaitForExit();
+                            return child.ExitCode;
+                        }
+                    }
+                }finally{lifecycle.ReleaseMutex();}
             }
         }
     }

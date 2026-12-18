@@ -88,8 +88,13 @@ inline int localZipRoundtrip(QQuickWindow *window,QQuickItem *center,WitherTimeF
     const auto previousPage=window->property("currentPage");
     QMetaObject::Connection connected=QObject::connect(library,&Library::sharedImportFinished,window,
         [&](const QString &value,const QString &){imported=value;});
-    const bool ready=entry->setProperty("packName","ZIP fixture restored") &&
-        QMetaObject::invokeMethod(trust,"click") && click(submit);
+    constexpr int selectedMemory=3072;
+    const bool reviewed=entry->setProperty("packName","ZIP fixture restored") &&
+        QMetaObject::invokeMethod(trust,"click") && click(submit) &&
+        entry->property("stage")=="memory" && !library->sharedImportBusy() && library->total()==count+1 &&
+        QMetaObject::invokeMethod(entry,"selectRam",Q_ARG(int,selectedMemory)) &&
+        entry->property("selectedRamMiB").toInt()==selectedMemory;
+    const bool ready=reviewed && click(submit);
     auto *libraryPage=find("libraryPage");
     const auto background=libraryPage?qmlValue(libraryPage->property("backgroundArchive")).toMap():QVariantMap{};
     const bool dispatched=library->sharedImportBusy() && libraryPage &&
@@ -99,6 +104,7 @@ inline int localZipRoundtrip(QQuickWindow *window,QQuickItem *center,WitherTimeF
     for(int i=0;ready && i<100 && (library->sharedImportBusy() || entry->property("visible").toBool());++i) wait(30);
     QObject::disconnect(connected);
     if(!ready || !dispatched || library->sharedImportBusy() || imported.isEmpty() || imported==id || library->total()!=count+2 ||
+       library->previewPack(imported).value("memory").toInt()!=selectedMemory ||
        !fixture.valid || fixture.chatSends || fixture.relayChunks || fixture.relayCompletes) return 207;
     const auto restored=library->ensurePackFolder(imported);
     QFile config(restored+"/game/config/sample.txt");
@@ -197,9 +203,18 @@ inline int capture(QGuiApplication &app,QObject *root,MinecraftAuthController &a
                         if(!row || !group || !badge || expected.isEmpty() ||
                            title->property("text").toString()!=expected || !row->property("text").toString().contains(expected) ||
                            group->property("text").toString()!=QStringLiteral("СЕЙЧАС ИГРАЮТ") ||
-                           badge->property("text").toString()!=QStringLiteral("● В игре 0 сек") ||
+                           badge->property("text").toString()!=QStringLiteral("В игре 0 сек") ||
                            title->property("contentHeight").toDouble()>title->height()+1 ||
-                           row->property("contentHeight").toDouble()>row->height()+1) return 195;
+                           row->property("contentHeight").toDouble()>row->height()+1) {
+                            std::fprintf(stderr,"Playing fixture: title=%s row=%s group=%s badge=%s expected=%s; heights %.2f/%.2f %.2f/%.2f\n",
+                                qPrintable(title->property("text").toString()),
+                                row?qPrintable(row->property("text").toString()):"<missing>",
+                                group?qPrintable(group->property("text").toString()):"<missing>",
+                                badge?qPrintable(badge->property("text").toString()):"<missing>", qPrintable(expected),
+                                title->property("contentHeight").toDouble(),title->height(),
+                                row?row->property("contentHeight").toDouble():-1.,row?row->height():-1.);
+                            return 195;
+                        }
                     } else if(sceneName=="Hidden" || sceneName=="Offline") {
                         const bool hidden=sceneName=="Hidden";
                         auto *row=get(QStringLiteral("FriendsRosterActivity"));

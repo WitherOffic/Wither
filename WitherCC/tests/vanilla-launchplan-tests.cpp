@@ -86,7 +86,13 @@ int main(int argc,char **argv) {
         if(!jar.open(QIODevice::ReadOnly) || jar.size()>1024*1024) return 2;
         client=jar.readAll();
     }
-    const QByteArray resource="audio",dll="fixture platform contents";
+    const QByteArray resource="audio";
+    QByteArray dll="fixture platform contents";
+#ifdef Q_OS_MACOS
+    // A Mach-O fixture header exercises the architecture check without loading code.
+    const bool arm=PackReadiness::gameArchitecture()=="arm64";
+    dll=QByteArray::fromHex(arm?"cffaedfe0c000001":"cffaedfe07000001")+QByteArray(24,'\0');
+#endif
     const auto native=JarFixture::jar(dll,nativeName.toUtf8());
     const auto index=QJsonDocument(QJsonObject{{"objects",QJsonObject{
         {"sound",QJsonObject{{"hash",sha(resource)},{"size",resource.size()}}}}}}).toJson();
@@ -128,6 +134,7 @@ int main(int argc,char **argv) {
 #endif
     auto ok=VanillaLaunch::prepare(game,version,raw,{home},2048,t);
     if(!ok.error.isEmpty()) {qWarning().noquote()<<ok.error; return 4;}
+    if(t.activity.load()!=ContentTransfer::GameLaunchConfig || t.downloading.load()) return 117;
     const auto runtimeBin=QDir::toNativeSeparators(QFileInfo(ok.javaExecutable).absolutePath());
     if(QDir::cleanPath(QDir::fromNativeSeparators(ok.environment.value("JAVA_HOME")))!=QDir::cleanPath(QDir(runtimeBin).absoluteFilePath("..")) ||
        ok.environment.value("PATH").section(QDir::listSeparator(),0,0)!=runtimeBin ||

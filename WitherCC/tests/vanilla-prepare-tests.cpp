@@ -1,4 +1,8 @@
 #include "../src/vanillaprepare.h"
+#include "../src/gamepreparationnotice.h"
+#include "../src/archivetransfernotice.h"
+#include <utility>
+#include <tuple>
 #include "../src/offlinelaunch.h"
 #include "jarfixture.h"
 #include <cstdio>
@@ -12,6 +16,94 @@
 
 int main(int argc,char **argv) {
     QCoreApplication app(argc,argv);
+    {
+        ContentTransfer progress;
+        const QLocale numbers(QLocale::Russian,QLocale::Russia);
+        const auto message=[&](qint64 rate=0){return GamePreparationNotice::text(progress,true,rate,numbers);};
+        progress.activity=ContentTransfer::GameAssets;
+        progress.expected=2048; progress.copied=1024;
+        if(message(512)!=QStringLiteral("Подготавливаем ресурсы Minecraft")) return 93;
+        progress.downloading=true;
+        const auto assets=message(512);
+        if(!assets.startsWith(QStringLiteral("Скачиваем ресурсы Minecraft · Обработано ")) ||
+           !assets.contains(numbers.formattedDataSize(1024)) ||
+           !assets.contains(numbers.formattedDataSize(2048)) ||
+           !assets.contains(QStringLiteral(" · скачивание: ")) ||
+           assets.contains(QStringLiteral("Готовим файлы"))) return 94;
+        for(const auto &[activity,caption]:std::initializer_list<std::pair<ContentTransfer::Activity,const char*>>{
+                {ContentTransfer::GameMetadata,"Скачиваем данные версии Minecraft"},
+                {ContentTransfer::GameJava,"Скачиваем Java"},
+                {ContentTransfer::GameLibraries,"Скачиваем библиотеки Minecraft"},
+                {ContentTransfer::GameClient,"Скачиваем файлы игры Minecraft"},
+                {ContentTransfer::GameLoader,"Скачиваем файлы загрузчика модов"}}) {
+            progress.activity=activity;
+            const auto label=message();
+            if(!label.startsWith(QString::fromUtf8(caption)) || label.contains(QStringLiteral(" · скачивание: "))) return 95;
+        }
+        progress.expected=0;
+        if(message()!=QStringLiteral("Скачиваем файлы загрузчика модов")) return 96;
+        progress.verifying=true;
+        if(message(512)!=QStringLiteral("Проверяем файлы Minecraft")) return 97;
+        progress.phase=ContentTransfer::Committing;
+        if(message(512)!=QStringLiteral("Сохраняем файлы для запуска")) return 98;
+        progress.phase=ContentTransfer::Cancelled;
+        if(message(512)!=QStringLiteral("Отменяем подготовку…")) return 99;
+    }
+    {
+        ContentTransfer archive;
+        const QLocale en(QLocale::English);
+        const auto text=[&]{return ArchiveTransferNotice::step(archive,true);};
+        archive.activity=ContentTransfer::PackArchive;
+        if(text()!="Reading the archive") return 100;
+        archive.expected=1024;
+        if(text()!="Extracting modpack files") return 101;
+        archive.activity=ContentTransfer::PackFolder;
+        if(text()!="Copying modpack files") return 102;
+        archive.activity=ContentTransfer::PackCatalogue;
+        if(text()!="Reading modpack data from the catalogue") return 103;
+        archive.downloading=true;
+        if(text()!="Downloading modpack files" ||
+           !ArchiveTransferNotice::progress(1500,1024,en,true).startsWith("Processed "+en.formattedDataSize(1024))) return 104;
+        archive.verifying=true;
+        if(text()!="Checking modpack files") return 105;
+        archive.phase=ContentTransfer::Committing;
+        if(text()!="Saving the modpack to your library") return 106;
+        archive.phase=ContentTransfer::Cancelled;
+        if(text()!="Cancelling import") return 107;
+
+        ContentTransfer game;
+        const auto gameText=[&]{return GamePreparationNotice::text(game,true,1024,en,true);};
+        game.activity=ContentTransfer::GameAssets;
+        if(gameText()!="Preparing Minecraft assets") return 108;
+        game.expected=2048; game.copied=1024; game.downloading=true;
+        if(!gameText().startsWith("Downloading Minecraft assets · Processed ") || !gameText().contains("download: ")) return 109;
+        game.activity=ContentTransfer::GameLoader;
+        if(gameText()!="Downloading mod loader files" || GamePreparationNotice::measured(game)) return 111;
+        game.activity=ContentTransfer::GameAssets;
+        game.downloading=false;
+        if(gameText()!="Preparing Minecraft assets") return 110;
+        using A=ContentTransfer;
+        for(const auto &[activity,ru,enText]:std::initializer_list<std::tuple<A::Activity,const char *,const char *>>{
+            {A::GameModCheck,"Проверяем обязательные файлы сборки","Checking required modpack files"},
+            {A::GameLoaderCheck,"Проверяем загрузчик модов","Checking the mod loader"},
+            {A::GameInstalledCheck,"Проверяем установленные файлы Minecraft","Checking installed Minecraft files"},
+            {A::GameNativeExtract,"Распаковываем библиотеки для этой системы","Extracting platform libraries"},
+            {A::GameLaunchConfig,"Настраиваем запуск Minecraft","Configuring Minecraft launch"},
+            {A::GameJavaVerify,"Проверяем архив Java","Checking the Java archive"},
+            {A::GameJavaExtract,"Распаковываем Java","Extracting Java"}}) {
+            game.activity=activity;
+            game.copied=game.expected.load();
+            if(GamePreparationNotice::measured(game) || gameText()!=QString::fromUtf8(enText) ||
+               GamePreparationNotice::text(game,false,1024)!=QString::fromUtf8(ru)) return 112;
+        }
+        game.activity=A::GameLoaderCheck;
+        const auto wire=GamePreparationNotice::networkRead(game,[&]{
+            if(!game.downloading.load() || gameText()!="Downloading mod loader data" || GamePreparationNotice::measured(game))
+                return false;
+            return GamePreparationNotice::networkRead(game,[&]{return game.downloading.load();}) && game.downloading.load();
+        });
+        if(!wire || game.downloading.load() || gameText()!="Checking the mod loader") return 113;
+    }
     QTemporaryDir root;
     if(!root.isValid()) return 1;
     const QByteArray jar="vanilla-test-jar", resource="sound-data";
@@ -31,8 +123,10 @@ int main(int argc,char **argv) {
     const auto manifest=QJsonDocument(QJsonObject{{"versions",QJsonArray{
         QJsonObject{{"id","1.20.1"},{"type","release"},{"url",metaUrl},{"sha1",sha(json)}}}}}).toJson(QJsonDocument::Compact);
     int reads=0;
-    bool broken=false,tamper=false,cancelMid=false;
-    const VanillaPrepare::Source source{[&](const QUrl &u,qint64,ContentTransfer &){
+    bool broken=false,tamper=false,cancelMid=false,metadataPhase=true,actualDownloadPhase=true;
+    QList<ContentTransfer::Activity> activities;
+    const VanillaPrepare::Source source{[&](const QUrl &u,qint64,ContentTransfer &task){
+        metadataPhase=metadataPhase && task.activity.load()==ContentTransfer::GameMetadata && task.downloading.load();
         if(u.toString()==metaUrl) {
             if(tamper) return json+" ";
             return json;
@@ -40,6 +134,8 @@ int main(int argc,char **argv) {
         return manifest;
     },[&](const QUrl &u,qint64,QIODevice &sink,ContentTransfer &task){
         ++reads;
+        activities.append(task.activity.load());
+        actualDownloadPhase=actualDownloadPhase && task.downloading.load();
         if(cancelMid) {task.cancel();return false;}
         auto data=u.toString()==assetUrl?assets:u.host()=="resources.download.minecraft.net"?resource:jar;
         if(broken) data[0]='?';
@@ -47,7 +143,9 @@ int main(int argc,char **argv) {
     }};
     const auto run=[&](VanillaPrepare::Mode mode,const QString &leaf){
         ContentTransfer task;
-        return VanillaPrepare::install(mode,"1.20.1",root.filePath(leaf),source,task);
+        const auto result=VanillaPrepare::install(mode,"1.20.1",root.filePath(leaf),source,task);
+        actualDownloadPhase=actualDownloadPhase && !task.downloading.load();
+        return result;
     };
     using Mode=VanillaPrepare::Mode;
     auto server=run(Mode::Server,"server");
@@ -55,7 +153,10 @@ int main(int argc,char **argv) {
        !QFileInfo::exists(root.filePath("server/server.jar")) ||
        !QFileInfo::exists(root.filePath("server/server.properties")) ||
        QFileInfo::exists(root.filePath("server/eula.txt"))) return 2;
+    activities.clear();
     const auto client=run(Mode::Client,"client");
+    if(!metadataPhase || !actualDownloadPhase || activities!=QList<ContentTransfer::Activity>{ContentTransfer::GameAssets,
+            ContentTransfer::GameAssets,ContentTransfer::GameLibraries,ContentTransfer::GameClient}) return 91;
     if(!client.error.isEmpty() || client.files!=4 || reads!=5 ||
        !QFileInfo::exists(root.filePath("client/versions/1.20.1/1.20.1.json")) ||
        !QFileInfo::exists(root.filePath("client/libraries/test/fixture/1/fixture-1.jar")) ||
@@ -66,7 +167,7 @@ int main(int argc,char **argv) {
     tamper=false;broken=true;
     if(run(Mode::Server,"corrupt").error.isEmpty() || reads!=6 || QFileInfo::exists(root.filePath("corrupt"))) return 6;
     broken=false;cancelMid=true;
-    if(run(Mode::Server,"cancel").error.isEmpty() || reads!=7 || QFileInfo::exists(root.filePath("cancel"))) return 7;
+    if(run(Mode::Server,"cancel").error.isEmpty() || !actualDownloadPhase || reads!=7 || QFileInfo::exists(root.filePath("cancel"))) return 7;
     cancelMid=false;
     std::atomic_int objectAttempts{0};
     auto retry=source;
@@ -89,7 +190,8 @@ int main(int argc,char **argv) {
         ContentTransfer task;
         return VanillaPrepare::install(Mode::Client,"1.20.1",root.filePath(name),source,task,{},extension);
     };
-    const auto ok=extensionRun("loader",[](const QString &base,int java,ContentTransfer &) {
+    const auto ok=extensionRun("loader",[](const QString &base,int java,ContentTransfer &task) {
+        if(task.activity.load()!=ContentTransfer::GameLoader) return VanillaPrepare::Result{"wrong loader stage"};
         QFile extra(QDir(base).filePath("wither-loader.json"));
         if(java!=17 || !QFileInfo::exists(QDir(base).filePath("versions/1.20.1/1.20.1.jar")) ||
            !extra.open(QIODevice::WriteOnly|QIODevice::NewOnly) || extra.write("{}")!=2) return VanillaPrepare::Result{"bad fixture"};

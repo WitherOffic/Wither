@@ -79,9 +79,34 @@ ColumnLayout {
         notice="Тестовый снимок скрыт. Файлы не удалены."
     }
 
-    Copy { text: "MINECRAFT JAVA"; color: view.theme[16]; font.bold: true; font.letterSpacing: 1.2; font.pixelSize: 10 }
-    Title { id: screenshotsHeading; text: "Скриншоты"; font.pixelSize: 34; font.letterSpacing: -1.82; transform: HeadingShift { watched: screenshotsHeading } }
-    Copy { text: "Снимки из папок сборок Minecraft Java. Новые сверху." + (!view.liveGallery && view.matches.length ? " Здесь тестовая галерея." : "") }
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: galleryBanner.implicitHeight + 24
+        radius: 13; color: view.theme[4]; border.color: view.theme[7]
+        RowLayout {
+            id: galleryBanner
+            anchors.fill: parent; anchors.margins: 12
+            spacing: 10
+            Rectangle {
+                Layout.preferredHeight: 34; Layout.preferredWidth: 34
+                radius: 9; color: view.theme[11]
+                LibraryGlyph { anchors.centerIn: parent; width: 18; height: 18; name: "Folder"; ink: view.theme[16] }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 5
+                Copy { text: "MINECRAFT JAVA"; color: view.theme[16]; font.bold: true; font.letterSpacing: 1.2; font.pixelSize: 10 }
+                Title { id: screenshotsHeading; text: "Скриншоты"; font.pixelSize: 25; font.letterSpacing: -.65; transform: HeadingShift { watched: screenshotsHeading } }
+                Copy { text: view.liveGallery ? "Кадры из папок сборок Minecraft Java." : "Галерея сборок Minecraft Java. Ниже тестовые снимки." }
+            }
+            Label {
+                visible: view.matches.length > 0
+                text: view.matches.length.toLocaleString(Qt.locale("ru_RU"), 'f', 0)
+                color: view.theme[14]; font.bold: true
+                leftPadding: 8; rightPadding: 8; topPadding: 5; bottomPadding: 5
+                background: Rectangle { radius: 8; color: view.theme[11] }
+            }
+        }
+    }
     RowLayout {
         Layout.fillWidth: true; spacing: 8
         WpfSettingsChoice { theme: view.theme;
@@ -98,8 +123,8 @@ ColumnLayout {
             onActivated: view.choosePack(currentText)
         }
         WButton {
-            theme: view.theme; text: "Обновить"; wpfGlyph: "Refresh"
-            implicitHeight: 38; implicitWidth: 107; font.pixelSize: 12; font.weight: Font.DemiBold
+            objectName: "galleryRefreshButton"; theme: view.theme; text: "Обновить"; wpfGlyph: "Refresh"
+            implicitHeight: 34; implicitWidth: Math.ceil(implicitContentWidth + leftPadding + rightPadding + 2); font.pixelSize: 12; font.weight: Font.DemiBold
             enabled: !view.liveGallery || !view.galleryModel.busy
             onClicked: {
                 view.page=0
@@ -124,12 +149,14 @@ ColumnLayout {
                 id: card
                 required property var modelData
                 Layout.fillWidth: true; Layout.preferredWidth: 225
-                Layout.preferredHeight: 245
+                Layout.preferredHeight: Math.max(245, shotMetadata.implicitHeight + 94)
                 radius: 11; border.color: view.theme[5]; color: view.theme[3]
                 ColumnLayout {
+                    id: shotMetadata
                     anchors.fill: parent; anchors.margins: 8; spacing: 5
                     WButton {
                         id: thumb
+                        objectName: "galleryThumb-" + card.modelData.id
                         Layout.fillWidth: true; Layout.fillHeight: true
                         theme: view.theme; padding: 2
                         Accessible.name: "Открыть скриншот: " + card.modelData.filename
@@ -140,8 +167,8 @@ ColumnLayout {
                         }
                         onClicked: view.openShot(card.modelData.id)
                     }
-                    Title { text: card.modelData.pack; font.pixelSize: 12; elide: Text.ElideRight; wrapMode: Text.NoWrap }
-                    Copy { text: card.modelData.filename; font.pixelSize: 11; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+                    Title { text: card.modelData.pack; textFormat: Text.PlainText; font.pixelSize: 12; elide: Text.ElideRight; wrapMode: Text.Wrap; maximumLineCount: 2; WitherHint { visible: packHover.hovered && parent.truncated; text: card.modelData.pack } HoverHandler { id: packHover } }
+                    Copy { text: card.modelData.filename; textFormat: Text.PlainText; font.pixelSize: 11; elide: Text.ElideMiddle; wrapMode: Text.NoWrap; WitherHint { visible: fileHover.hovered && parent.truncated; text: card.modelData.filename } HoverHandler { id: fileHover } }
                     Copy { text: card.modelData.when+" · "+card.modelData.size; font.pixelSize: 10 }
                     Flow {
                         Layout.fillWidth: true; spacing: 4
@@ -152,7 +179,7 @@ ColumnLayout {
                             onClicked: view.askShare(card.modelData.id)
                         }
                         WButton { theme: view.theme; text: "Показать в папке"; implicitHeight: 27; leftPadding: 6; rightPadding: 6; font.pixelSize: 10; onClicked: view.reveal(card.modelData.id) }
-                        WButton { enabled: !view.liveGallery || !view.galleryModel.busy; theme: view.theme; text: "Удалить"; implicitHeight: 27; leftPadding: 6; rightPadding: 6; font.pixelSize: 10; onClicked: view.askDelete(card.modelData.id) }
+                        WButton { objectName: "galleryDelete-" + card.modelData.id; enabled: !view.liveGallery || !view.galleryModel.busy; theme: view.theme; softDanger: true; text: "Удалить"; implicitHeight: 27; leftPadding: 6; rightPadding: 6; font.pixelSize: 10; onClicked: view.askDelete(card.modelData.id) }
                     }
                 }
             }
@@ -169,7 +196,7 @@ ColumnLayout {
         objectName: "screenshotViewer"
         parent: Overlay.overlay; anchors.centerIn: parent
         width: Math.min(820,parent.width-30); height: Math.min(605,parent.height-30)
-        modal: true; padding: 12
+        modal: true; focus: true; padding: 12
         background: Rectangle { radius: 14; color: view.theme[3]; border.color: view.theme[5] }
         header: ColumnLayout {
             spacing: 3
@@ -201,7 +228,7 @@ ColumnLayout {
         id: confirm
         objectName: "screenshotDelete"
         parent: Overlay.overlay; anchors.centerIn: parent
-        width: Math.min(450,parent.width-28); implicitWidth: 450; modal: true; padding: 15
+        width: Math.min(450,parent.width-28); implicitWidth: 450; modal: true; focus: true; padding: 15
         background: Rectangle { radius: 14; color: view.theme[3]; border.color: view.theme[5] }
         header: Label { padding: 15; text: "Удалить скриншот?"; color: view.theme[14]; font.bold: true; font.pixelSize: 21 }
         contentItem: Label {
@@ -224,7 +251,7 @@ ColumnLayout {
         id: shareDialog
         objectName: "screenshotShare"
         parent: Overlay.overlay; anchors.centerIn: parent
-        width: Math.min(450,parent.width-28); implicitWidth: 450; modal: true; padding: 15
+        width: Math.min(450,parent.width-28); implicitWidth: 450; modal: true; focus: true; padding: 15
         background: Rectangle { radius: 14; color: view.theme[3]; border.color: view.theme[5] }
         header: Label { padding: 15; text: "Поделиться с другом"; color: view.theme[14]; font.bold: true; font.pixelSize: 21 }
         contentItem: ColumnLayout {

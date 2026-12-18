@@ -10,13 +10,85 @@
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QTimer>
+#include "tests/interfacemotionui.h"
+QT_BEGIN_NAMESPACE
+Q_GUI_EXPORT void qt_handleMouseEvent(QWindow *,const QPointF &,const QPointF &,
+    Qt::MouseButtons,Qt::MouseButton,QEvent::Type,Qt::KeyboardModifiers,int);
+QT_END_NAMESPACE
 
 inline QObject *diagnosticsPage(QQuickWindow *window) {
     auto *view=window->findChild<QObject *>("otherPage");
     auto *section=view?view->findChild<QObject *>("previewSection"):nullptr;
     return section?section->property("item").value<QObject *>():nullptr;
 }
+inline int checkAtlasLocalToolsUi(QQuickWindow *window, const QString &path) {
+    using InterfaceMotionUi::visual; using InterfaceMotionUi::wait; using InterfaceMotionUi::settle;
+    auto *prefs=window->findChild<QObject *>("launcherSettingsState");
+    auto *profile=window->findChild<QObject *>("profileState");
+    if(!prefs || !profile || !profile->property("fixtureMode").toBool()) return 341;
+    const auto item=[&](const char *id){return visual(window->contentItem(),QString::fromLatin1(id));};
+    const auto click=[&](const char *id) {
+        auto *target=item(id);
+        if(!target || !target->isVisible() || !target->isEnabled()) return false;
+        const auto pt=target->mapToScene(target->boundingRect().center());
+        if(!QRectF(QPointF(),QSizeF(window->size())).contains(pt)) return false;
+        for(auto *p=target->parentItem();p;p=p->parentItem())
+            if(p->clip() && !p->contains(p->mapFromScene(pt))) return false;
+        const auto global=QPointF(window->mapToGlobal(pt.toPoint()));
+        static int stamp=10000; stamp+=300;
+        qt_handleMouseEvent(window,pt,global,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,++stamp);
+        qt_handleMouseEvent(window,pt,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++stamp);
+        qt_handleMouseEvent(window,pt,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++stamp);
+        return true;
+    };
+    const auto escape=[&]{
+        QKeyEvent a(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier), b(QEvent::KeyRelease,Qt::Key_Escape,Qt::NoModifier);
+        QCoreApplication::sendEvent(window,&a); QCoreApplication::sendEvent(window,&b); wait(160);
+    };
+    const auto captionFits=[&](const char *id) {
+        auto *button=item(id);
+        if(!button) return false;
+        auto *caption=visual(button,QStringLiteral("witherButtonCaption"));
+        const auto fits=caption && caption->width()>0 && !caption->property("truncated").toBool() &&
+           caption->property("contentWidth").toDouble()<=caption->width()+1.0;
+        if(!fits) std::fprintf(stderr,"Clipped action %s at %dx%d (ink %.1f in %.1f)\n",id,window->width(),window->height(),
+            caption?caption->property("contentWidth").toDouble():-1.,caption?caption->width():-1.);
+        return fits;
+    };
+    for(const int theme:{0,3}) {
+        prefs->setProperty("initial",QVariantMap{{"winter",false},{"motion",2},{"cadence",0},{"theme",theme},{"language",0}});
+        window->setProperty("currentTheme",theme);
+        for(const auto size:{QSize(800,530),QSize(950,640),QSize(1200,800)}) {
+            window->resize(size);
+            if(!window->setProperty("currentPage","library")) return 342;
+            wait(240);
+            if(!click("workspaceNav-journals") || !settle([&]{return window->property("currentPage")=="journals" && item("journalReportButton");})) return 343;
+            wait(260); auto *journal=diagnosticsPage(window);
+            if(!journal || !captionFits("journalSettingsButton") || !captionFits("journalCopyButton") || !captionFits("journalReportButton")) return 344;
+            const auto openAndCancel=[&](const char *button, const char *dialog) {
+                auto *dlg=diagnosticsPage(window)->findChild<QObject *>(dialog);
+                if(!dlg || !click(button) || !settle([&]{return dlg->property("visible").toBool();})) { std::fprintf(stderr,"Dialog did not open: %s %dx%d\n",button,window->width(),window->height()); return false; }
+                escape();
+                const auto closed=!dlg->property("visible").toBool(); if(!closed) std::fprintf(stderr,"Dialog did not close on Escape: %s %dx%d\n",button,window->width(),window->height()); return closed;
+            };
+            if(!openAndCancel("journalSettingsButton","journalPreferences") || !openAndCancel("journalReportButton","journalReportDialog")) return 345;
+            if(!click("journalQuery") || !item("journalQuery")->hasActiveFocus()) return 346;
+            if(size.width()==950 && !window->grabWindow().save(QDir(path).filePath(theme==0?"journals-dark.png":"journals-light.png"))) return 347;
+            if(!click("workspaceNav-screenshots") || !settle([&]{return window->property("currentPage")=="screenshots" && item("galleryThumb-pines");})) return 348;
+            wait(260); auto *gallery=diagnosticsPage(window);
+            if(!gallery || gallery->property("liveGallery").toBool() || !captionFits("galleryRefreshButton")) return 349;
+            const auto count=gallery->property("matches").value<QJSValue>().property("length").toInt();
+            if(count!=5 || !openAndCancel("galleryThumb-pines","screenshotViewer") ||
+               !openAndCancel("galleryDelete-pines","screenshotDelete") ||
+               gallery->property("matches").value<QJSValue>().property("length").toInt()!=count) return 350;
+            if(size.width()==950 && !window->grabWindow().save(QDir(path).filePath(theme==0?"gallery-dark.png":"gallery-light.png"))) return 351;
+        }
+    }
+    return 0;
+}
+
 inline int checkDiagnostics(QQuickWindow *window, const JournalReport &exporter) {
+    if(const auto path=qEnvironmentVariable("WITHER_ATLAS_LOCAL_TOOLS_DIR");!path.isEmpty()) return checkAtlasLocalToolsUi(window,path);
     const auto wait=[](int ms){ QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec(); };
     const auto call=[](QObject *o,const char *fn){return o && QMetaObject::invokeMethod(o,fn);};
     const auto str=[](QObject *o,const char *fn,const QString &arg){return o && QMetaObject::invokeMethod(o,fn,Q_ARG(QString,arg));};

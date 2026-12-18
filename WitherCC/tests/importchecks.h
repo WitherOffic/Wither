@@ -162,7 +162,20 @@ inline int parallel() {
     QObject::connect(&tick,&QTimer::timeout,&loop,[&]{
         if(entered.load()<2) return;
         tick.stop();
+        const auto downloading=library.archiveImportRows(true);
+        const auto russian=library.archiveImportRows(false);
+        const auto panel=library.installationOperations(true);
+        const auto first=downloading.value(0).toMap(), second=downloading.value(1).toMap();
+        if(downloading.size()!=2 || russian.size()!=2 || panel.size()!=2 ||
+           first.value("step")!=QStringLiteral("Downloading modpack files") ||
+           second.value("step")!=first.value("step") ||
+           russian.value(0).toMap().value("step")!=QStringLiteral("Скачиваем файлы сборки") ||
+           panel.value(0).toMap().value("key")!=first.value("key") ||
+           panel.value(0).toMap().value("phase").toString()!=first.value("step").toString()+
+                QStringLiteral(" · ")+first.value("progressText").toString()) result=10;
         if(rows.size()==2 && !library.cancelArchiveImport(rows[0].toMap().value("key").toString())) result=7;
+        if(library.archiveImportRows(true).value(0).toMap().value("step")!=QStringLiteral("Cancelling import") ||
+           library.installationOperations(true).value(0).toMap().value("phase")!=QStringLiteral("Cancelling import")) result=11;
         release=true;
     });
     tick.start();

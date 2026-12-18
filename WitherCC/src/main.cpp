@@ -80,6 +80,9 @@
 #endif
 #include "ownedupdateactivation.h"
 #include "../tests/launchertesttray.h"
+#ifdef WITHER_ZIP_ORIGIN_UI_QA
+#include "../tests/ziporiginwarningui.h"
+#endif
 #include "../tests/launchertesttrayitems.h"
 #include "../tests/launcherupdatearrowui.h"
 #ifdef WITHER_OWNED_UPDATE_UI_LAB
@@ -105,6 +108,7 @@
 #include "../tests/witherpinnedinviteui.h"
 #include "../tests/modlibraryselectui.h"
 #include "../tests/modupdateliveui.h"
+int checkModMaintenance(QQuickWindow *, Library &);
 #include "../tests/modpackcatalogueui.h"
 #include "../tests/serveraddoncatalogfixture.h"
 #include "../tests/servercurseui.h"
@@ -126,6 +130,9 @@
 #include <QQuickItem>
 #include <QTimer>
 #include <QElapsedTimer>
+#include <QSGRendererInterface>
+#include <mutex>
+#include <algorithm>
 #include <QSettings>
 #include <QEventLoop>
 #include <QRectF>
@@ -254,6 +261,9 @@ int main(int argc, char **argv) {
     args.addOption({"discord-link-ui-test","Verify Discord invitation routes on private test transports"});
     args.addOption({"discord-presence-test","Exercise Discord local IPC against a private test socket without using Discord"});
     args.addOption({"launcher-update-arrow-test","Verify the WPF update arrow only in the isolated user interface"});
+#ifdef WITHER_ZIP_ORIGIN_UI_QA
+    args.addOption({"zip-origin-warning-ui-test","Verify first-launch ZIP consent in a disposable profile"});
+#endif
     args.addOption({"installation-progress-ui-test","Verify installation progress popup using fixture pack jobs"});
     args.addOption({"tray-ui-fixture","Test Windows tray without a real profile","mode"});
     args.addOption({"storage-test","Verify portable settings without reading the installed profile"});
@@ -557,8 +567,14 @@ int main(int argc, char **argv) {
     if(hoursUi && (args.optionNames().size()!=1 || !args.positionalArguments().isEmpty())) return 780;
     const bool folderImportUi=args.isSet("folder-import-ui-test");
     if(folderImportUi && (args.optionNames().size()!=1 || !args.positionalArguments().isEmpty())) return 805;
+#ifdef WITHER_ZIP_ORIGIN_UI_QA
+    const bool zipOriginUi=args.isSet("zip-origin-warning-ui-test");
+    if(zipOriginUi && (args.optionNames().size()!=1 || !args.positionalArguments().isEmpty())) return 870;
+#else
+    constexpr bool zipOriginUi=false;
+#endif
     std::unique_ptr<QTemporaryDir> copiesScope;
-    if(folderImportUi || trayTest || hoursUi || panelsUi || addonCatalogUi || rosterUi || args.isSet("server-copies-ui-test")) {
+    if(zipOriginUi || folderImportUi || trayTest || hoursUi || panelsUi || addonCatalogUi || rosterUi || args.isSet("server-copies-ui-test")) {
         copiesScope=std::make_unique<QTemporaryDir>();
         if(!copiesScope->isValid()) return 99;
     }
@@ -882,7 +898,7 @@ int main(int argc, char **argv) {
         ;
     const bool discordUi=args.isSet("discord-presence-test");
     const bool installProgressUi=args.isSet("installation-progress-ui-test");
-    const bool interactive = !folderImportUi && !installProgressUi && !wpfImportTest && !discordLinkUi && !discordUi && !updateArrowUi && !maintenanceSession && !trayTest && !trayItemsUi && !offlineUi && !editionsUi && !selectorFixture && !args.isSet("server-navigation-ui-test") && !args.isSet("interface-motion-ui-test") && !args.isSet("winter-motion-ui-test") && !args.isSet("local-join-ui-test") && !args.isSet("launcher-settings-test") && !args.isSet("smoke") && !args.isSet("guide-test") && !args.isSet("capture") && !args.isSet("library-test") && !args.isSet("pack-test") && !args.isSet("pack-actions-test") && !args.isSet("pack-content-test") && !args.isSet("pack-updates-test") && !args.isSet("profile-test") && !args.isSet("friends-test") && !args.isSet("workshop-test") && !args.isSet("progress-test") && !args.isSet("diagnostics-test");
+    const bool interactive = !zipOriginUi && !folderImportUi && !installProgressUi && !wpfImportTest && !discordLinkUi && !discordUi && !updateArrowUi && !maintenanceSession && !trayTest && !trayItemsUi && !offlineUi && !editionsUi && !selectorFixture && !args.isSet("server-navigation-ui-test") && !args.isSet("interface-motion-ui-test") && !args.isSet("winter-motion-ui-test") && !args.isSet("local-join-ui-test") && !args.isSet("launcher-settings-test") && !args.isSet("smoke") && !args.isSet("guide-test") && !args.isSet("capture") && !args.isSet("library-test") && !args.isSet("pack-test") && !args.isSet("pack-actions-test") && !args.isSet("pack-content-test") && !args.isSet("pack-updates-test") && !args.isSet("profile-test") && !args.isSet("friends-test") && !args.isSet("workshop-test") && !args.isSet("progress-test") && !args.isSet("diagnostics-test");
     if(interactive) library.setArchiveVersionResolver(CreationVersions::compatibleArchiveBuild);
     WitherDiscordLinkFixture::Counters discordLinkCounters;
     if(mrpackLive){
@@ -932,7 +948,7 @@ int main(int argc, char **argv) {
             library.setPinnedMetadata(WitherHttp::publicDocument);
             library.setModrinthImportSource(WitherHttp::downloadPackFiles(MrpackFiles::allowedUrl));
         }
-    } else if(folderImportUi || profileLab || offlineUi || maintenanceSession || wpfImportTest) {
+    } else if(zipOriginUi || folderImportUi || profileLab || offlineUi || maintenanceSession || wpfImportTest) {
         if(!library.setOwnedPath(scope.path("pack-catalog.json"))) return 106;
     } else if(interactive && !vanillaUi){
         if(scope.root.isEmpty() || (portable && !QDir().mkpath(scope.root))) return 10;
@@ -944,7 +960,7 @@ int main(int argc, char **argv) {
         if(args.isSet("library")) library.openFile(QUrl::fromLocalFile(QFileInfo(args.value("library")).absoluteFilePath()));
     } else if(args.isSet("library") && !library.load(args.value("library")) && args.isSet("smoke")) return 2;
     const bool realServer=trayItemsUi || (interactive && !mrpackLive && !clientUi && !authUi);
-    const bool realClient=offlineUi || interactive && !mrpackLive && !vanillaUi && !authUi;
+    const bool realClient=zipOriginUi || offlineUi || interactive && !mrpackLive && !vanillaUi && !authUi;
     auto source=VanillaPrepare::official();
     std::atomic_int offlineRequests{0};
     if(offlineUi) source={[&](const QUrl &,qint64,ContentTransfer &){++offlineRequests;return QByteArray{};},
@@ -1177,10 +1193,9 @@ int main(int argc, char **argv) {
     const bool realAuth=authUi || (interactive && !mrpackLive && !vanillaUi && !clientUi);
     const auto authStorage=realAuth && !authUi ? scope.root : QString{};
     MinecraftAuthController::AccountSkinSource accountSkin;
-    if(!testRequests) accountSkin=[](const QString &id,const QString &nickname, ContentTransfer &task) {
-        return PlayerHead::accountSkin(id,nickname,task);
-    };
-    else if(ownProgressUi) accountSkin=PlayerHeadFixture::account;
+    // A real Microsoft profile uses only its authenticated ACTIVE texture.
+    // The alternate account skin source is an isolated UI fixture, never a live fallback.
+    if(ownProgressUi && testRequests) accountSkin=PlayerHeadFixture::account;
     MinecraftAuthController minecraftAuth(nullptr,testBrowser,testRequests,authStorage,
         testRequests ? MinecraftAuthController::SkinSource{} : MinecraftAuthController::SkinSource(SkinPreview::downloadOfficial),
         std::move(accountSkin));
@@ -1405,9 +1420,147 @@ int main(int argc, char **argv) {
     }
 
     if (engine.rootObjects().isEmpty()) return 3;
+#ifdef WITHER_ZIP_ORIGIN_UI_QA
+    if(zipOriginUi) return testZipOriginWarning(qobject_cast<QQuickWindow *>(engine.rootObjects().first()),library,vanillaClient,scope.root);
+#endif
     if(folderImportUi) {
         auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         if(!window) return 806;
+        if(qEnvironmentVariableIntValue("WITHER_ARCHIVE_BATCH_TEST")==1) {
+            using namespace InterfaceMotionUi;
+            window->resize(840,600);
+            window->setProperty("currentPage",QStringLiteral("library"));
+            window->setProperty("guideMotion",false);
+            auto *form=window->findChild<QObject *>("packEntry");
+            auto *reportModel=window->findChild<QAbstractItemModel *>("archiveBatchReportModel");
+            auto *report=window->findChild<QObject *>("archiveBatchReport");
+            if(!form || !reportModel || !report) return 816;
+            const auto need=[&](const char *name){
+                if(!settle([&]{return visual(window->contentItem(),QString::fromLatin1(name))!=nullptr;}))
+                    return static_cast<QQuickItem *>(nullptr);
+                return visual(window->contentItem(),QString::fromLatin1(name));
+            };
+            const auto click=[&](const char *name) {
+                auto *item=need(name);
+                if(!item || !item->isEnabled()) return false;
+                const auto point=item->mapToScene(item->boundingRect().center());
+                if(!QRectF(QPointF(),QSizeF(window->size())).contains(point)) return false;
+                for(auto *p=item->parentItem();p;p=p->parentItem())
+                    if(p->clip() && !p->contains(p->mapFromScene(point))) return false;
+                const auto global=QPointF(window->mapToGlobal(point.toPoint()));
+                static int stamp=1000; stamp+=400;
+                qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,++stamp);
+                qt_handleMouseEvent(window,point,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++stamp);
+                qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++stamp);
+                return true;
+            };
+            const auto path=[&](int n){return copiesScope->filePath(QStringLiteral("Fixture %1.zip").arg(n));};
+            const auto create=[&](int n, bool broken=false) {
+                using namespace PackShareZip;
+                QByteArray data, directory;
+                const auto add=[&](const QByteArray &name,const QByteArray &payload){
+                    const Item item{name,quint32(data.size()),quint32(payload.size()),quint32(crc32(0,
+                        reinterpret_cast<const Bytef *>(payload.constData()),uInt(payload.size())))};
+                    data+=local(item)+payload;directory+=central(item);
+                };
+                add("mmc-pack.json",R"({"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.1"},{"uid":"net.fabricmc.fabric-loader","version":"0.16.0"}]})");
+                add("instance.cfg","name=Batch "+QByteArray::number(n)+"\n");
+                add(".minecraft/config/stage.txt","scope "+QByteArray::number(n));
+                const auto offset=data.size();data+=directory;
+                put32(data,0x06054b50);put16(data,0);put16(data,0);put16(data,3);put16(data,3);
+                put32(data,quint32(directory.size()));put32(data,quint32(offset));put16(data,0);
+                if(broken) data="not an archive";
+                QFile f(path(n));
+                return f.open(QIODevice::NewOnly|QIODevice::WriteOnly) && f.write(data)==data.size();
+            };
+            for(int n=1;n<=7;++n) if(!create(n,n==2)) return 817;
+            const auto sendDrop=[&](std::initializer_list<int> files){
+                auto *area=need("libraryArchiveDropArea");
+                if(!area || !area->isEnabled()) return false;
+                QList<QUrl> urls;
+                for(int n:files) urls.append(QUrl::fromLocalFile(path(n)));
+                QMimeData mime;mime.setUrls(urls);
+                const auto point=area->mapToScene(area->boundingRect().center()).toPoint();
+                QDragEnterEvent enter(point,Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+                QCoreApplication::sendEvent(window,&enter);
+                if(!enter.isAccepted()) return false;
+                QDropEvent drop(point,Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+                QCoreApplication::sendEvent(window,&drop);
+                return drop.isAccepted();
+            };
+            const auto count=[&](const char *key){return window->property(key).toInt();};
+            const auto status=[&](const char *why){
+                std::fprintf(stderr,"Batch %s: stage=%s visible=%d ready=%d position=%d path=%s notice=%s archived=%d/%d/%d/%d pending=%d\n",
+                    why,qUtf8Printable(form->property("stage").toString()),form->property("visible").toBool(),
+                    form->property("archiveSubmitReady").toBool(),form->property("droppedBatchPosition").toInt(),
+                    qUtf8Printable(form->property("manifestFile").toUrl().toString()),qUtf8Printable(form->property("notice").toString()),
+                    count("droppedArchiveImported"),count("droppedArchiveSkipped"),count("droppedArchiveFailed"),count("droppedArchiveTotal"),
+                    count("awaitingDroppedArchive"));
+            };
+            const auto ready=[&](int n,int pos){
+                if(settle([&]{return form->property("visible").toBool() &&
+                    form->property("stage")=="file" && form->property("archiveSubmitReady").toBool() &&
+                    form->property("droppedBatchPosition").toInt()==pos &&
+                    form->property("manifestFile").toUrl()==QUrl::fromLocalFile(path(n));},2200)) return true;
+                status("review not ready"); return false;
+            };
+            const auto review=[&](int ram){
+                if(!click("packEntrySubmit") || !settle([&]{return form->property("stage")=="memory";})) {
+                    status("memory review not opened"); return false;
+                }
+                if(QMetaObject::invokeMethod(form,"selectRam",Q_ARG(int,ram)) && click("packEntrySubmit")) return true;
+                status("memory not submitted"); return false;
+            };
+            QStringList published;
+            QObject::connect(&library,&Library::sharedImportFinished,&app,[&](const QString &id,const QString &){
+                if(!id.isEmpty()) published.append(id);
+            });
+            wait(160);
+            if(!sendDrop({1,2,3,4,5,5}) || !ready(1,1) || count("droppedArchiveTotal")!=5 ||
+               library.total()!=0 || !review(1536)) return 818;
+            // Invalid ZIP is recorded automatically; the next valid file still needs input.
+            if(!ready(3,3) || count("droppedArchiveImported")!=1 || count("droppedArchiveFailed")!=1 ||
+               !click("packEntrySkipArchive")) return 819;
+            if(!ready(4,4) || count("droppedArchiveSkipped")!=1) return 820;
+            // Check import-time failure too: invalidate only the synthetic file after preview.
+            QFile modified(path(4));
+            if(!modified.open(QIODevice::WriteOnly|QIODevice::Truncate) || modified.write("changed archive")!=15) return 821;
+            modified.close();
+            if(!review(2048) || !ready(5,5) || count("droppedArchiveFailed")!=2 || library.total()!=1 ||
+               !review(3072)) return 822;
+            if(!settle([&]{return window->property("droppedArchiveReportReady").toBool() &&
+                !window->property("droppedBatchActive").toBool();},2400) ||
+               count("droppedArchiveImported")!=2 || count("droppedArchiveSkipped")!=1 ||
+               count("droppedArchiveFailed")!=2 || library.total()!=2 || published.size()!=2) return 823;
+            for(int i=0;i<2;++i) {
+                const auto id=published.at(i);
+                const auto record=library.previewPack(id);
+                const auto instance=PackFiles::instancePath(scope.root,id);
+                QFile payload(QDir(instance).filePath("game/config/stage.txt"));
+                if(record.value("memory").toInt()!=(i?3072:1536) || instance.isEmpty() ||
+                   !payload.open(QIODevice::ReadOnly) || payload.readAll()!=(i?"scope 5":"scope 1")) return 824;
+            }
+            if(!click("archiveBatchReportButton") || !settle([&]{return report->property("visible").toBool();}) ||
+               reportModel->rowCount()!=3) return 825;
+            const auto role=[&](const QByteArray &name){return reportModel->roleNames().key(name,-1);};
+            for(int row=0;row<3;++row) {
+                const auto index=reportModel->index(row,0);
+                if(reportModel->data(index,role("archiveName")).toString()!=QFileInfo(path(row+2)).fileName() ||
+                   reportModel->data(index,role("failure")).toBool()!=(row!=1) ||
+                   (row!=1 && reportModel->data(index,role("message")).toString().isEmpty())) return 826;
+            }
+            if(!QMetaObject::invokeMethod(report,"close")) return 827;
+            wait(100);
+            if(!sendDrop({6,7}) || !ready(6,1) || !click("packEntryCancel") ||
+               !settle([&]{return !window->property("droppedBatchActive").toBool();}) ||
+               count("droppedArchiveUnprocessed")!=2 || library.total()!=2) return 828;
+            // A single broken ZIP keeps its error open instead of closing without explanation.
+            if(!sendDrop({2}) || !settle([&]{return form->property("visible").toBool() &&
+                 !library.archiveInspectBusy() && !form->property("notice").toString().isEmpty();}) ||
+               form->property("archiveSubmitReady").toBool() || !click("packEntryCancel")) return 829;
+            std::puts("Batch ZIP: real multi-drop and clicks; 2 imports with chosen RAM, 1 manual skip, 2 named failures, cancel leaves 2 untouched, single invalid ZIP stays visible.");
+            return 0;
+        }
         const auto pack=copiesScope->filePath("synthetic-folder");
         const auto put=[](const QString &path,const QByteArray &v){
             QFile f(path);
@@ -1450,7 +1603,7 @@ int main(int argc, char **argv) {
                 QTimer::singleShot(150,&app,[&,form]{
                     const auto preview=form->property("archivePreview").toMap();
                     if(!form->property("visible").toBool() || !form->property("folderImport").toBool() ||
-                       form->property("automaticDrop").toBool() || form->property("stage")!="file" ||
+                       form->property("localArchiveDrop").toBool() || form->property("stage")!="file" ||
                        !form->property("archiveSubmitReady").toBool() || library.total()!=0 ||
                        !QMetaObject::invokeMethod(form,"beginMemoryReview") || form->property("stage")!="memory" ||
                        !QMetaObject::invokeMethod(form,"selectRam",Q_ARG(int,1536))) {app.exit(811);return;}
@@ -1874,16 +2027,28 @@ int main(int argc, char **argv) {
             scope.root,authFixtureScope->path(),*updateService);
     }
 #ifdef Q_OS_WIN
-    if(interactive && !localSmoke && launcherLock && launcherLock->isLocked() && WinLauncherChrome::available()) {
+    if(interactive && !localSmoke && launcherLock && launcherLock->isLocked()) {
         auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        if(window) {
+        if(window && WinLauncherChrome::available()) {
             launcherTray=std::make_unique<LauncherTray>(window,LauncherTray::Mode::Native,
                 [scope]{if(scope.settingsAllowed()){auto prefs=scope.settings();prefs.setValue("ui/trayHintSeen",true);prefs.sync();}},
                 [scope]{return scope.settingsAllowed() && scope.settings().value("ui/trayHintSeen",false).toBool();});
             window->setProperty("trayBridge",QVariant::fromValue(launcherTray.get()));
             setTrayEntries(*launcherTray,window);
-            launcherWake.listenFor(scope.root,[&]{launcherTray->restore();});
             launcherTray->setPendingWork([&]{return playedGame.pending() || minecraftAuth.busy();});
+        }
+        if(window) {
+            const auto reopen=[&launcherTray,window=QPointer<QQuickWindow>(window)]{
+                if(!window) return;
+                if(launcherTray) launcherTray->restore();
+                else {
+                    if(!window->isVisible() || window->visibility()==QWindow::Minimized) window->showNormal();
+                    window->raise();window->requestActivate();
+                }
+                QMetaObject::invokeMethod(window,"showExistingLauncherNotice");
+            };
+            launcherWake.listenFor(scope.root,reopen);
+            launcherWake.observeShortcut(reopen);
         }
     }
     if(nativeUpdateOwner.pin) {
@@ -2072,15 +2237,26 @@ int main(int argc, char **argv) {
                     QTimer::singleShot(30,&app,[&,progress]{
                         auto *page=root->findChild<QObject *>("libraryPage");
                         if(!page || !page->setProperty("selectedKey",firstPack)) {app.exit(299);return;}
-                        auto *chip=root->findChild<QObject *>("libraryPlaytimeChip");
-                        if(!chip || !chip->property("visible").toBool() ||
-                           chip->property("text").toString()!=QStringLiteral("1 ч 1 мин 15 сек в этой сборке")) {app.exit(300);return;}
+                        auto *window=qobject_cast<QQuickWindow *>(root);
+                        if(!window) {app.exit(299);return;}
+                        const auto cardFor=[](auto &self,QQuickItem *item,const QString &id)->QQuickItem * {
+                            if(!item || !item->isVisible()) return nullptr;
+                            if(item->objectName()=="libraryPackCard" && item->property("atlasCoverKey").toString()==id)
+                                return item;
+                            for(auto *child:item->childItems()) if(auto *match=self(self,child,id)) return match;
+                            return nullptr;
+                        };
+                        const auto first=cardFor(cardFor,window->contentItem(),firstPack);
+                        if(!first || first->property("playedSeconds").toLongLong()!=3675 ||
+                           !first->property("atlasActivity").toString().contains(QStringLiteral("1 ч 1 мин"))) {app.exit(300);return;}
                         page->setProperty("selectedKey",secondPack);
-                        if(chip->property("visible").toBool()) {app.exit(301);return;}
+                        const auto second=cardFor(cardFor,window->contentItem(),secondPack);
+                        if(!second || second->property("playedSeconds").toLongLong()!=0) {app.exit(301);return;}
                         page->setProperty("selectedKey",firstPack);
                         profile->setProperty("offline",true);
+                        const auto after=cardFor(cardFor,window->contentItem(),firstPack);
                         if(!witherTime->data().isEmpty() || progress->property("timeAvailable").toBool() ||
-                           chip->property("visible").toBool() || !trackedIndex.isValid() ||
+                           (after && after->property("playedSeconds").toLongLong()!=0) || !trackedIndex.isValid() ||
                            trackedIndex.data(Library::Played).toLongLong()!=0) {app.exit(296);return;}
                         root->setProperty("currentPage",QStringLiteral("profile"));
                         profile->setProperty("offline",false);
@@ -2809,6 +2985,77 @@ int main(int argc, char **argv) {
             for(auto *child:parent->childItems()) if(auto *found=self(self,child,name)) return found;
             return nullptr;
         };
+        if(const auto output=qEnvironmentVariable("WITHER_ATLAS_SERVER_CHECK_DIR"); !output.isEmpty()) {
+            using InterfaceMotionUi::visual; using InterfaceMotionUi::wait; using InterfaceMotionUi::settle;
+            auto *prefs=window->findChild<QObject *>("launcherSettingsState");
+            if(!prefs) return 167;
+            const auto click=[&](const char *id, bool doubleClick=false) {
+                auto *target=visual(window->contentItem(),QString::fromLatin1(id));
+                if(!target || !target->isEnabled() || target->width()<1 || target->height()<1) return false;
+                const auto point=target->mapToScene(target->boundingRect().center());
+                if(!QRectF(QPointF(),QSizeF(window->size())).contains(point)) return false;
+                for(auto *p=target->parentItem();p;p=p->parentItem())
+                    if(p->clip() && !p->contains(p->mapFromScene(point))) return false;
+                const auto global=QPointF(window->mapToGlobal(point.toPoint()));
+                static int timestamp=12000; timestamp+=240;
+                qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,++timestamp);
+                qt_handleMouseEvent(window,point,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++timestamp);
+                qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++timestamp);
+                if(doubleClick) {
+                    timestamp+=90;
+                    qt_handleMouseEvent(window,point,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++timestamp);
+                    qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++timestamp);
+                }
+                return true;
+            };
+            const auto isPage=[&](const QString &key,int tab=-1){
+                return window->property("currentPage").toString()==key && (tab<0 || page->property("tab").toInt()==tab);
+            };
+            const auto bounded=[&](const char *name) {
+                auto *item=visual(window->contentItem(),QString::fromLatin1(name));
+                return item && QRectF(QPointF(),QSizeF(window->size())).adjusted(-.5,-.5,.5,.5)
+                    .contains(item->mapRectToScene(item->boundingRect()));
+            };
+            const auto writeShot=[&](int theme,bool english,const char *view){
+                const auto shot=window->grabWindow();
+                return !shot.isNull() && shot.save(QDir(output).filePath(QStringLiteral("server-%1-%2-%3.png")
+                    .arg(theme).arg(english?"en":"ru").arg(view)));
+            };
+            for(const auto &[theme,english]:std::initializer_list<std::pair<int,bool>>{{0,false},{3,true}}) {
+                window->setProperty("currentTheme",theme);
+                prefs->setProperty("initial",QVariantMap{{"winter",false},{"motion",2},{"cadence",0},{"language",english?1:0}});
+                for(const auto size:{QSize(800,530),QSize(950,640),QSize(1200,800)}) {
+                    window->resize(size);
+                    if(!window->setProperty("currentPage","library")) return 168;
+                    wait(210);
+                    if(!click("serverModeButton") || !settle([&]{return isPage("server-catalogue");})) return 169;
+                    wait(220);
+                    for(const auto name:{"serverCatalogueHeader","OpenCatalogueServer","CreateCatalogueServer","ImportCatalogueServer",
+                        "serverCatalogueSearch","serverCatalogueFilter","serverCatalogueTile"}) if(!bounded(name)) {
+                        std::fprintf(stderr,"Atlas server control outside: %s %dx%d\n",name,size.width(),size.height()); return 170;
+                    }
+                    if(entry->property("english").toBool()!=english) return 171;
+                    if(size.width()==950 && !writeShot(theme,english,"catalogue")) return 172;
+                    const char *entryPoint=size.width()==800 ? "workspaceNav-server-detail" : "OpenCatalogueServer";
+                    if(!click(entryPoint,size.width()==800) || !settle([&]{return isPage("servers",0);})) {
+                        std::fprintf(stderr,"Atlas server detail via %s at %dx%d stopped at %s tab %d\n",entryPoint,size.width(),size.height(),
+                            qUtf8Printable(window->property("currentPage").toString()),page->property("tab").toInt()); return 173;
+                    }
+                    wait(240);
+                    if(!bounded("serverDetailHeader") || !bounded("ServerPower") || !bounded("serverDetailActions") ||
+                        !bounded("OverviewCoverButton")) return 174;
+                    auto *preview=window->findChild<QObject *>("serverPreview");
+                    if(!preview || preview->property("english").toBool()!=english) return 175;
+                    if(size.width()==950 && !writeShot(theme,english,"overview")) return 176;
+                    if(!click("workspaceNav-1") || !settle([&]{return isPage("servers",1);}) ||
+                       !click("workspaceNav-0") || !settle([&]{return isPage("servers",0);}) ||
+                       !click("serverBackToCatalogue") || !settle([&]{return isPage("server-catalogue");})) return 177;
+                    std::fprintf(stderr,"Atlas server Qt clicks %dx%d %s theme=%d\n",size.width(),size.height(),english?"en":"ru",theme);
+                }
+            }
+            window->setProperty("currentPage","server-catalogue");
+        }
+
         QTimer poll;int frame=0;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
             const int theme=frame/3;
@@ -2885,11 +3132,11 @@ QtObject {
                 auto *window=qobject_cast<QQuickWindow *>(root);
                 auto *libraryPage=root->findChild<QObject *>("libraryPage");
                 auto *badge=qobject_cast<QQuickItem *>(root->findChild<QObject *>("seasonalChromeBadge"));
-                auto *switcher=qobject_cast<QQuickItem *>(root->findChild<QObject *>("WorkspaceSwitcher"));
+                auto *actions=qobject_cast<QQuickItem *>(root->findChild<QObject *>("launcherHeaderActions"));
                 const auto refShots=qEnvironmentVariable("WITHER_SEASONAL_SHOT_DIR");
                 auto *settings=root->findChild<QObject *>("launcherSettingsState");
                 bool reducedMotionSaved=false;
-                if(!chrome || !sidebar || !settings || !backdrop || !ridge || !glow || !festoon || !window || !libraryPage || !badge || !switcher ||
+                if(!chrome || !sidebar || !settings || !backdrop || !ridge || !glow || !festoon || !window || !libraryPage || !badge || !actions ||
                    !QMetaObject::invokeMethod(settings,"setAppearance",Q_RETURN_ARG(bool,reducedMotionSaved),
                        Q_ARG(QString,QStringLiteral("motion")),Q_ARG(QVariant,QVariant(2))) ||
                    !reducedMotionSaved) {app.exit(150);return;}
@@ -3003,11 +3250,11 @@ QtObject {
                     window->resize(800,530);
                     settle(70);
                     const auto fittedBadge=badge->mapRectToScene(badge->boundingRect());
-                    const auto switchRect=switcher->mapRectToScene(switcher->boundingRect());
-                    if(!badge->isVisible() || !badgeCentered() || fittedBadge.width()<48 || fittedBadge.right()>switchRect.left()-4 ||
+                    const auto actionRect=actions->mapRectToScene(actions->boundingRect());
+                    if(!badge->isVisible() || !badgeCentered() || fittedBadge.width()<48 || fittedBadge.right()>actionRect.left()-4 ||
                        !capture(QString::fromLatin1(id)+QStringLiteral("-800.png"))) {
                         std::fprintf(stderr,"Codex compact badge geometry failed: %s %.1f..%.1f vs %.1f.\n",
-                                     id,fittedBadge.left(),fittedBadge.right(),switchRect.left());
+                                     id,fittedBadge.left(),fittedBadge.right(),actionRect.left());
                         app.exit(154);return;
                     }
                     window->resize(1360,878);
@@ -3446,6 +3693,99 @@ QtObject {
                     if(again.selectedProfile()!=first || again.profiles().size()!=2) {app.exit(530);return;}
                     entry->setProperty("filter",1);
                     if(entry->property("found").toBool()) {app.exit(531);return;}
+                    entry->setProperty("filter",0);
+                    if(!serverProfilesLive) {
+                        auto *window=qobject_cast<QQuickWindow *>(root);
+                        auto *prefs=root->findChild<QObject *>("launcherSettingsState");
+                        auto *page=root->findChild<QObject *>("otherPage");
+                        auto *consent=root->findChild<QObject *>("serverEulaDialog");
+                        if(!window || !prefs || !page || !consent) {app.exit(534);return;}
+                        using namespace InterfaceMotionUi;
+                        const auto click=[&](QQuickItem *control) {
+                            if(!control || !control->isVisible() || !control->isEnabled() ||
+                               control->width()<1 || control->height()<1) return false;
+                            const auto point=control->mapToScene(control->boundingRect().center());
+                            if(!QRectF(QPointF(),QSizeF(window->size())).contains(point)) return false;
+                            for(auto *p=control->parentItem();p;p=p->parentItem())
+                                if(p->clip() && !p->contains(p->mapFromScene(point))) return false;
+                            const auto global=QPointF(window->mapToGlobal(point.toPoint()));
+                            static int stamp=10000; stamp+=400;
+                            qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,++stamp);
+                            qt_handleMouseEvent(window,point,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++stamp);
+                            qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++stamp);
+                            return true;
+                        };
+                        const auto visible=[&](const char *name){return visual(window->contentItem(),QString::fromLatin1(name));};
+                        const auto detail=[&](int tab,const QString &id){
+                            return window->property("currentPage")=="servers" && page->property("tab").toInt()==tab &&
+                                   vanillaServer.selectedProfile()==id;
+                        };
+                        const auto target=[&](const QString &version,const QString &id) -> QQuickItem * {
+                            window->setProperty("currentPage","server-catalogue");
+                            entry->setProperty("query",version);
+                            if(!settle([&]{const auto *tile=visible("serverCatalogueTile");
+                                return tile && tile->property("profileId").toString()==id && tile->height()>100;})) return nullptr;
+                            return visible("serverCatalogueTile");
+                        };
+                        const auto menu=[&](QQuickItem *card,const char *action){
+                            if(!click(visual(card,"ServerTileMenu"))) return false;
+                            if(!settle([&]{return visible(action)!=nullptr;})) return false;
+                            return click(visible(action));
+                        };
+                        window->setProperty("guideMotion",false);
+                        if(!settle([&]{return !dialog->property("visible").toBool();})) {app.exit(534);return;}
+                        wait(250); // The modal server wizard must stop taking pointer events before exercising cards.
+                        int cases=0;
+                        for(int theme=0;theme<5;++theme) for(const auto size:{QSize(800,530),QSize(1180,720)}) {
+                            window->setProperty("currentTheme",theme);
+                            prefs->setProperty("initial",QVariantMap{{"winter",false},{"motion",2},{"cadence",0},
+                                                                   {"language",theme%2}});
+                            window->resize(size);
+                            const bool other=vanillaServer.selectedProfile()==first;
+                            const QString id=other?second:first, version=other?"1.21.1":"1.20.1";
+                            auto *card=target(version,id);
+                            if(!card) {app.exit(535);return;}
+                            wait(30);
+                            const auto bounds=card->mapRectToScene(card->boundingRect()).adjusted(-.5,-.5,.5,.5);
+                            QRectF previous;
+                            for(const auto control:{"ServerTilePower","ServerTileConsole","ServerTileMenu"}) {
+                                auto *item=visual(card,QString::fromLatin1(control));
+                                if(!item) {app.exit(536);return;}
+                                const auto area=item->mapRectToScene(item->boundingRect());
+                                if(!bounds.contains(area) || (!previous.isEmpty() && previous.intersects(area))) {app.exit(537);return;}
+                                previous=area;
+                            }
+                            vanillaServer.console()->appendProcessLine("selected fixture only",false);
+                            if(!click(visual(card,"ServerTileConsole")) || !settle([&]{return detail(1,id);}) ||
+                               vanillaServer.console()->count()!=0) {app.exit(538);return;}
+                            const QString alternate=other?first:second, alternateVersion=other?"1.20.1":"1.21.1";
+                            card=target(alternateVersion,alternate);
+                            if(!card || !menu(card,"ServerTileSettingsItem") ||
+                               !settle([&]{return detail(10,alternate);})) {app.exit(539);return;}
+                            card=target(version,id);
+                            if(!card || !menu(card,"ServerTileOpenItem") ||
+                               !settle([&]{return detail(0,id);})) {app.exit(540);return;}
+                            card=target(alternateVersion,alternate);
+                            if(!card || !click(visual(card,"ServerTilePower")) ||
+                               !settle([&]{return consent->property("visible").toBool() &&
+                                   consent->property("requestedProfile").toString()==alternate;}) ||
+                               vanillaServer.running() || !QMetaObject::invokeMethod(consent,"close")) {app.exit(541);return;}
+                            wait(30);
+                            ++cases;
+                        }
+                        // A cached selected card may outlive externally removed metadata. Never route it.
+                        const auto stale=vanillaServer.selectedProfile();
+                        const auto staleDir=QDir(vanillaTest->filePath(stale));
+                        const auto original=staleDir.filePath("version.json"), held=staleDir.filePath("version.test-hold");
+                        auto *card=target(stale==first?"1.20.1":"1.21.1",stale);
+                        if(!card || !QFile::rename(original,held)) {app.exit(543);return;}
+                        const bool blocked=click(visual(card,"ServerTileConsole")) &&
+                            settle([&]{return !entry->property("found").toBool();}) &&
+                            window->property("currentPage")=="server-catalogue";
+                        if(!QFile::rename(held,original) || !blocked || digests(firstDir)!=before ||
+                           firstDir.exists("eula.txt") || QDir(vanillaTest->filePath(second)).exists("eula.txt")) {app.exit(544);return;}
+                        std::printf("Server catalogue: %d layouts, 60 pointer clicks; console isolating prior server, Settings, Overview, EULA without acceptance; stale card refused.\n",cases);
+                    }
                     std::puts("Two servers named Twin, separate roots, legacy world/properties/JAR unchanged, per-server journal, card selection persisted, search and status filter worked. No launch or EULA write.");
                     app.exit(0);
                 });
@@ -4125,7 +4465,11 @@ QtObject {
     } else if (args.isSet("diagnostics-test")) {
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         if (!window) return 103;
-        QTimer::singleShot(350,&app,[&,window] { app.exit(checkDiagnostics(window,journalReport)); });
+        const auto evidence=qEnvironmentVariable("WITHER_ATLAS_LOCAL_TOOLS_DIR");
+        QTimer::singleShot(350,&app,[&,window,evidence] {
+            if(!evidence.isEmpty() && !QDir().mkpath(evidence)) {app.exit(340);return;}
+            app.exit(evidence.isEmpty() ? checkDiagnostics(window,journalReport) : checkAtlasLocalToolsUi(window,evidence));
+        });
     } else if (args.isSet("progress-test")) {
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         if (!window) return 89;
@@ -4149,11 +4493,46 @@ QtObject {
     } else if (args.isSet("pack-content-test")) {
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         if (!window) return 159;
-        QTimer::singleShot(350,&app,[&,window] { app.exit(checkPackContent(window,library)); });
+        QTimer::singleShot(350,&app,[&,window] {
+            app.exit(qEnvironmentVariableIntValue("WITHER_MOD_MAINTENANCE_UI_TEST")==1 ?
+                checkModMaintenance(window,library) : checkPackContent(window,library));
+        });
     } else if (args.isSet("pack-actions-test")) {
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         if (!window || library.total()!=3) return 154;
-        QTimer::singleShot(350,&app,[&,window] { app.exit(checkPackActions(window,library)); });
+        QTimer::singleShot(350,&app,[&,window] {
+            if(qEnvironmentVariableIntValue("WITHER_DELETE_RESTART_UI_TEST")!=1) {
+                app.exit(checkPackActions(window,library));
+                return;
+            }
+            QTemporaryDir lab;
+            auto *button=window->findChild<QQuickItem *>("interruptedPackDeletionButton");
+            auto *dialog=window->findChild<QObject *>("interruptedPackDeletionDialog");
+            if(!lab.isValid() || !button || !dialog || button->isVisible()) {app.exit(231);return;}
+            const auto stage=lab.filePath("instances/.wither-delete-QA0123");
+            if(!QDir().mkpath(stage+"/item-0/saves")) {app.exit(232);return;}
+            const auto marker=stage+"/item-0/saves/test.dat";
+            QFile world(marker);
+            if(!world.open(QIODevice::WriteOnly|QIODevice::NewOnly) || world.write("world")!=5) {app.exit(232);return;}
+            world.close();
+            if(!library.setOwnedPath(lab.filePath("pack-catalog.json"))) {app.exit(233);return;}
+            window->resize(800,530);
+            const auto settle=[](int ms){QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+            settle(250);
+            const auto pos=button->mapToScene(QPointF(0,0));
+            if(!button->isVisible() || pos.x()<0 || pos.x()+button->width()>window->width() ||
+               pos.y()<0 || pos.y()+button->height()>window->height() || !call(button,"clicked")) {app.exit(234);return;}
+            settle(250);
+            auto *paths=dialog->findChild<QObject *>("interruptedPackDeletionPaths");
+            if(!paths || !dialog->property("visible").toBool() ||
+               paths->property("text").toString()!=QDir::toNativeSeparators(stage) ||
+               !paths->property("readOnly").toBool() || !QFileInfo::exists(marker) ||
+               library.retryStagedPackDeletion() || !call(dialog,"close")) {app.exit(235);return;}
+            if(!library.setOwnedPath(lab.filePath("other/pack-catalog.json")) || button->isVisible() ||
+               !QFileInfo::exists(marker)) {app.exit(236);return;}
+            std::puts("Unfinished deletion UI: visible action, exact path, no deletion, isolated profiles.");
+            app.exit(0);
+        });
     } else if (args.isSet("pack-test")) {
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         if (!window || library.total()!=3) return 106;
@@ -4175,6 +4554,214 @@ QtObject {
             const auto click = [&](const char *name) { return call(visual(visual,window->contentItem(),name),"clicked"); };
             const auto wait = [](int ms) { QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit); loop.exec(); };
             const auto firstName = [&library] { return library.data(library.index(0),Library::Name).toString(); };
+            if(qEnvironmentVariableIntValue("WITHER_CARD_ACTIONS_TEST")==1) {
+                if(!page || !library.fixtureMode()) {app.exit(270);return;}
+                auto *viewport=qobject_cast<QQuickItem *>(page);
+                const auto name=QStringLiteral("Card QA ОченьДлинноеНазваниеБезПробеловForKeyboardFocusAndClickableActions");
+                const auto id=library.addPreviewPack(name,"1.21.1","Fabric","0.16.14",{},false);
+                const auto mouse=[&](QQuickItem *target){
+                    if(!target || !target->isEnabled() || !target->isVisible()) return false;
+                    const auto point=target->mapToScene(target->boundingRect().center());
+                    if(!QRectF(QPointF(),QSizeF(window->size())).contains(point)) return false;
+                    for(auto *p=target->parentItem();p;p=p->parentItem())
+                        if(p->clip() && !p->contains(p->mapFromScene(point))) return false;
+                    static int stamp=1000000; stamp+=650;
+                    const auto global=QPointF(window->mapToGlobal(point.toPoint()));
+                    qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,++stamp);
+                    qt_handleMouseEvent(window,point,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++stamp);
+                    qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++stamp);
+                    return true;
+                };
+                const auto pack=[&](const QString &key){return library.previewPack(key);};
+                const auto finish=[&]{
+                    for(int i=0;i<3;++i) library.advancePreview();
+                    if(pack(id).value("stage").toInt()!=0 || pack(id).value("prepared").toBool() ||
+                       !library.preparePreview(id)) return false;
+                    for(int i=0;i<8;++i) library.advancePreview();
+                    return true;
+                };
+                const int result=id.isEmpty() ? 271 : InterfaceMotionUi::packCards(window,viewport,id,name,mouse,pack,finish);
+                if(result) std::fprintf(stderr,"Library card check %d failed.\n",result);
+                app.exit(result);return;
+            }
+            // Exercise virtualization using only the in-memory library fixture.
+            if (qEnvironmentVariableIntValue("WITHER_LIBRARY_STRESS_TEST")==1) {
+                if(!page || !search || !sort || !library.fixtureMode()) {app.exit(182);return;}
+                auto *viewport=qobject_cast<QQuickItem *>(page);
+                if(!viewport) {app.exit(182);return;}
+                const auto title=[](int i) {
+                    if(i==251) return QStringLiteral("Atlas QA pack 251 - ALongUnbrokenPackNameThatDoesNotFitInTwoCardRows");
+                    return QStringLiteral("Atlas QA pack %1").arg(i,3,10,QChar('0'));
+                };
+                constexpr int records=256;
+                for(int i=0;i<records-3;++i) {
+                    const auto id=library.addPreviewPack(title(i),i%2?"1.21.1":"1.20.1",
+                        i%3?"Fabric":"Vanilla",i%3?"0.16.14":"",{},false);
+                    if(id.isEmpty()) {app.exit(183);return;}
+                }
+                if(library.total()!=records || library.count()!=records) {app.exit(183);return;}
+                if(qEnvironmentVariableIntValue("WITHER_WORKSPACE_STRESS_TEST")==1) {
+                    const auto mouse=[&](const char *name){
+                        auto *target=visual(visual,window->contentItem(),name);
+                        if(!target || !target->isEnabled()) return false;
+                        const auto point=target->mapToScene(target->boundingRect().center());
+                        if(!QRectF(QPointF(),QSizeF(window->size())).contains(point)) return false;
+                        for(auto *p=target->parentItem();p;p=p->parentItem())
+                            if(p->clip() && !p->contains(p->mapFromScene(point))) return false;
+                        const auto global=QPointF(window->mapToGlobal(point.toPoint()));
+                        static int stamp=1000000; stamp+=650;
+                        qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,++stamp);
+                        qt_handleMouseEvent(window,point,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++stamp);
+                        qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++stamp);
+                        return true;
+                    };
+                    const int result=InterfaceMotionUi::denseWorkspace(window,page,mouse,
+                        qEnvironmentVariable("WITHER_WORKSPACE_STRESS_EVIDENCE"));
+                    if(result) std::fprintf(stderr,"Dense workspace check %d failed.\n",result);
+                    app.exit(result);return;
+                }
+                const auto activeCards=[](auto &self,QQuickItem *item)->int {
+                    if(!item) return 0;
+                    int count=item->objectName()==QStringLiteral("libraryPackCardSurface");
+                    for(auto *child:item->childItems()) count+=self(self,child);
+                    return count;
+                };
+                const bool measure=qEnvironmentVariableIntValue("WITHER_LIBRARY_BENCHMARK")==1;
+                if(measure) {
+                    window->resize(1180,720);
+                    wait(400);
+                    struct FrameTrace {
+                        QElapsedTimer clock;
+                        std::mutex lock;
+                        QList<double> frames;
+                        bool collecting=false;
+                        void push() {
+                            const std::lock_guard guard(lock);
+                            if(collecting) frames.append(clock.nsecsElapsed()/1.0e6);
+                        }
+                    };
+                    const auto trace=std::make_shared<FrameTrace>();
+                    const auto capture=QObject::connect(window,&QQuickWindow::frameSwapped,window,
+                        [trace] {trace->push();},Qt::DirectConnection);
+                    const auto reset=[&] {
+                        const std::lock_guard guard(trace->lock);
+                        trace->frames.clear(); trace->clock.start(); trace->collecting=true;
+                    };
+                    const auto finish=[&] {
+                        const std::lock_guard guard(trace->lock);
+                        trace->collecting=false; return trace->frames;
+                    };
+                    const auto percentile=[](QList<double> values,double part) {
+                        if(values.isEmpty()) return 0.0;
+                        std::sort(values.begin(),values.end());
+                        return values.at(qBound<qsizetype>(0,qsizetype(std::ceil(values.size()*part))-1,values.size()-1));
+                    };
+                    const auto output=qEnvironmentVariable("WITHER_LIBRARY_BENCHMARK_DIR");
+                    std::fprintf(stdout,"Library benchmark: records=%d size=%dx%d dpr=%.2f platform=%s graphicsApi=%d\n",
+                        records,window->width(),window->height(),window->devicePixelRatio(),
+                        qPrintable(QGuiApplication::platformName()),int(window->rendererInterface()->graphicsApi()));
+                    int stamp=100000;
+                    bool sampleOk=true;
+                    for(const int round:{1,2,3}) for(const auto mode:{"libraryListMode","libraryGridMode","libraryDenseMode"}) {
+                        auto *target=visual(visual,window->contentItem(),mode);
+                        if(!target) {sampleOk=false;break;}
+                        const auto pt=target->mapToScene(target->boundingRect().center());
+                        const auto gp=QPointF(window->mapToGlobal(pt.toPoint()));
+                        stamp+=600;
+                        qt_handleMouseEvent(window,pt,gp,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,++stamp);
+                        wait(80);
+                        reset();
+                        qt_handleMouseEvent(window,pt,gp,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++stamp);
+                        qt_handleMouseEvent(window,pt,gp,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++stamp);
+                        const auto dispatch=trace->clock.nsecsElapsed()/1.0e6;
+                        wait(350);
+                        const auto clickFrames=finish();
+                        QMetaObject::invokeMethod(page,"positionViewAtBeginning");
+                        wait(170);
+                        const auto before=page->property("contentY").toReal();
+                        reset();
+                        const bool flick=QMetaObject::invokeMethod(page,"flick",Q_ARG(qreal,0),Q_ARG(qreal,-2800));
+                        wait(550);
+                        const auto scroll=finish();
+                        const auto distance=page->property("contentY").toReal()-before;
+                        QList<double> gaps;
+                        for(qsizetype i=1;i<scroll.size();++i) gaps.append(scroll.at(i)-scroll.at(i-1));
+                        std::fprintf(stdout,"round=%d mode=%s dispatch_ms=%.2f first_swap_ms=%.2f scroll_px=%.1f swaps=%lld gap_p50_ms=%.2f gap_p95_ms=%.2f gap_max_ms=%.2f\n",
+                            round,mode,dispatch,clickFrames.value(0),distance,static_cast<long long>(scroll.size()),
+                            percentile(gaps,.5),percentile(gaps,.95),percentile(gaps,1));
+                        if(!flick || distance<80 || scroll.size()<6 || clickFrames.isEmpty()) sampleOk=false;
+                        QMetaObject::invokeMethod(page,"cancelFlick");
+                        QMetaObject::invokeMethod(page,"positionViewAtBeginning");
+                        wait(220);
+                    }
+                    QObject::disconnect(capture);
+                    if(!sampleOk) {app.exit(194);return;}
+                    if(!output.isEmpty()) {
+                        if(!QDir().mkpath(output) || !window->grabWindow().save(QDir(output).filePath("library-256.png"))) {
+                            app.exit(195);return;
+                        }
+                    }
+                }
+                int highest=0;
+                for(const QSize size:{QSize(800,530),QSize(1180,720)}) {
+                    window->resize(size);
+                    wait(100);
+                    for(const char *mode:{"libraryDenseMode","libraryGridMode","libraryListMode"}) {
+                        if(!click(mode)) {app.exit(184);return;}
+                        wait(120);
+                        for(const char *move:{"positionViewAtBeginning","positionViewAtEnd","positionViewAtBeginning"}) {
+                            if(!QMetaObject::invokeMethod(page,move)) {app.exit(185);return;}
+                            wait(150);
+                            const auto y=page->property("contentY").toReal();
+                            const auto origin=page->property("originY").toReal();
+                            const auto count=activeCards(activeCards,viewport);
+                            highest=std::max(highest,count);
+                            if(count<=0 || count>=80 ||
+                               (QByteArrayView(move)=="positionViewAtEnd" && y<origin+1000) ||
+                               (QByteArrayView(move)=="positionViewAtBeginning" && y>origin+2)) {
+                                std::fprintf(stderr,"Library stress %s %dx%d %s y=%g origin=%g retained=%d\n",
+                                    mode,size.width(),size.height(),move,y,origin,count);
+                                app.exit(186);return;
+                            }
+                        }
+                        search->setProperty("text",title(251));
+                        wait(100);
+                        if(library.count()!=1 || firstName()!=title(251) ||
+                           !visual(visual,viewport,"libraryPackCardTitle")) {app.exit(187);return;}
+                        if(size.width()==800 && QByteArrayView(mode)=="libraryDenseMode") {
+                            const auto findTitle=[&](auto &self,QQuickItem *item)->QQuickItem * {
+                                if(!item || !item->isVisible()) return nullptr;
+                                if(item->objectName()==QStringLiteral("libraryPackCardTitle") &&
+                                   item->property("text").toString()==title(251)) return item;
+                                for(auto *child:item->childItems()) if(auto *result=self(self,child)) return result;
+                                return nullptr;
+                            };
+                            auto *label=findTitle(findTitle,viewport);
+                            auto *card=label;
+                            while(card && card->objectName()!=QStringLiteral("libraryPackCardSurface")) card=card->parentItem();
+                            auto *hint=card ? card->property("fullTitleHint").value<QObject *>() : nullptr;
+                            if(!card || !hint || !label || label->property("lineCount").toInt()<2) {
+                                std::fprintf(stderr,"Expected two lines: card=%d hint=%d label=%d lines=%d.\n",
+                                    bool(card),bool(hint),bool(label),label?label->property("lineCount").toInt():0);
+                                app.exit(189);return;
+                            }
+                            card->forceActiveFocus(Qt::TabFocusReason);
+                            wait(600);
+                            if(!card->hasActiveFocus() || !hint->property("visible").toBool() ||
+                               hint->property("text").toString()!=title(251)) {
+                                std::fprintf(stderr,"Full card title unavailable on keyboard focus.\n");
+                                app.exit(190);return;
+                            }
+                        }
+                        search->setProperty("text",QString{});
+                        wait(100);
+                        if(library.count()!=records || library.total()!=records) {app.exit(188);return;}
+                    }
+                }
+                std::fprintf(stdout,"Library stress: %d fixture records, %d peak retained card delegates, all three layouts, two sizes; search and full-range scrolling.\n",
+                             records,highest);
+                app.exit(0);return;
+            }
             if (!page || !search || !sort || !count || !click("libraryFilter1") || library.count() != 2 ||
                 !click("libraryFilter2") || library.count() != 1 || !firstName().contains(QStringLiteral("Forge")) ||
                 !click("libraryFilter0") || library.count() != 3) { std::fprintf(stderr,"Library filter or test fixture mismatch, count=%d\n",library.count()); app.exit(97); return; }
@@ -4242,7 +4829,16 @@ QtObject {
             };
             const auto atEdition = [&](int edition) { return !rift->property("pending").toBool() && page->property("edition").toInt()==edition; };
             const int sizes[] = {800,920,1100,1280,1480};
-            const int columnCounts[] = {2,2,3,4,4};
+            const int columnCounts[] = {3,3,4,4,4};
+#ifdef Q_OS_WIN
+            constexpr int editionCount=3;
+#else
+            constexpr int editionCount=1;
+#endif
+            const auto editionList=page->property("editions").value<QJSValue>().toVariant().toList();
+            if(editionList.size()!=editionCount || editionList.first().toString()!=QLatin1String("Java")) {
+                app.exit(114); return;
+            }
             const auto polish = [](auto &self, QQuickItem *item) -> void {
                 if (!item || !item->isVisible()) return;
                 item->ensurePolished();
@@ -4251,9 +4847,9 @@ QtObject {
             for (int theme=0;theme<5;++theme) {
                 window->setProperty("currentTheme",theme);
                 window->resize(sizes[theme],790);
-                for (int edition=0;edition<3;++edition) {
+                for (int edition=0;edition<editionCount;++edition) {
                     const QByteArray id = QByteArray("libraryEdition")+QByteArray::number(edition);
-                    if (!click(id.constData()) || !until([&] { return atEdition(edition); },400)) { app.exit(101); return; }
+                    if ((editionCount>1 && !click(id.constData())) || !until([&] { return atEdition(edition); },400)) { app.exit(101); return; }
                     if (edition==1 && (!rift->property("running").toBool() || rift->property("snapshotPixels").toDouble()<=0 ||
                         rift->property("snapshotPixels").toDouble()>1500000 || rift->property("originY").toDouble()<0 ||
                         rift->property("bodyTop").toDouble()<=rift->property("originY").toDouble())) {
@@ -4265,7 +4861,9 @@ QtObject {
                     auto *heading = window->findChild<QQuickItem *>("libraryEditionHeading");
                     auto *mark = window->findChild<QQuickItem *>("libraryEditionMark");
                     auto *banner = window->findChild<QQuickItem *>("libraryBanner");
-                    const bool nonOverlap = heading && mark && banner &&
+                    const auto *shelf = visual(visual,window->contentItem(),"atlasLibraryToolbar");
+                    const bool nonOverlap = edition==0 ? (!banner || !banner->isVisible()) && shelf && shelf->height()>0 :
+                        heading && mark && banner && banner->isVisible() &&
                         heading->mapToItem(banner,QPointF(heading->width(),0)).x() <= mark->mapToItem(banner,QPointF{}).x()+1 &&
                         QRectF(0,0,banner->width(),banner->height()).contains(mark->mapRectToItem(banner,mark->boundingRect()));
                     if (!nonOverlap || page->property("columns").toInt()!=columnCounts[theme]) {
@@ -4276,11 +4874,11 @@ QtObject {
                     if (search->property("visible").toBool() != (edition==0)) { app.exit(103); return; }
                 }
             }
-            if (!click("libraryEdition0") || !until([&] { return atEdition(0); },400) ||
+            if (editionCount>1 && (!click("libraryEdition0") || !until([&] { return atEdition(0); },400) ||
                 !click("libraryEdition1") || !click("libraryEdition2") || !until([&] { return atEdition(2); },400) ||
-                !rift->property("reusedFrame").toBool()) { app.exit(104); return; }
+                !rift->property("reusedFrame").toBool())) { app.exit(104); return; }
             window->setProperty("guideMotion",false);
-            if (!click("libraryEdition0") || !atEdition(0) || rift->property("running").toBool() ||
+            if ((editionCount>1 && !click("libraryEdition0")) || !atEdition(0) || rift->property("running").toBool() ||
                 rift->property("snapshotPixels").toDouble()!=0) { app.exit(112); return; }
             wait(65); polish(polish,window->contentItem());
             for (const auto name:{"NewInstance","libraryOpenUpdates"}) {
@@ -4290,15 +4888,109 @@ QtObject {
                     app.exit(113);return;
                 }
             }
-            auto *gear = visual(visual,window->contentItem(),"libraryPackSettings");
+            auto *gear = visual(visual,window->contentItem(),"atlasPackSettings");
+            if(!gear) gear=visual(visual,window->contentItem(),"libraryPackSettings");
             auto *dialog = window->findChild<QObject *>("packDialog");
-            if (!gear || !call(gear,"clicked") || !dialog || !dialog->property("visible").toBool() ||
-                dialog->property("mode").toString()!=QLatin1String("settings") || dialog->property("packName").toString().isEmpty()) {
+            if (!gear || !call(gear,"clicked") || !dialog || !until([&]{
+                return dialog->property("visible").toBool() && dialog->property("mode").toString()==QLatin1String("settings") &&
+                       !dialog->property("packName").toString().isEmpty();
+            },900)) {
                 app.exit(105); return;
             }
-            std::fprintf(stderr,"15 theme/edition combinations; five widths; sort/filter/search, stable selection and card settings.\n");
+            std::fprintf(stderr,"%d theme/edition combinations; five widths; sort/filter/search, stable selection and card settings.\n",5*editionCount);
             app.exit(0);
         });
+    } else if (args.isSet("launcher-settings-test") && qEnvironmentVariableIsSet("WITHER_ATLAS_SETTINGS_CHECK_DIR")) {
+        auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if(!window) return 270;
+        const QDir output(qEnvironmentVariable("WITHER_ATLAS_SETTINGS_CHECK_DIR"));
+        QTimer::singleShot(160,&app,[&,window,output] {
+            using InterfaceMotionUi::visual; using InterfaceMotionUi::wait; using InterfaceMotionUi::settle;
+            auto *state=window->findChild<QObject *>("launcherSettingsState");
+            auto *view=window->findChild<QObject *>("otherPage");
+            const auto click=[&](const char *id,bool scroll=false) {
+                auto *target=visual(window->contentItem(),QString::fromLatin1(id));
+                if(!target || !target->isEnabled() || target->width()<1 || target->height()<1) return false;
+                if(scroll&&view) {
+                    auto *flick=qobject_cast<QQuickItem *>(view->property("scroll").value<QObject *>());
+                    if(!flick) return false;
+                    const auto y=target->mapToScene(target->boundingRect().center()).y()
+                          -flick->mapToScene(QPointF(0,flick->height()*.45)).y();
+                    const auto max=std::max(0.,flick->property("contentHeight").toDouble()-flick->height());
+                    if(!flick->setProperty("contentY",std::clamp(flick->property("contentY").toDouble()+y,0.,max))) return false;
+                    wait(120);
+                }
+                const auto point=target->mapToScene(target->boundingRect().center());
+                if(!QRectF(QPointF(),QSizeF(window->size())).contains(point)) return false;
+                for(auto *p=target->parentItem();p;p=p->parentItem())
+                    if(p->clip() && !p->contains(p->mapFromScene(point))) return false;
+                const auto global=QPointF(window->mapToGlobal(point.toPoint()));
+                static int timestamp=16000; timestamp+=240;
+                qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::NoButton,QEvent::MouseMove,Qt::NoModifier,++timestamp);
+                qt_handleMouseEvent(window,point,global,Qt::LeftButton,Qt::LeftButton,QEvent::MouseButtonPress,Qt::NoModifier,++timestamp);
+                qt_handleMouseEvent(window,point,global,Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier,++timestamp);
+                return true;
+            };
+            const auto press=[&](int code) {
+                QKeyEvent a(QEvent::KeyPress,code,Qt::NoModifier), b(QEvent::KeyRelease,code,Qt::NoModifier);
+                QCoreApplication::sendEvent(window,&a); QCoreApplication::sendEvent(window,&b); wait(70);
+            };
+            const auto choose=[&](const char *id,int index) {
+                if(!click(id,true)) return false;
+                wait(160); press(Qt::Key_Home); for(int i=0;i<index;++i) press(Qt::Key_Down); press(Qt::Key_Return);
+                return true;
+            };
+            const auto liveLanguage=[&]{
+                return state->property("committed").value<QJSValue>().property("language").toInt();
+            };
+            const auto writeShot=[&](const char *name) {
+                auto *flick=view->property("scroll").value<QObject *>();
+                if(!flick || !flick->setProperty("contentY",0)) return false;
+                wait(160);
+                const auto shot=window->grabWindow();
+                return !shot.isNull() && shot.save(output.filePath(QString::fromLatin1(name)+".png"));
+            };
+            if(!state || !view || !window->setProperty("currentPage","library")) {app.exit(271);return;}
+            window->resize(950,640);
+            wait(250);
+            if(!click("workspaceNav-settings") || !settle([&]{return window->property("currentPage")=="settings";})) {app.exit(272);return;}
+            wait(350);
+            if(liveLanguage()!=0 || !writeShot("settings-ru-950")) {app.exit(273);return;}
+            if(!choose("settingsTheme",3) || !choose("settingsLanguage",1) ||
+                liveLanguage()!=0 || window->property("currentTheme").toInt()!=0 || !state->property("dirty").toBool()) {
+                app.exit(274);return;
+            }
+            if(!click("settingsSave",true) || !settle([&]{return liveLanguage()==1 && window->property("currentTheme").toInt()==3;})) {
+                app.exit(275);return;
+            }
+            if(!writeShot("settings-en-tide-950") || !click("settingsAboutTab",true) ||
+                !settle([&]{return view->property("tab").toInt()==1;}) || !writeShot("settings-about-en-950") ||
+                !click("settingsGeneralTab",true) || !settle([&]{return view->property("tab").toInt()==0;})) {app.exit(276);return;}
+            for(const auto size:{QSize(800,530),QSize(1200,800)}) {
+                window->resize(size); wait(170);
+                auto *root=view->property("scroll").value<QObject *>();
+                if(root) root->setProperty("contentY",0);
+                wait(90);
+                for(const auto id:{"settingsGeneralTab","settingsAboutTab","settingsSave","settingsReset","settingsMemoryPanel"}) {
+                    auto *item=visual(window->contentItem(),QString::fromLatin1(id));
+                    if(!item) {app.exit(277);return;}
+                    const auto r=item->mapRectToScene(item->boundingRect());
+                    if(r.left()<-.5 || r.right()>window->width()+.5) {app.exit(277);return;}
+                }
+            }
+            window->resize(950,640); wait(160);
+            if(!choose("settingsTheme",0) || !choose("settingsLanguage",0) ||
+               !state->property("dirty").toBool() || !click("workspaceNav-library")) {app.exit(278);return;}
+            wait(200);
+            if(!click("settingsStay") || window->property("currentPage")!="settings" || !state->property("dirty").toBool() ||
+               !click("workspaceNav-library")) {app.exit(279);return;}
+            wait(200);
+            if(!click("settingsDiscardLeave") || !settle([&]{return window->property("currentPage")=="library";}) ||
+               state->property("dirty").toBool() || liveLanguage()!=1 || window->property("currentTheme").toInt()!=3) {app.exit(280);return;}
+            std::fprintf(stderr,"Atlas global Settings: RU/EN, disposable Save, Stay, Discard, narrow/wide, two palettes, About; no updater action.\n");
+            app.exit(0);
+        });
+
     } else if (args.isSet("launcher-settings-test")) {
         auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         if(!window) return 251;

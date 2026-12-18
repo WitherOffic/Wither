@@ -72,35 +72,23 @@ bool checkedFile(QFile &file, const QString &path, const QJsonObject &row, const
                  bool deleting, ContentTransfer &task) {
     ModrinthContent::Asset asset{row.value(side).toString(),{},row.value(side+"Bytes").toInteger(),
                                 QByteArray::fromHex(row.value(side+"Sha512").toString().toLatin1())};
-    return Journal::openRegular(file,path,deleting) &&
+    return Journal::openCleanupFile(file,path,deleting) &&
            Journal::identity(file,false) == row.value(side+"Id").toString() &&
            Staging::digestMatches(file,asset,task);
 }
 
-bool removable(const QFile &file) {
-#ifdef Q_OS_WIN
-    BY_HANDLE_FILE_INFORMATION info{};
-    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(file.handle()));
-    return GetFileInformationByHandle(handle,&info) && info.nNumberOfLinks == 1 &&
-           !(info.dwFileAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT));
-#else
-    Q_UNUSED(file)
-    return false;
-#endif
-}
-
 bool pin(Group &group, const QString &mods, bool current, bool deleting, ContentTransfer &task) {
     const auto &input = group.input;
-    if (!exactTree(group) || !Journal::openRegular(group.marker,input.path+"/backup.json",deleting) ||
+    if (!exactTree(group) || !Journal::openCleanupFile(group.marker,input.path+"/backup.json",deleting) ||
         Journal::identity(group.marker) != input.receiptId || group.marker.size() != input.receipt.size() ||
-        group.marker.read(input.receipt.size()+1) != input.receipt || (!current && !removable(group.marker))) return false;
+        group.marker.read(input.receipt.size()+1) != input.receipt || (!current && !Journal::cleanupFileWritable(group.marker))) return false;
     qint64 expanded = 0;
     for (const auto &value : group.entries) {
         const auto row = value.toObject();
         auto &file = *group.originals.emplace_back(std::make_unique<QFile>());
         if (!checkedFile(file,input.path+"/originals/"+row.value("old").toString(),row,"old",deleting,task)) return false;
         if (!current) {
-            if (!removable(file)) return false;
+            if (!Journal::cleanupFileWritable(file)) return false;
             continue;
         }
         // A copy whose original isn't a usable JAR must never be the reason
@@ -256,7 +244,7 @@ QVariantMap reviewCleanup(Scope scope, int keepDays, const Metadata &metadata, C
 
 CleanupResult cleanup(CleanupTicket ticket, Scope scope, const Metadata &metadata,
                       ContentTransfer &task, const Editable &editable, const PackModInstall::Published &progress) {
-#ifndef Q_OS_WIN
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX) && !defined(Q_OS_MACOS)
     return {"unsupported"};
 #else
     if (!ticket || ticket->scope != scope || !metadata || !editable ||

@@ -267,7 +267,19 @@ int main(int argc,char **argv) {
         CHECK(!vanilla.isEmpty() && vanillaPack.value("loader")=="Vanilla" &&
               vanillaPack.value("build").toString().isEmpty() && vanillaPack.value("archiveFormat")=="Modrinth" &&
               vanillaPack.value("pendingFiles")==0 && readFile(mark(vanilla,"options.txt"))=="keep these settings");
+        QString archiveConsent;
+        const auto warning=QObject::connect(&client,&VanillaClientControl::archiveLaunchWarningRequested,&app,
+            [&](const QString &token,const QString &){archiveConsent=token;});
+        const auto beforeApproval=metadataRequests.load();
         CHECK(!client.preparedFiles(vanilla) && client.canPrepare(vanilla) && client.play(vanilla,false));
+        CHECK(!archiveConsent.isEmpty() && idle() && metadataRequests==beforeApproval &&
+              !QFileInfo::exists(mark(vanilla,"plain.ok")));
+        const auto rejected=archiveConsent;
+        CHECK(client.answerArchiveLaunchWarning(rejected,false) && idle() && metadataRequests==beforeApproval);
+        CHECK(client.play(vanilla,false) && !archiveConsent.isEmpty() && archiveConsent!=rejected &&
+              !client.answerArchiveLaunchWarning(rejected,true));
+        CHECK(client.answerArchiveLaunchWarning(archiveConsent,true));
+
         CHECK(waitFor([&]{return QFileInfo::exists(mark(vanilla,"plain.ok")) && idle();},12000) &&
               client.preparedFiles(vanilla) && onlineLaunches==2 &&
               readFile(mark(vanilla,"options.txt"))=="keep these settings" &&
@@ -278,8 +290,12 @@ int main(int argc,char **argv) {
         const auto incomplete=importVanilla("Vanilla with missing file",true);
         const auto requests=metadataRequests.load();
         CHECK(!incomplete.isEmpty() && library.previewPack(incomplete).value("pendingFiles")==1 &&
-              !client.canPrepare(incomplete) && !client.play(incomplete,false) &&
+              !client.canPrepare(incomplete) && client.play(incomplete,false) && !archiveConsent.isEmpty() &&
               metadataRequests==requests && onlineLaunches==2);
+
+        CHECK(archiveConsent!=rejected && !client.answerArchiveLaunchWarning(archiveConsent,true) &&
+              idle() && metadataRequests==requests && onlineLaunches==2);
+        QObject::disconnect(warning);
 
         const auto changed=pack("Do not switch profile");
         CHECK(!changed.isEmpty());

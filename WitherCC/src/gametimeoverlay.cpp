@@ -7,6 +7,10 @@
 #include <QtMath>
 #include <cstring>
 #include <utility>
+#ifdef Q_OS_MACOS
+#include "macgametimeoverlay.h"
+#include <QGuiApplication>
+#endif
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -37,12 +41,16 @@ struct GameTimeOverlay::Surface {
     QRect area;
     QString text;
     int dpi=0;
+    QElapsedTimer clock;
+    qint64 clockPid=0, baseline=0;
+#ifdef Q_OS_MACOS
+    MacGameTimeOverlay::Surface *mac=nullptr;
+    ~Surface() { MacGameTimeOverlay::destroy(mac); }
+#endif
 #ifdef Q_OS_WIN
     HWND hwnd=nullptr;
     HWINEVENTHOOK hook=nullptr, geometryHook=nullptr;
     HWND watched=nullptr;
-    QElapsedTimer clock;
-    qint64 clockPid=0, baseline=0;
     void watchGeometry(GameTimeOverlay *owner,HWND target,DWORD pid,DWORD thread) {
         if(watched==target) return;
         unwatch(geometryHook);
@@ -59,6 +67,8 @@ struct GameTimeOverlay::Surface {
         clock.invalidate();
         clockPid=0;
     }
+    ~Surface() { stopWatching(); if(hwnd) DestroyWindow(hwnd); }
+#endif
     qint64 displaySeconds(Sample sample,qint64 &elapsedMs) {
         if(!clock.isValid() || clockPid!=sample.pid) {
             clockPid=sample.pid;
@@ -76,8 +86,6 @@ struct GameTimeOverlay::Surface {
         elapsedMs=0;
         return baseline;
     }
-    ~Surface() { stopWatching(); if(hwnd) DestroyWindow(hwnd); }
-#endif
 };
 GameTimeOverlay::GameTimeOverlay(Lookup lookup,Foreground foreground)
     :lookup_(std::move(lookup)),foreground_(std::move(foreground)),surface_(std::make_unique<Surface>()) {
@@ -90,6 +98,8 @@ GameTimeOverlay::~GameTimeOverlay()=default;
 bool GameTimeOverlay::supported() {
 #ifdef Q_OS_WIN
     return true;
+#elif defined(Q_OS_MACOS)
+    return QGuiApplication::platformName()==QStringLiteral("cocoa");
 #else
     return false;
 #endif
@@ -188,6 +198,8 @@ quintptr GameTimeOverlay::windowHandle() const {
 void GameTimeOverlay::hide() {
 #ifdef Q_OS_WIN
     if(surface_->hwnd && !surface_->area.isNull()) ShowWindow(surface_->hwnd,SW_HIDE);
+#elif defined(Q_OS_MACOS)
+    MacGameTimeOverlay::hide(surface_->mac);
 #endif
     surface_->area={};
     surface_->text.clear();
@@ -225,10 +237,20 @@ void GameTimeOverlay::refresh() {
     const auto area=placement({pt.x,pt.y,rect.right-rect.left,rect.bottom-rect.top},dpi,text);
     if(area.isEmpty()) { hide(); return; }
     if(surface_->text==text && surface_->dpi==dpi && surface_->area.size()==area.size()) {
-        if(surface_->area==area) return;
+        const auto badge=surface_->hwnd;
+        // A borderless game can raise itself within the topmost group without moving.
+        // Reuse the bitmap, but put the badge back above that game without taking focus.
+        bool raise=false;
+        if(GetWindowLongPtrW(target,GWL_EXSTYLE)&WS_EX_TOPMOST) {
+            for(auto w=GetWindow(badge,GW_HWNDPREV); w; w=GetWindow(w,GW_HWNDPREV)) {
+                if(w==target) { raise=true; break; }
+            }
+        }
+        const bool show=!IsWindowVisible(badge);
+        if(!raise && !show && surface_->area==area) return;
         // Don't allocate a bitmap on every native mouse-move event.
-        if(SetWindowPos(surface_->hwnd,nullptr,area.x(),area.y(),0,0,
-                        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)) {
+        const UINT flags=SWP_NOSIZE|SWP_NOACTIVATE|(raise?0:SWP_NOZORDER)|(show?SWP_SHOWWINDOW:0);
+        if(SetWindowPos(badge,raise?HWND_TOPMOST:nullptr,area.x(),area.y(),0,0,flags)) {
             surface_->area=area;
             return;
         }
@@ -241,5 +263,20 @@ void GameTimeOverlay::refresh() {
     if(surface_->text!=text) SetWindowTextW(surface_->hwnd,
         reinterpret_cast<LPCWSTR>((QStringLiteral("Wither modpack playtime ")+text).utf16()));
     surface_->area=area; surface_->text=text; surface_->dpi=dpi;
+#elif defined(Q_OS_MACOS)
+    const auto sample=enabled_ && lookup_ ? lookup_() : std::nullopt;
+    if(!sample || sample->pid<=0 || sample->seconds<0 || !supported()) {
+        surface_->clock.invalidate();
+        timer_.stop();
+        hide();
+        return;
+    }
+    // Position is polled only during a tracked game; no input or game hooks.
+    if(!timer_.isActive()) timer_.start(250);
+    qint64 elapsedMs=0;
+    const auto text=format(surface_->displaySeconds(*sample,elapsedMs));
+    if(!surface_->mac) surface_->mac=MacGameTimeOverlay::create();
+    const auto utf8=text.toUtf8();
+    MacGameTimeOverlay::update(surface_->mac,sample->pid,utf8.constData());
 #endif
 }

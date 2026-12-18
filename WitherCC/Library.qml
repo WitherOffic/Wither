@@ -5,15 +5,138 @@ import "LibraryArtwork.js" as Wpf
 
 GridView {
     id: page
+    property int atlasMode: 0
+    property bool atlasEnglish: false
+    readonly property bool shortJavaViewport: edition === 0 && height < 500
+    property bool modrinthAvailable: false
+    function atlasWords(ru: string,en: string): string { return atlasEnglish ? en : ru }
+    function atlasRows(widths, available: real, gap: int): int {
+        let rows=1, used=0
+        for (const w of widths) {
+            if (used && used+gap+w > available) { ++rows; used=w }
+            else used += (used ? gap : 0) + w
+        }
+        return rows
+    }
+    readonly property var atlasTheme: theme
+    readonly property var atlasTones: {
+        const dark = Qt.colorEqual(theme[16], "#D9B8FA")
+        const light = Qt.colorEqual(theme[16], "#00695E")
+        const panel = dark ? "#15141c" : light ? "#eff5f2" : theme[4]
+        const card = dark ? "#25232f" : light ? "#ffffff" : theme[3]
+        const ink = theme[14], accent = theme[16]
+        const button = dark ? "#302d3c" : light ? "#f7fbf9" : theme[10]
+        const field = card, hover = dark ? "#383245" : light ? "#d9eae4" : theme[12]
+        const active = dark ? "#433354" : light ? "#c2e3d9" : theme[13]
+        const edge = dark ? "#393644" : light ? "#cdded7" : theme[5]
+        function lum(value) {
+            const c=Qt.color(value)
+            function channel(v) { return v <= 0.04045 ? v/12.92 : Math.pow((v+0.055)/1.055, 2.4) }
+            return 0.2126*channel(c.r)+0.7152*channel(c.g)+0.0722*channel(c.b)
+        }
+        function blend(from,to,f) {
+            const a=Qt.color(from), b=Qt.color(to)
+            return Qt.rgba(a.r+(b.r-a.r)*f,a.g+(b.g-a.g)*f,a.b+(b.b-a.b)*f,1)
+        }
+        function ensure(fg,bg,against,min) {
+            const base=lum(bg)
+            for(let step=0; step<=10; ++step) {
+                const c=step===0 ? fg : blend(fg,against,step/10), L=lum(c)
+                if ((Math.max(L,base)+.05)/(Math.min(L,base)+.05)>=min) return c
+            }
+            return against
+        }
+        const accentHover=blend(accent,ink,.12), accentPress=blend(accent,card,.10)
+        const opposite=lum(accent)>.38 ? "black" : "white"
+        return {
+            panel, card, ink, accent, field, hover, button, active, accentHover, accentPress,
+            pressed: theme[7], selected: theme[8], panelEdge: edge, divider: edge,
+            muted: ensure(theme[15],card,ink,4.5),
+            fieldInk: ensure(theme[15],field,ink,4.5),
+            buttonInk: ensure(theme[15],button,ink,4.5),
+            activeInk: ensure(ink,active,ink,4.5),
+            rim: ensure(theme[6],panel,ink,3),
+            activeRim: ensure(theme[6],active,ink,3),
+            focus: ensure(accent,card,ink,3),
+            onAccent: ensure(theme[17],accent,opposite,4.5),
+            onAccentHover: ensure(theme[17],accentHover,opposite,4.5),
+            onAccentPress: ensure(theme[17],accentPress,opposite,4.5),
+            badge: theme[4], badgeInk: ensure(ink,panel,ink,4.5),
+            warning: ensure(theme[18],panel,ink,4.5)
+        }
+    }
+
+    Rectangle {
+        parent: page
+        anchors.fill: parent
+        z: -1
+        visible: page.edition === 0
+        color: page.atlasTones.panel
+    }
+    component AtlasTool: Button {
+        id: tool
+        property string symbol
+        property bool mint: false
+        property bool activeChoice: false
+        property bool framed: true
+        property bool iconOnly: false
+        hoverEnabled: true
+        leftPadding: framed ? (page.narrow ? 6 : 9) : page.narrow ? 4 : 7
+        rightPadding: leftPadding; topPadding: 3; bottomPadding: 3
+        font.pixelSize: page.narrow || !framed && page.compact ? 10 : 11
+        font.weight: Font.DemiBold
+        implicitWidth: iconOnly ? (page.narrow ? 26 : 29) :
+                       Math.ceil(Math.max(30, captionMetrics.advanceWidth + (symbol ? 21 : 0) + leftPadding + rightPadding))
+        TextMetrics { id: captionMetrics; text: tool.text; font: tool.font }
+        implicitHeight: framed ? 32 : 27
+        Accessible.name: text
+        readonly property color toolInk: mint ? (down ? page.atlasTones.onAccentPress : hovered ? page.atlasTones.onAccentHover : page.atlasTones.onAccent)
+            : (activeChoice || hovered || down) ? page.atlasTones.activeInk : page.atlasTones.buttonInk
+        contentItem: Item {
+            Row {
+                id: toolLine
+                objectName: "libraryActionContents"
+                anchors.centerIn: parent; spacing: 5
+                LibraryGlyph {
+                    visible: !!tool.symbol
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: tool.symbol; width: 16; height: 16
+                    ink: tool.toolInk
+                }
+                Label {
+                    visible: !tool.iconOnly; text: tool.text
+                    font: tool.font
+                    color: tool.toolInk
+                }
+            }
+        }
+        background: Rectangle {
+            radius: tool.framed ? 8 : 6
+            Behavior on color { enabled: page.motion; ColorAnimation { duration: 130 } }
+            color: tool.down ? (tool.mint ? page.atlasTones.accentPress : page.atlasTones.active) :
+                tool.hovered ? (tool.mint ? page.atlasTones.accentHover : page.atlasTones.hover) :
+                tool.mint ? page.atlasTones.accent : tool.activeChoice ? page.atlasTones.active : tool.framed ? page.atlasTones.button : "transparent"
+            border.width: tool.visualFocus ? 2 : 1
+            border.color: tool.visualFocus ? (tool.mint ? tool.toolInk : page.atlasTones.focus) :
+                tool.mint ? page.atlasTones.accent : tool.framed ? page.atlasTones.divider : "transparent"
+            opacity: tool.enabled ? 1 : .53
+        }
+        WitherHint { visible: (tool.hovered || tool.visualFocus) && tool.iconOnly; text: tool.text }
+    }
     required property var theme
     required property var libraryModel
     property var vanillaClientControl: null
+    readonly property string currentGameNotice: {
+        const original = vanillaClientControl?.notice || ""
+        return atlasEnglish ? (vanillaClientControl?.noticeForLanguage?.(true) || original) : original
+    }
+    onAtlasEnglishChanged: if (libraryModel) refreshBackgroundArchives()
     property var backgroundArchives: ({})
     readonly property bool backgroundArchiveActive: Object.keys(backgroundArchives).length > 0
     readonly property var backgroundArchive: backgroundArchiveActive ? backgroundArchives[Object.keys(backgroundArchives)[0]] : ({})
     function beginBackgroundArchive() { refreshBackgroundArchives() }
     function refreshBackgroundArchives() {
-        const statuses = libraryModel.archiveImportRows()
+        const statuses = libraryModel.archiveImportRows(atlasEnglish)
         const now = Date.now()
         const next = Object.create(null)
         for (const status of statuses) {
@@ -24,10 +147,10 @@ GridView {
                 now > prior.sampledAt && now - prior.sampledAt <= 2000 && bytes >= prior.bytes)
                 speed = (bytes - prior.bytes) * 1000 / (now - prior.sampledAt)
             const item = {
-                jobKey: status.key, title: status.title,
+                jobKey: status.key, title: status.title, step: status.step || "",
                 cancelling: !!status.cancelling, finishing: !!status.finishing,
                 fraction: status.fraction || 0, total: status.total || 0,
-                progressLabel: status.label + " / " + status.totalLabel,
+                progressLabel: status.progressText || "",
                 bytes: bytes, sampledAt: now, sampling: !!status.downloading && !status.cancelling,
                 speed: speed
             }
@@ -36,12 +159,15 @@ GridView {
         backgroundArchives = next
     }
     function archiveProgressText(status): string {
-        if (status.cancelling) return qsTr("Отмена")
-        if (status.finishing) return qsTr("Сохраняем сборку")
-        if (!(status.total > 0)) return qsTr("Готовим сборку")
-        return status.progressLabel + (status.speed > 0 ? " / " +
-            Number(status.speed / (status.speed >= 1048576 ? 1048576 : 1024)).toLocaleString(Qt.locale(),"f",1) +
-            (status.speed >= 1048576 ? qsTr(" MiB/s") : qsTr(" KiB/s")) : "")
+        const step = status.step || (atlasEnglish ? "Preparing import" : "Подготавливаем импорт")
+        let detail = status.progressLabel || ""
+        if (status.speed > 0) {
+            const units = status.speed >= 1048576 ? 1048576 : 1024
+            const rate = Number(status.speed / units).toLocaleString(Qt.locale(atlasEnglish ? "en_US" : "ru_RU"), "f", 1)
+            const unit = atlasEnglish ? (units === 1048576 ? " MiB/s" : " KiB/s") : (units === 1048576 ? " МиБ/с" : " КиБ/с")
+            detail += (detail ? " · " : "") + rate + unit
+        }
+        return step + (detail ? " · " + detail : "")
     }
     Timer {
         interval: 300; repeat: true
@@ -196,7 +322,7 @@ GridView {
     readonly property var selected: { const count = libraryModel.count; const playtimeUpdate = libraryModel.playtimeRevision; const jobs = libraryModel.runningJobs + libraryModel.queuedJobs + libraryModel.cleaningJobs; return count ? libraryModel.activePack(selectedKey) : ({}) }
     readonly property color activeHue: theme[13]
     readonly property color backdropTone: Qt.colorEqual(theme[16],"#D9B8FA") ? "#342a45" : Qt.tint(theme[1], Qt.rgba(activeHue.r,activeHue.g,activeHue.b,.66))
-    readonly property var editions: ["Java","Bedrock","Horizon"]
+    readonly property var editions: Qt.platform.os === "windows" ? ["Java","Bedrock","Horizon"] : ["Java"]
     // Same pinned signed build as WPF WindowsEditionInstallers.HorizonWindows.GameTag; not an upstream latest claim.
     readonly property string horizonPinnedRelease: "v0.2.97"
     function openEditionSource() {
@@ -208,11 +334,14 @@ GridView {
     readonly property var banners: ["assets/java.jpg","assets/bedrock.jpg","assets/horizon.jpg"]
     readonly property var titles: ["Minecraft Java Edition","Minecraft: Bedrock Edition","Horizon"]
     readonly property var subtitles: ["Добавь сборку с нуля, из файла или по ссылке Modrinth.","Официальный Bedrock для Windows. Запуск установленной игры и переход в Microsoft Store.","Экспериментальная реализация Minecraft: Java Edition на Rust."]
-    readonly property int columns: cardSpace < 500 ? 1 : cardSpace < 710 ? 2 : cardSpace < 960 ? 3 : 4
+    readonly property int columns: atlasMode === 2 ? 1 : atlasMode === 1 ? (cardSpace < 683 ? 2 : 3)
+                                   : cardSpace >= 700 ? 4 : cardSpace >= 505 ? 3 : cardSpace >= 290 ? 2 : 1
     readonly property real frameWidth: Window.window?.width || width + 224
     readonly property bool narrow: frameWidth <= 870
     readonly property bool compact: frameWidth <= 1100
-    readonly property int inset: narrow ? 13 : compact ? 19 : 26
+    readonly property int inset: narrow ? 13 : compact ? 17 : 24
+    readonly property int tileGap: atlasMode === 2 ? 7 : narrow ? 9 : compact ? 10 : 13
+    readonly property bool shortWindow: (Window.window?.height ?? 640) <= 610
     readonly property real cardSpace: Math.max(0,width-2*inset-12)
     // Resizing an inline GridView header otherwise preserves the first tile's
     // screen coordinate and pushes the heading above the viewport.
@@ -254,11 +383,12 @@ GridView {
         if (headerItem && headerItem.searchField) headerItem.searchField.clear()
         libraryModel.search("")
     }
-    function openPackMenu(id: string, anchor: Item) {
+    function openPackMenu(id: string, anchor: Item, favorite: bool) {
         const picked = libraryModel.previewPack(id)
         if (!picked.id || picked.stage || !anchor || page.runningVanilla(id) || page.activeVanilla(id)) return
         cancelFlick()
         choosePack(id)
+        packMenu.favoritePack = favorite
         packMenu.popup(anchor,0,anchor.height)
     }
     component PackMenuAction: MenuItem {
@@ -270,9 +400,18 @@ GridView {
     WMenu {
         id: packMenu
         objectName: "clientPackMenu"
+        property bool favoritePack: false
         theme: page.theme
         width: 235
         MenuItem { objectName: "packMenuSettingsAction"; text: "Настройки сборки"; onTriggered: page.openSelectedSettings() }
+        PackMenuAction {
+            objectName: "atlasFavoriteMenuAction"
+            available: !page.libraryModel.readOnly && !!page.selectedKey
+            text: packMenu.favoritePack ? page.atlasWords("Убрать из избранного","Remove from favorites") :
+                page.atlasWords("В избранное","Add to favorites")
+            onTriggered: if (page.libraryModel.setFavorite(page.selectedKey,!packMenu.favoritePack))
+                packMenu.favoritePack = !packMenu.favoritePack
+        }
         PackMenuAction {
             objectName: "clientRuntimeRepair"
             available: !page.libraryModel.fixtureMode && !!page.vanillaClientControl?.canRepairRuntime(page.selectedKey)
@@ -288,19 +427,19 @@ GridView {
         PackMenuAction { objectName: "localPackHistory"; text: "История действий"; available: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; onTriggered: page.packAction("localHistory",page.selectedKey) }
         PackMenuAction { text: "Что изменилось?"; available: page.selected.provider === "Modrinth"; onTriggered: page.packAction("history",page.selectedKey) }
         PackMenuAction { objectName: "clientSharePack"; available: !page.libraryModel.fixtureMode && !page.libraryModel.readOnly; text: "Поделиться сборкой"; onTriggered: page.packAction("share",page.selectedKey) }
-        MenuItem { enabled: !page.libraryModel.readOnly; text: page.libraryModel.fixtureMode ? "Восстановить" : "Резервные копии"; onTriggered: page.packAction("restore",page.selectedKey) }
+        MenuItem { objectName: "atlasBackupMenuAction"; enabled: !page.libraryModel.readOnly; text: page.libraryModel.fixtureMode ? "Восстановить" : "Резервные копии"; onTriggered: page.packAction("restore",page.selectedKey) }
         MenuSeparator {}
         MenuItem { enabled: !page.libraryModel.readOnly; text: "Клонировать сборку"; onTriggered: page.packAction("clone",page.selectedKey) }
         MenuItem { objectName: "clientDiskUsage"; text: qsTr("Disk usage and cache"); onTriggered: page.packAction("storage",page.selectedKey) }
         MenuItem { objectName: "clientComparePacks"; enabled: !page.libraryModel.readOnly; text: "Сравнить сборки"; onTriggered: page.packAction("compare",page.selectedKey) }
         MenuSeparator {}
-        MenuItem { enabled: !page.libraryModel.readOnly; text: "Удалить сборку…"; onTriggered: page.packAction("remove",page.selectedKey) }
+        MenuItem { objectName: "atlasPackRemoveMenuAction"; enabled: !page.libraryModel.readOnly; text: "Удалить сборку…"; onTriggered: page.packAction("remove",page.selectedKey) }
     }
     function openSelectedSettings() {
         if (selected.id && !selected.stage) packSettings(selected.name,selected.game,selected.loader,selected.memory,selected.id)
     }
     function selectEdition(i: int) {
-        if (i < 0 || i > 2 || selectedEdition === i) return
+        if (i < 0 || i >= editions.length || selectedEdition === i) return
         requestedEdition = i
         const enter = function() {
             const changed = page.edition !== i
@@ -332,8 +471,11 @@ GridView {
     boundsBehavior: Flickable.StopAtBounds
     model: edition === 0 ? page.libraryModel : null
     // Keep the viewport pitch independent of status labels, overlays and scrollbar visibility.
-    cellWidth: Math.max(1, Math.floor((cardSpace + 10) / columns))
-    cellHeight: 237
+    cellWidth: Math.max(1, Math.floor((cardSpace + tileGap) / columns))
+    readonly property bool atlasNarrowCards: atlasMode === 0 && cellWidth - tileGap <= 184
+    // Reserve two title lines even when shorter titles share the row.
+    cellHeight: tileGap + (atlasMode === 0 ? (shortWindow ? 168 : compact ? 180 : 184)
+                                         : atlasMode === 1 ? 225 : 70)
     ScrollBar.vertical: ScrollBar { width: 12; padding: 5; visible: size < 1; contentItem: Rectangle { implicitWidth: 2; radius: 1; color: page.theme[15]; opacity: parent.active ? .95 : .8 } }
 
     property string modDragTarget: ""
@@ -545,16 +687,17 @@ GridView {
     }
     header: Item {
         property alias searchField: search
-        property alias body: banner
+        property Item body: page.edition === 0 ? javaTools : banner
         property alias editionTabs: editionButtons
         width: page.width
-        implicitHeight: headerColumn.implicitHeight + headerColumn.anchors.topMargin + 10
+        implicitHeight: headerColumn.implicitHeight + headerColumn.anchors.topMargin + (page.narrow ? 10 : 16)
         ColumnLayout {
             id: headerColumn
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-            anchors.leftMargin: page.inset; anchors.rightMargin: page.inset+12; anchors.topMargin: page.narrow ? 13 : page.compact ? 19 : 22
-            spacing: 15
+            anchors.leftMargin: page.inset; anchors.rightMargin: page.inset+12; anchors.topMargin: page.inset
+            spacing: page.shortJavaViewport ? 10 : 15
             GridLayout {
+                visible: page.edition !== 0
                 Layout.fillWidth: true
                 columns: page.cardSpace < 540 || page.libraryModel.readOnly && page.cardSpace < 725 ? 1 : 2
                 rowSpacing: 8
@@ -570,18 +713,11 @@ GridView {
                         color: page.theme[15]; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.WordWrap
                     }
                 }
-                RowLayout {
-                    visible: page.edition === 0
-                    Layout.alignment: parent.columns === 1 ? Qt.AlignLeft : Qt.AlignRight
-                    spacing: 6
-                    Action { visible: page.libraryModel.readOnly; text: "Своя библиотека"; glyph: "Folder"; implicitWidth: 140; onClicked: { page.libraryModel.openLocalLibrary(); page.clearSearch(); page.selectedKey="" } }
-                    Action { objectName: "NewInstance"; centeredHeader: true; leftPadding: 7; rightPadding: 7; enabled: !page.libraryModel.readOnly; text: "Добавить сборку"; glyph: "Add"; implicitWidth: 150; implicitHeight: 36; highlightedAction: true; onClicked: page.previewAction("Добавить сборку","create") }
-                    Action { objectName: "libraryOpenUpdates"; centeredHeader: true; leftPadding: 7; rightPadding: 7; enabled: page.libraryModel.canUpdatePack(page.selectedKey); text: "Обновления"; glyph: "Refresh"; implicitWidth: 122; implicitHeight: 36; onClicked: page.previewAction("Обновления","updates") }
-                }
             }
             Rectangle {
                 objectName: "Editions"
-                Layout.preferredWidth: 290
+                visible: page.editions.length>1
+                Layout.preferredWidth: 325
                 Layout.preferredHeight: 39
                 radius: 9; color: "transparent"; border.color: Wpf.tone(page.theme,"#50445E")
                 RowLayout {
@@ -595,9 +731,9 @@ GridView {
                             required property int index
                             required property string modelData
                             objectName: "libraryEdition" + String(index)
-                            text: modelData; Accessible.name: modelData
+                            text: index === 1 ? "Bedrock Edition" : modelData; Accessible.name: text
                             selected: page.selectedEdition === index; flatRail: true; implicitHeight: 33; leftPadding: 9; rightPadding: 9
-                            implicitWidth: index === 0 ? 69 : index === 1 ? 86 : 119
+                            implicitWidth: index === 0 ? 69 : index === 1 ? 123 : 119
                             contentItem: RowLayout {
                                 spacing: 6
                                 EditionMark { name: tab.modelData; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
@@ -610,7 +746,7 @@ GridView {
                             }
                             onClicked: page.selectEdition(index)
                             Keys.onLeftPressed: event => { const n=Math.max(0, page.selectedEdition-1); page.selectEdition(n); editionButtons.itemAt(n).forceActiveFocus(); event.accepted=true }
-                            Keys.onRightPressed: event => { const n=Math.min(2, page.selectedEdition+1); page.selectEdition(n); editionButtons.itemAt(n).forceActiveFocus(); event.accepted=true }
+                            Keys.onRightPressed: event => { const n=Math.min(page.editions.length-1, page.selectedEdition+1); page.selectEdition(n); editionButtons.itemAt(n)?.forceActiveFocus(); event.accepted=true }
                         }
                     }
                 }
@@ -618,10 +754,11 @@ GridView {
             Rectangle {
                 id: banner
                 objectName: "libraryBanner"
+                visible: page.edition !== 0
                 Layout.fillWidth: true; Layout.preferredHeight: Math.max(page.bannerMinimum, hero.implicitHeight + 34)
                 radius: 17; color: page.theme[3]; border.color: page.theme[6]; clip: true
                 Repeater {
-                    model: page.banners
+                    model: page.edition === 0 ? [] : page.banners
                     delegate: Image {
                         id: layer
                         required property int index
@@ -642,8 +779,7 @@ GridView {
                     visible: page.edition === 0 && !!page.selected.cover && ready
                     readonly property bool ready: base.status === Image.Ready || coming.status === Image.Ready || frozen.status === Image.Ready
                     readonly property int status: ready && visible ? Image.Ready : Image.Null
-                    readonly property string wanted: page.edition === 0 && page.selected.cover ?
-                        "image://witherbanner/" + page.selected.cover + "/" + page.backdropTone.toString().slice(-6) + "/summer" : ""
+                    readonly property string wanted: ""
                     property string loading: ""
                     property int revision: 0
                     property var snapshotHold: null
@@ -866,16 +1002,6 @@ GridView {
                                 onClicked: page.windowsEditionStatus?.refresh(1)
                             }
                             Action {
-                                objectName: "libraryOfflineEntry"
-                                visible: page.edition === 0 && !page.libraryModel.fixtureMode && !page.microsoftProfileReady && !page.offlineProfileReady && (page.preparedVanilla(page.selected.id || "") || page.canInstallVanilla(page.selected.id || ""))
-                                enabled: !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
-                                text: "Играть локально"; glyph: "Play"
-                                onClicked: {
-                                    page.localLaunchFeedbackId = page.selected.id
-                                    page.packAction("offlineProfile",page.selected.id)
-                                }
-                            }
-                            Action {
                                 visible: page.edition === 0 && !!page.selected.id
                                 enabled: !page.libraryModel.readOnly && !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
                                 objectName: "libraryRestorePack"
@@ -891,9 +1017,217 @@ GridView {
                                 implicitWidth: page.edition === 0 ? 36 : Math.max(110,naturalWidth+20); leftPadding: 0; rightPadding: 0
                                 objectName: "libraryPackMore"
                                 enabled: !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
-                                onClicked: page.edition === 1 ? page.openEditionSource() : page.openPackMenu(page.selectedKey,more)
+                                onClicked: page.edition === 1 ? page.openEditionSource() : page.openPackMenu(page.selectedKey,more,false)
                             }
                         }
+                    }
+                    Rectangle {
+                        objectName: "libraryEditionMark"
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredWidth: 84; Layout.preferredHeight: 63; Layout.topMargin: page.edition === 0 && page.selected.id ? -9 : 0
+                        color: page.theme[3]; border.color: page.theme[6]; radius: 11
+                        Accessible.name: page.titles[page.edition]
+                        ColumnLayout {
+                            anchors.centerIn: parent; spacing: 1
+                            EditionMark { name: page.editions[page.edition]; Layout.alignment: Qt.AlignHCenter; Layout.bottomMargin: 2 }
+                            Label { text: page.edition === 2 ? "HORIZON" : "MINECRAFT"; color: page.theme[14]; font.bold: true; font.pixelSize: 11; Layout.alignment: Qt.AlignHCenter }
+                            Label { text: page.edition === 2 ? "RUST CLIENT" : page.editions[page.edition].toUpperCase() + " EDITION"; color: page.theme[15]; font.bold: true; font.pixelSize: 9; Layout.alignment: Qt.AlignHCenter }
+                        }
+                    }
+                }
+                Pill {
+                    objectName: "libraryPlaytimeChip"
+                    visible: page.edition === 0 && Number(page.selected.played || 0) > 0
+                    anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 14
+                    leftPadding: 28
+                    LibraryGlyph { name: "Clock"; width: 13; height: 13; anchors.left: parent.left; anchors.leftMargin: 9; anchors.verticalCenter: parent.verticalCenter; ink: page.theme[15] }
+                    text: page.playingLabel(Number(page.selected.played || 0)) + " в этой сборке"
+                    color: page.theme[14]; topPadding: 6; bottomPadding: 6; rightPadding: 10
+                }
+                Rectangle { anchors.fill: parent; radius: 17; color: "transparent"; border.color: page.theme[5] }
+            }
+            Rectangle {
+                objectName: "libraryContinueCard"
+                visible: page.edition === 0 && !!page.recent.id && (!!page.resumeChoice.token || !!page.recent.destination || !page.libraryModel.count)
+                Layout.fillWidth: true; Layout.preferredHeight: page.shortJavaViewport ? Math.max(48, resumeRow.implicitHeight + 12) : Math.max(66, resumeRow.implicitHeight + 18); Layout.topMargin: -5
+                color: page.theme[3]; border.color: page.theme[5]; radius: 16
+                RowLayout {
+                    id: resumeRow
+                    anchors.fill: parent; anchors.margins: 14; spacing: 8
+                    anchors.topMargin: page.shortJavaViewport ? 6 : 14; anchors.bottomMargin: anchors.topMargin
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 3
+                        Label { Layout.fillWidth: true; elide: Text.ElideRight; color: page.theme[14]; font.pixelSize: 14; font.weight: Font.DemiBold; text: (page.resumeChoice.name ? page.resumeChoice.name + " · " : page.recent.destination ? page.recent.destination + " · " : "") + (page.recent.name || "") }
+                        Label { Layout.fillWidth: true; elide: Text.ElideRight; color: page.theme[15]; font.pixelSize: 12; text: page.resumeChoice.kind === "world" ? page.atlasWords("Последний одиночный мир","Last single-player world") :
+                            page.resumeChoice.kind === "server" || page.recent.destination ? page.atlasWords("Подключиться к последнему серверу","Connect to the last server") :
+                            page.atlasWords("Вернуться к последней сборке","Return to the last modpack") }
+                    }
+                    Action {
+                        objectName: "libraryContinueButton"
+                        text: page.atlasWords("Продолжить игру", "Resume game"); glyph: "Play"; highlightedAction: true; implicitHeight: 32; implicitWidth: Math.max(150, naturalWidth + 4)
+                        onClicked: {
+                            const id = page.recent.id, token = page.resumeChoice.token
+                            page.filter = 0; search.clear(); page.choosePack(id); page.positionViewAtBeginning()
+                            if (token) page.vanillaClientControl.resume(id,token)
+                            else if (page.libraryModel.fixtureMode && page.recent.destination) page.previewAction("Продолжить игру", "details")
+                        }
+                    }
+                }
+            }
+            ColumnLayout {
+                id: javaTools
+                objectName: "atlasLibraryToolbar"
+                visible: page.edition === 0
+                Layout.fillWidth: true
+                spacing: page.narrow ? 10 : 16
+                Item {
+                    id: atlasHeading
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: atlasHeading.actionsBelow ? atlasCaption.height + 8 + actionsHeight
+                                                                      : Math.max(atlasCaption.height, actionsHeight)
+                    readonly property real available: page.cardSpace
+                    readonly property var actionWidths: [createPack.implicitWidth,importPack.implicitWidth,
+                        modrinthPacks.implicitWidth,packUpdatesButton.implicitWidth].concat(ownLibrary.visible?[ownLibrary.implicitWidth]:[])
+                    readonly property real combined: actionWidths.reduce((n,w)=>n+w,0)+5*(actionWidths.length-1)
+                    readonly property bool actionsBelow: available < combined + atlasCaption.implicitWidth + 12
+                    readonly property real actionsWidth: actionsBelow ? available : combined+1
+                    readonly property int actionsHeight: page.atlasRows(actionWidths,actionsWidth,5)*37-5
+                    Column {
+                        id: atlasCaption
+                        anchors.left: parent.left; anchors.top: parent.top
+                        spacing: 1
+                        Label {
+                            objectName: "atlasLibraryTitle"; text: page.atlasWords("Мои сборки","My packs")
+                            color: page.atlasTones.ink; font.pixelSize: page.narrow ? 21 : page.compact ? 23 : 25
+                            font.family: WitherDisplayFont.status === FontLoader.Ready ? WitherDisplayFont.name : Qt.application.font.family
+                            font.weight: Font.ExtraBold; font.letterSpacing: -0.7
+                        }
+                        Label { objectName: "libraryCount"; text: page.libraryModel.count + page.atlasWords(" из "," of ") + page.libraryModel.total + page.atlasWords(" сборок"," packs"); color: page.atlasTones.fieldInk; font.pixelSize: 11 }
+                    }
+                    Flow {
+                        id: atlasActions
+                        x: atlasHeading.actionsBelow ? 0 : Math.max(0,atlasHeading.available-atlasHeading.actionsWidth)
+                        y: atlasHeading.actionsBelow ? atlasCaption.height + 8 : (atlasHeading.height - height)/2
+                        width: atlasHeading.actionsWidth
+                        height: atlasHeading.actionsHeight
+                        spacing: 5
+                        AtlasTool {
+                            id: createPack; objectName: "NewInstance"; symbol: "Add"; mint: true
+                            text: page.atlasWords("Создать сборку","Create pack")
+                            enabled: !page.libraryModel.readOnly
+                            onClicked: page.previewAction(text,"atlasCreate")
+                        }
+                        AtlasTool {
+                            id: importPack; objectName: "atlasImport"; symbol: "TrayDownload"
+                            text: page.atlasWords("Импорт","Import"); enabled: !page.libraryModel.readOnly
+                            onClicked: page.previewAction(text,"atlasImport")
+                        }
+                        AtlasTool {
+                            id: modrinthPacks; objectName: "atlasModrinth"; symbol: "Folder"
+                            text: page.atlasWords("Модринт","Modrinth"); enabled: !page.libraryModel.readOnly && page.modrinthAvailable
+                            onClicked: page.previewAction(text,"atlasModrinth")
+                        }
+                        AtlasTool {
+                            id: packUpdatesButton; objectName: "libraryOpenUpdates"; symbol: "Up"
+                            text: page.atlasWords("Проверить обновления","Check updates"); enabled: page.libraryModel.canUpdatePack(page.selectedKey)
+                            onClicked: page.previewAction(text,"updates")
+                        }
+                        AtlasTool {
+                            id: ownLibrary; visible: page.libraryModel.readOnly; symbol: "Folder"
+                            text: page.atlasWords("Своя библиотека","My library")
+                            onClicked: { page.libraryModel.openLocalLibrary(); page.clearSearch(); page.selectedKey = "" }
+                        }
+                    }
+                }
+                Item {
+                    id: filterFrame
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: page.atlasRows([search.width,filterGroup.width,
+                                                          atlasSorting.width,atlasLayouts.width],page.cardSpace,5)*40-5
+                    Flow {
+                    id: polarFilters
+                    width: page.cardSpace
+                    height: filterFrame.height
+                    spacing: 5
+                    TextField {
+                        id: search
+                        objectName: "librarySearch"
+                        width: Math.max(page.narrow ? 119 : 132, Math.floor(page.cardSpace - filterGroup.width -
+                                        atlasSorting.width - atlasLayouts.width - 15))
+                        height: 35; leftPadding: 26; rightPadding: 6
+                        placeholderText: page.atlasWords("Поиск сборок","Search packs")
+                        Accessible.name: placeholderText
+                        font.pixelSize: 11; color: page.atlasTones.ink; placeholderTextColor: page.atlasTones.fieldInk
+                        selectionColor: page.atlasTones.accent; selectedTextColor: page.atlasTones.onAccent
+                        onTextChanged: page.libraryModel.search(text)
+                        LibraryGlyph { name: "Search"; ink: page.atlasTones.fieldInk; width: 12; height: 12; x: 8; anchors.verticalCenter: parent.verticalCenter }
+                        background: Rectangle { radius: 8; color: page.atlasTones.field; border.color: search.activeFocus ? page.atlasTones.focus : page.atlasTones.divider }
+                    }
+                    Rectangle {
+                        id: filterGroup
+                        width: atlasFilterButtons.implicitWidth + 8; height: 35; radius: 10
+                        color: page.atlasTones.field; border.color: page.atlasTones.divider
+                        Row {
+                            id: atlasFilterButtons; anchors.centerIn: parent; spacing: 2
+                            Repeater {
+                                model: [0,3,1,2]
+                                AtlasTool {
+                                    required property int modelData
+                                    objectName: "libraryFilter" + modelData
+                                    framed: false; activeChoice: page.filter === modelData
+                                    text: modelData === 3 ? page.atlasWords("Избранное","Favorites") :
+                                        modelData === 1 ? page.atlasWords("Установлены","Installed") :
+                                        modelData === 2 ? page.atlasWords("К установке","To install") : page.atlasWords("Все","All")
+                                    onClicked: page.filter = modelData
+                                }
+                            }
+                        }
+                    }
+                    WpfSettingsChoice {
+                        id: atlasSorting
+                        objectName: "librarySort"
+                        theme: page.atlasTheme
+                        width: page.narrow && page.sortMode === 0 ? 105 : page.compact ? 161 : 176
+                        height: 35; rightPadding: 21; font.pixelSize: page.compact ? 10 : 11
+                        background: Rectangle { radius: 8; color: page.atlasTones.field; border.color: atlasSorting.hot ? page.atlasTones.focus : page.atlasTones.divider }
+                        model: [page.atlasWords("По имени","Name"),page.atlasWords("По последнему запуску","Last launched"),page.atlasWords("По времени игры","Playtime")]
+                        currentIndex: page.sortMode
+                        Accessible.name: page.atlasWords("Сортировка","Sort")
+                        onActivated: index => page.sortMode = index
+                        menuMinimumWidth: 168
+                    }
+                    Rectangle {
+                        id: atlasLayouts
+                        width: layoutRow.implicitWidth + 8; height: 35; radius: 10
+                        color: page.atlasTones.field; border.color: page.atlasTones.divider
+                        Row {
+                            id: layoutRow; anchors.centerIn: parent; spacing: 2
+                            Repeater {
+                                model: ["AtlasCompact","AtlasGrid","AtlasList"]
+                                AtlasTool {
+                                    required property int index
+                                    required property string modelData
+                                    objectName: ["libraryDenseMode","libraryGridMode","libraryListMode"][index]
+                                    symbol: modelData
+                                    text: index === 0 ? page.atlasWords("Компактная сетка","Compact grid") :
+                                          index === 1 ? page.atlasWords("Большая сетка","Large grid") : page.atlasWords("Список","List")
+                                    iconOnly: true; framed: false
+                                    activeChoice: page.atlasMode === index
+                                    onClicked: page.atlasMode = index
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+            }
+            ColumnLayout {
+                visible: page.edition === 0 &&
+                    (!!page.launchErrorText || !!page.preparationErrorText || page.offerRuntimeRepair ||
+                     (page.offlineProfileReady && !!page.localLaunchFeedbackId) ||
+                     (!page.libraryModel.fixtureMode && !page.microsoftProfileReady && !page.offlineProfileReady &&
+                      (page.preparedVanilla(page.selected.id || "") || page.canInstallVanilla(page.selected.id || ""))))
+                Layout.fillWidth: true; spacing: 4
                         Label {
                             id: launchFailureBanner
                             objectName: "libraryLaunchFailure"
@@ -941,125 +1275,20 @@ GridView {
                             Layout.fillWidth: true
                             visible: page.edition === 0 && page.offlineProfileReady && !page.launchErrorText && page.localLaunchFeedbackId !== "" &&
                                      page.localLaunchFeedbackId === page.selected.id && text !== ""
-                            text: page.vanillaClientControl?.notice || ""
+                            text: page.currentGameNotice
                             color: page.theme[15]
                             wrapMode: Text.Wrap
                         }
-                    }
-                    Rectangle {
-                        objectName: "libraryEditionMark"
-                        Layout.alignment: Qt.AlignTop
-                        Layout.preferredWidth: 84; Layout.preferredHeight: 63; Layout.topMargin: page.edition === 0 && page.selected.id ? -9 : 0
-                        color: page.theme[3]; border.color: page.theme[6]; radius: 11
-                        Accessible.name: page.titles[page.edition]
-                        ColumnLayout {
-                            anchors.centerIn: parent; spacing: 1
-                            EditionMark { name: page.editions[page.edition]; Layout.alignment: Qt.AlignHCenter; Layout.bottomMargin: 2 }
-                            Label { text: page.edition === 2 ? "HORIZON" : "MINECRAFT"; color: page.theme[14]; font.bold: true; font.pixelSize: 11; Layout.alignment: Qt.AlignHCenter }
-                            Label { text: page.edition === 2 ? "RUST CLIENT" : page.editions[page.edition].toUpperCase() + " EDITION"; color: page.theme[15]; font.bold: true; font.pixelSize: 9; Layout.alignment: Qt.AlignHCenter }
-                        }
-                    }
-                }
-                Pill {
-                    objectName: "libraryPlaytimeChip"
-                    visible: page.edition === 0 && Number(page.selected.played || 0) > 0
-                    anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 14
-                    leftPadding: 28
-                    LibraryGlyph { name: "Clock"; width: 13; height: 13; anchors.left: parent.left; anchors.leftMargin: 9; anchors.verticalCenter: parent.verticalCenter; ink: page.theme[15] }
-                    text: page.playingLabel(Number(page.selected.played || 0)) + " в этой сборке"
-                    color: page.theme[14]; topPadding: 6; bottomPadding: 6; rightPadding: 10
-                }
-                Rectangle { anchors.fill: parent; radius: 17; color: "transparent"; border.color: page.theme[5] }
-            }
-            Rectangle {
-                objectName: "libraryContinueCard"
-                visible: page.edition === 0 && !!page.recent.id
-                Layout.fillWidth: true; Layout.preferredHeight: Math.max(66, resumeRow.implicitHeight + 18); Layout.topMargin: -5
-                color: page.theme[3]; border.color: page.theme[5]; radius: 16
-                RowLayout {
-                    id: resumeRow
-                    anchors.fill: parent; anchors.margins: 14; spacing: 8
-                    ColumnLayout {
-                        Layout.fillWidth: true; spacing: 3
-                        Label { Layout.fillWidth: true; elide: Text.ElideRight; color: page.theme[14]; font.pixelSize: 14; font.weight: Font.DemiBold; text: (page.resumeChoice.name ? page.resumeChoice.name + " · " : page.recent.destination ? page.recent.destination + " · " : "") + (page.recent.name || "") }
-                        Label { Layout.fillWidth: true; elide: Text.ElideRight; color: page.theme[15]; font.pixelSize: 12; text: page.resumeChoice.kind === "world" ? "Последний одиночный мир" :
-                            page.resumeChoice.kind === "server" || page.recent.destination ? "Последний сервер · Minecraft попробует подключиться при запуске" :
-                            "Последняя сборка · вернуться к карточке" }
-                    }
-                    Action {
-                        objectName: "libraryContinueButton"
-                        text: "Продолжить игру"; glyph: "Play"; highlightedAction: true; implicitHeight: 32; implicitWidth: 150
-                        onClicked: {
-                            const id = page.recent.id, token = page.resumeChoice.token
-                            page.filter = 0; search.clear(); page.choosePack(id); page.positionViewAtBeginning()
-                            if (token) page.vanillaClientControl.resume(id,token)
-                            else if (page.libraryModel.fixtureMode && page.recent.destination) page.previewAction("Продолжить игру", "details")
-                        }
-                    }
-                }
-            }
-            GridLayout {
-                visible: page.edition === 0
-                Layout.fillWidth: true
-                columns: page.cardSpace < 780 ? 1 : 2
-                rowSpacing: 7
-                RowLayout {
-                    Layout.fillWidth: page.cardSpace < 780; spacing: 7
-                    Label { text: "Библиотека"; color: page.theme[14]; font.pixelSize: 17; font.bold: true }
-                    Pill { objectName: "libraryCount"; text: page.libraryModel.count + " из " + page.libraryModel.total }
-                }
-                Item {
-                    Layout.fillWidth: true
-                    implicitHeight: tools.implicitHeight
-                    implicitWidth: Math.min(page.cardSpace,filters.width+sort.width+search.width+14)
-                    Flow {
-                    id: tools
-                    width: Math.min(parent.width,filters.width+sort.width+search.width+14)
-                    anchors.right: parent.right
-                    spacing: 7
-                    Rectangle {
-                        id: filters
-                        width: 238; height: 35; radius: 9
-                        color: page.theme[4]; border.color: page.theme[5]
-                        RowLayout {
-                            id: filterBar; anchors.centerIn: parent; spacing: 1
-                            Repeater {
-                                model: ["Все","Установлены","К установке"]
-                                delegate: Action {
-                                    required property int index
-                                    required property string modelData
-                                    objectName: "libraryFilter" + String(index)
-                                    text: modelData; selected: page.filter === index; flatRail: true; implicitHeight: 28
-                                    font.pixelSize: 12; font.weight: Font.DemiBold; leftPadding: 9; rightPadding: 9
-                                    implicitWidth: index === 0 ? 43 : index === 1 ? 96 : 89
-                                    onClicked: page.filter = index
+                            Action {
+                                objectName: "libraryOfflineEntry"
+                                visible: page.edition === 0 && !page.libraryModel.fixtureMode && !page.microsoftProfileReady && !page.offlineProfileReady && (page.preparedVanilla(page.selected.id || "") || page.canInstallVanilla(page.selected.id || ""))
+                                enabled: !page.activeVanilla(page.selected.id || "") && !page.runningVanilla(page.selected.id || "")
+                                text: "Играть локально"; glyph: "Play"
+                                onClicked: {
+                                    page.localLaunchFeedbackId = page.selected.id
+                                    page.packAction("offlineProfile",page.selected.id)
                                 }
                             }
-                        }
-                    }
-                    WpfSettingsChoice {
-                        theme: page.theme
-                        id: sort
-                        objectName: "librarySort"
-                        width: page.cardSpace < 530 ? 149 : 188; height: 35; rightPadding: 27
-                        model: ["По имени","По последнему запуску","По наигранному времени"]
-                        currentIndex: page.sortMode
-                        Accessible.name: "Сортировка библиотеки"
-                        onActivated: index => page.sortMode = index
-                        menuMinimumWidth: 201
-                    }
-                    TextField {
-                        id: search
-                        objectName: "librarySearch"
-                        width: page.narrow ? 140 : 168; height: 35; leftPadding: 32
-                        placeholderText: "Найти сборку"; Accessible.name: placeholderText
-                        color: page.theme[14]; placeholderTextColor: page.theme[15]; selectionColor: page.theme[13]
-                        onTextChanged: page.libraryModel.search(text)
-                        Mark { name: "Search"; anchors.left: parent.left; anchors.leftMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14 }
-                        background: Rectangle { radius: 9; color: page.theme[4]; border.color: search.activeFocus ? page.theme[16] : page.theme[5] }
-                    }
-                    }
-                }
             }
             Rectangle {
                 objectName: "libraryEmpty"
@@ -1139,6 +1368,8 @@ GridView {
         required property string packCover
         required property bool packPrepared
         required property double packPlayed
+        required property double packLastLaunch
+        required property bool favorite
         required property int packJobStage
         required property int packJobProgress
         required property string packJobText
@@ -1151,21 +1382,24 @@ GridView {
         LibraryCard {
             anchors.fill: parent
             anchors.leftMargin: page.inset
-            anchors.rightMargin: 10-page.inset
-            anchors.bottomMargin: 10
+            anchors.rightMargin: page.tileGap-page.inset
+            anchors.bottomMargin: page.tileGap
             theme: page.theme; motion: page.motion; winter: page.winter
             objectName: cell.importing ? "libraryBackgroundArchive" : "libraryPackCard"
             title: cell.packName; minecraft: cell.minecraft
+            atlasMode: page.atlasMode; atlasEnglish: page.atlasEnglish; atlasPalette: page.atlasTones; atlasNarrow: page.atlasNarrowCards; atlasCoverKey: cell.packId || cell.packImportKey
+            lastLaunchMs: cell.packLastLaunch; favorite: cell.favorite
+            canRemove: !cell.importing && !page.libraryModel.readOnly
             loader: cell.loader; loaderVersion: cell.loaderVersion
             provider: cell.provider; cover: cell.packCover; prepared: cell.packPrepared; playedSeconds: cell.packPlayed
             jobStage: cell.importing ? (cell.importState.cancelling ? 3 : 2) :
                 page.activeVanilla(cell.packId) ? 2 : cell.packJobStage
-            coverProgress: cell.importing ? true : page.activeVanilla(cell.packId) ? !!page.vanillaClientControl?.preparing : cell.packJobStage === 2
+            coverProgress: cell.importing ? !!cell.importState.progressLabel : page.activeVanilla(cell.packId) ? !!page.vanillaClientControl?.progressMeasured : cell.packJobStage === 2
             jobProgress: cell.importing ? Math.floor((cell.importState.fraction || 0) * 100) : page.activeVanilla(cell.packId) ? Math.round(page.vanillaClientControl.fraction*100) : cell.packJobProgress
             jobText: cell.importing ? page.archiveProgressText(cell.importState) :
-                page.activeVanilla(cell.packId) ? page.vanillaClientControl.notice : cell.packJobText
-            jobBadge: cell.importing ? (cell.importState.total > 0 ? jobProgress + "%" : "") :
-                page.activeVanilla(cell.packId) ? jobProgress + "%" : cell.packJobBadge
+                page.activeVanilla(cell.packId) ? page.currentGameNotice : cell.packJobText
+            jobBadge: cell.importing ? (cell.importState.progressLabel ? jobProgress + "%" : "") :
+                page.activeVanilla(cell.packId) ? (page.vanillaClientControl.progressMeasured ? jobProgress + "%" : "") : cell.packJobBadge
             checkLocal: !cell.importing && !page.libraryModel.fixtureMode
             missingArchiveFiles: checkLocal && !!page.requiredArchiveFiles(cell.packId)
             installLocal: cell.localInstallReady
@@ -1184,7 +1418,7 @@ GridView {
             selected: !cell.importing && page.selectedKey === cell.packId
             onChoose: { if (!cell.importing) page.choosePack(cell.packId) }
             onSettings: { if (cell.importing) return; page.choosePack(cell.packId); page.packSettings(cell.packName,cell.minecraft,cell.loader,Number(cell.memoryMiB),cell.packId) }
-            onOpenMenu: anchor => { if (!cell.importing) page.openPackMenu(cell.packId,anchor) }
+            onOpenMenu: anchor => { if (!cell.importing) page.openPackMenu(cell.packId,anchor,cell.favorite) }
             onPackAction: kind => { if (!cell.importing) page.packAction(kind,cell.packId) }
             onAction: (title,kind) => { if (!cell.importing) page.previewAction(title,kind) }
         }

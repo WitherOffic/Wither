@@ -99,8 +99,10 @@ bool WinLauncherChrome::test(QQuickWindow *window) {
         ClientToScreen(hwnd,&p);
         return SendMessageW(hwnd,WM_NCHITTEST,0,MAKELPARAM(p.x,p.y));
     };
-    return hit({45,24})==HTCAPTION && hit({2,2})==HTTOPLEFT &&
-        hit({window->width()/2.0,24})==HTCLIENT && hit({window->width()-18.0,24})==HTCLIENT;
+    const auto *switcher=window->findChild<QQuickItem *>(QStringLiteral("WorkspaceSwitcher"));
+    return switcher && hit({45,24})==HTCAPTION && hit({2,2})==HTTOPLEFT &&
+        hit({window->width()/2.0,24})==HTCAPTION && hit({window->width()-18.0,24})==HTCLIENT &&
+        hit(switcher->mapToScene(switcher->boundingRect().center()))==HTCLIENT;
 }
 #else
 bool WinLauncherChrome::available() { return false; }

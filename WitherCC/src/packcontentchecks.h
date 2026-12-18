@@ -24,6 +24,13 @@
 #include "packmodaudit.h"
 
 inline int checkPackContent(QQuickWindow *window, Library &lib) {
+    // Qt may expose a QML var as either a script value or a native QVariant.
+    const auto scriptProperty=[](QObject *object,const char *name) {
+        const auto value=object->property(name);
+        if(value.typeId()==qMetaTypeId<QJSValue>()) return value.value<QJSValue>();
+        auto *engine=qmlEngine(object);
+        return engine ? engine->toScriptValue(value) : QJSValue{};
+    };
     auto *pack=window->findChild<QObject *>("packDialog");
     const auto call = [](QObject *o,const char *name) { return o && QMetaObject::invokeMethod(o,name); };
     const auto wait=[](int ms){ QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec(); };
@@ -37,8 +44,8 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     auto *catalogue=window->findChild<QObject *>("packContentCatalogue");
     auto *confirmation=window->findChild<QObject *>("packContentConfirmRemove");
     if (!panel || !catalogue || !confirmation || panel->property("total").toInt()!=3) return 162;
-    auto size=[](QObject *o,const char *property){return o->property(property).value<QJSValue>().property("length").toInt();};
-    auto first=[](QObject *o,const char *property){return o->property(property).value<QJSValue>().property(0).property("id").toString();};
+    auto size=[&](QObject *o,const char *property){return scriptProperty(o,property).property("length").toInt();};
+    auto first=[&](QObject *o,const char *property){return scriptProperty(o,property).property(0).property("id").toString();};
     auto select = [](QObject *o,const char *method,const QString &id){ return QMetaObject::invokeMethod(o,method,Q_ARG(QString,id)); };
     pack->setProperty("query",QStringLiteral("IRIS-FABRIC"));
     if (size(panel,"visibleRows")!=1 || first(panel,"visibleRows")!="iris") return 163;
@@ -101,7 +108,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     pack->setProperty("section",1);
     if(!call(panel,"refresh") || panel->property("total").toInt()!=3 || panel->property("enabledCount").toInt()!=2) return 183;
     const auto labelMatches=[&](const QString &file,const QString &name,const QString &version) {
-        const auto rows=panel->property("visibleRows").value<QJSValue>();
+        const auto rows=scriptProperty(panel,"visibleRows");
         for(int i=0;i<rows.property("length").toInt();++i) {
             const auto row=rows.property(i);
             if(row.property("file").toString()==file)
@@ -771,7 +778,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     if(!advancedReload.setOwnedPath(tmp.filePath("catalog.json")) ||
        advancedReload.packGameOptions(assetId).value("rawValues").toMap().value("note")!="  edited: new  " ||
        !stageRaw("note","unsaved") || !stageRaw("note","  edited: new  ") ||
-       fileData(optionsPath)!=rawExpected || !pack->property("advancedDraft").value<QJSValue>().toVariant().toMap().isEmpty()) return 292;
+       fileData(optionsPath)!=rawExpected || !scriptProperty(pack,"advancedDraft").toVariant().toMap().isEmpty()) return 292;
 
     const auto priorPath=assetHome.filePath(".wither-options-backup/Minecraft.bak");
     const auto rescues=[&]{return QDir(assetHome.filePath(".wither-options-backup")).entryList({"before-restore-*.bak"},QDir::Files);};
@@ -854,14 +861,14 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     const auto scanWait=[&] {
         for(int i=0;i<100 && readinessDialog->property("checkingReadiness").toBool();++i) wait(15);
         return !readinessDialog->property("checkingReadiness").toBool() &&
-            !readinessDialog->property("readiness").value<QJSValue>().property("notice").toString().isEmpty();
+            !scriptProperty(readinessDialog,"readiness").property("notice").toString().isEmpty();
     };
     const auto lookup=[&](int index,const QString &key) {
-        return readinessDialog->property("readiness").value<QJSValue>().property("rows").property(index).property(key).toInt();
+        return scriptProperty(readinessDialog,"readiness").property("rows").property(index).property(key).toInt();
     };
     if(!openScan(assetId) || !scanWait() || lookup(0,"matched")!=1 || lookup(1,"bad")!=1 || lookup(1,"skipped")!=1 ||
        lookup(2,"matched")!=1 || lookup(3,"matched")!=1 || lookup(3,"missing")!=1 || lookup(4,"matched")!=1 ||
-       readinessDialog->property("readiness").value<QJSValue>().property("java").toInt()!=21 ||
+       scriptProperty(readinessDialog,"readiness").property("java").toInt()!=21 ||
        lib.previewPack(assetId).value("prepared").toBool()) return 303;
     for(int theme=0;theme<5;++theme) {
         window->setProperty("currentTheme",theme); wait(90);
@@ -893,7 +900,13 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     const auto fixtureJava=[&](const QString &fixture,const QByteArray &v,const QByteArray &bin) {
         const auto root="java-fixtures/"+fixture;
         if(!asset(root+"/release","JAVA_VERSION=\""+v+"\"\n") || !asset(root+"/bin/"+binName,bin)) return QUrl{};
-        return QUrl::fromLocalFile(assetHome.filePath("game/"+root));
+        const auto home=assetHome.filePath("game/"+root);
+#if defined(Q_OS_LINUX)
+        // The inspector checks Linux's executable bit without launching the fixture.
+        if(!QFile::setPermissions(QDir(home).filePath("bin/"+binName),
+            QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner)) return QUrl{};
+#endif
+        return QUrl::fromLocalFile(home);
     };
     const auto java21=fixtureJava("expected","21.0.4+7",header);
     const auto java8=fixtureJava("older","1.8.0_412",header);
@@ -906,8 +919,8 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
        javaState(QUrl("https://example.invalid/java"),21)!="unavailable") return 310;
     bool okJava=false;
     if(!QMetaObject::invokeMethod(readinessDialog,"inspectJavaHome",Q_RETURN_ARG(bool,okJava),Q_ARG(QUrl,java21)) || !okJava ||
-       readinessDialog->property("inspectedJava").value<QJSValue>().property("state").toString()!="match" ||
-       readinessDialog->property("inspectedJava").value<QJSValue>().property("message").toString().contains(assetHome.absolutePath())) return 311;
+       scriptProperty(readinessDialog,"inspectedJava").property("state").toString()!="match" ||
+       scriptProperty(readinessDialog,"inspectedJava").property("message").toString().contains(assetHome.absolutePath())) return 311;
     auto wrongArch=header;
 #if defined(Q_OS_WIN)
     wrongArch[68]=char(isArm?0x64:0x64);wrongArch[69]=char(isArm?0x86:0xaa);
@@ -943,7 +956,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     };
     if(!replaceRelease() ||
        !call(readinessDialog,"close") || !openScan(assetId) || !scanWait() ||
-       readinessDialog->property("inspectedJava").value<QJSValue>().property("state").toString()!="newer" ||
+       scriptProperty(readinessDialog,"inspectedJava").property("state").toString()!="newer" ||
        lib.packJavaSelection(assetId).value("folder").toUrl()!=java21 ||
        !call(forgetJava,"clicked") || !javaReload.packJavaSelection(assetId).isEmpty() ||
        forgetJava->property("visible").toBool()) return 316;
@@ -971,9 +984,9 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     releaseReadiness.release(); readinessBlocker.waitForFinished();
     QThreadPool::globalInstance()->setMaxThreadCount(poolLimit);
     if(!cancelled || !scanWait() ||
-       !readinessDialog->property("readiness").value<QJSValue>().property("notice").toString().contains(QStringLiteral("отменена"))) return 305;
+       !scriptProperty(readinessDialog,"readiness").property("notice").toString().contains(QStringLiteral("отменена"))) return 305;
     if(!call(readinessDialog,"close") || !openScan(forgeId) || !scanWait() ||
-       readinessDialog->property("readiness").value<QJSValue>().property("java").toInt()!=0 ||
+       scriptProperty(readinessDialog,"readiness").property("java").toInt()!=0 ||
        !call(readinessDialog,"close")) return 306;
     const auto extraPack=[&](const QString &loader,const QString &build) {
         return lib.addPreviewPack(loader+" readiness","1.21.1",loader,build,"",false);
@@ -1011,13 +1024,13 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
        !call(readinessDialog,"close") || !openScan(fabricReady) || !scanWait() ||
        lookup(0,"matched")!=1 || lookup(1,"matched")!=1 || lookup(1,"bad")!=1 ||
        lookup(2,"matched")!=1 || lookup(2,"missing")!=1 ||
-       readinessDialog->property("readiness").value<QJSValue>().property("java").toInt()!=21 ||
+       scriptProperty(readinessDialog,"readiness").property("java").toInt()!=21 ||
        lib.setPackJavaSelection(fabricReady,java22)) return 317;
     for(int theme=0;theme<5;++theme) {
         window->setProperty("currentTheme",theme); wait(90);
         if(!evidence.isEmpty() && !window->grabWindow().save(QDir(evidence).filePath("qt-fabric-readiness-"+QString::number(theme)+".png"))) return 318;
     }
-    const auto report=[&](const QString &key){return readinessDialog->property("readiness").value<QJSValue>().property(key);};
+    const auto report=[&](const QString &key){return scriptProperty(readinessDialog,"readiness").property(key);};
     if(!call(readinessDialog,"close") || !openScan(quiltReady) || !scanWait() || lookup(0,"missing")!=1 ||
        report("java").toInt()!=0 || report("loaderNotice").toString().isEmpty() ||
        !put(quiltReady,quiltProfilePath,quiltProfile("1.20.1")) || !call(readinessDialog,"close") ||
@@ -1128,7 +1141,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
        !repairRoot.entryList({".withercc-game-file-*"},QDir::Files|QDir::Hidden).isEmpty()) return 330;
     const auto copyChoices=[&] {
         QStringList result;
-        const auto array=readinessDialog->property("readinessCopyPaths").value<QJSValue>();
+        const auto array=scriptProperty(readinessDialog,"readinessCopyPaths");
         for(int i=0;i<array.property("length").toInt();++i) result.append(array.property(i).toString());
         return result;
     };
@@ -1337,7 +1350,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
         for(int i=0;i<100 && auditPanel->property("modAuditBusy").toBool();++i) wait(15);
         return !auditPanel->property("modAuditBusy").toBool();
     };
-    const auto auditResult=[&] {return auditPanel->property("modAuditResult").value<QJSValue>();};
+    const auto auditResult=[&] {return scriptProperty(auditPanel,"modAuditResult");};
     if(!call(auditButton,"clicked") || !auditWait() || !auditPopup ||
        !auditPopup->property("visible").toBool() || auditResult().property("groups").toInt()!=2 ||
        auditResult().property("disabled").toInt()!=2 || auditResult().property("unknown").toInt()!=1 ||
@@ -1411,7 +1424,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     if(!call(action77(window->contentItem()),"clicked") || auditPopup->property("visible").toBool() ||
        pack->property("query").toString()!="off-switch.jar.disabled" ||
        size(auditPanel,"visibleRows")!=1 ||
-       auditPanel->property("visibleRows").value<QJSValue>().property(0).property("enabled").toBool()) return 373;
+       scriptProperty(auditPanel,"visibleRows").property(0).property("enabled").toBool()) return 373;
     const auto path77=QDir(lib.ensurePackFolder(fabricId)).filePath("game/mods/off-switch.jar.disabled");
     if(fileData(path77)!=jar75_3 || !call(auditButton,"clicked") || !auditWait() ||
        !lib.togglePackMod(fabricId,"off-switch.jar.disabled") ||
@@ -1560,7 +1573,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     pack->setProperty("packId",thumbId);
     pack->setProperty("packName",QStringLiteral("Local thumbnails"));
     const auto thumbnailRows=[&](const QStringList &present,const QString &absent) {
-        const auto rows=auditPanel->property("visibleRows").value<QJSValue>();
+        const auto rows=scriptProperty(auditPanel,"visibleRows");
         int count=0;
         for(int i=0;i<rows.property("length").toInt();++i) {
             const auto row=rows.property(i);
@@ -1593,7 +1606,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
         for(int i=0;i<160 && !thumbnailRows(expected,absent);++i) wait(15);
         if(!thumbnailRows(expected,absent)) {
             std::fprintf(stderr,"Thumbnail stage %d: %s\n",kind,
-                QJsonDocument::fromVariant(auditPanel->property("visibleRows").value<QJSValue>().toVariant()).toJson(QJsonDocument::Compact).left(1500).constData());
+                QJsonDocument::fromVariant(scriptProperty(auditPanel,"visibleRows").toVariant()).toJson(QJsonDocument::Compact).left(1500).constData());
             return 391+kind;
         }
         for(int theme=0;theme<5;++theme) {
@@ -1894,7 +1907,7 @@ inline int checkPackContent(QQuickWindow *window, Library &lib) {
     pack->setProperty("section",3);
     pack->setProperty("query",QString{});
     wait(120);
-    const auto row82=[&](int i){return auditPanel->property("visibleRows").value<QJSValue>().property(i);};
+    const auto row82=[&](int i){return scriptProperty(auditPanel,"visibleRows").property(i);};
     if(row82(0).property("file").toString()!="shader-folder" || row82(1).property("file").toString()!="shader.zip") {
         std::fprintf(stderr,"Shader order: %s, %s\n",qPrintable(row82(0).property("file").toString()),
             qPrintable(row82(1).property("file").toString()));

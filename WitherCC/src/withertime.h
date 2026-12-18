@@ -224,6 +224,7 @@ public:
     Q_INVOKABLE bool bedrockActiveForNotice() const;
     Q_INVOKABLE void placeMessageNotice(QObject *popup,QObject *owner,bool prepare) const;
     Q_INVOKABLE void playMessageNoticeSound();
+    Q_INVOKABLE void postMacMessageNotice(bool english,bool sound);
     void setMessageNoticeFixtureForeground(bool allowed) {noticeFixtureForeground_=allowed;}
     bool trackingAllowed() const { return active_ && !owner_.isNull(); }
     std::optional<WitherHttp::Session> gameToken(const QString &owner) const;

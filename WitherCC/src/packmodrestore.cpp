@@ -174,7 +174,7 @@ class RestoreTransaction {
         if (task.cancelled()) return "cancelled";
         if (!editable()) return "not-editable";
         if (!plan.current.load()) return "stale";
-        if (stageId.isEmpty() || Journal::directoryId(stage) != stageId ||
+        if (stageId.isEmpty() || Journal::removalDirectoryId(stage) != stageId ||
             !PackFiles::plainDirectoryTree(mods) || Journal::interrupted(dir,stage)) return "interrupted";
         return task.cancelled() ? "cancelled" : QString{};
     }
@@ -213,14 +213,18 @@ class RestoreTransaction {
         for (auto &item : files) {
             r.file = item->asset.name;
             if (auto reason = check(); !reason.isEmpty()) return reason;
-            if (!item->publish()) return "collision";
+            if (!Journal::moveRemovalFile(item->file,item->temp,item->target,&item->published)) return "collision";
             published.insert(item->asset.name);
             if (notify) notify(r.file,int(published.size()));
         }
         if (auto reason = check(); !reason.isEmpty()) return reason;
         if (!unchanged(published)) return "changed";
+#ifndef Q_OS_WIN
+        for (const auto &item:files)
+            if (!item->owns(item->target) || !Staging::digestMatches(item->file,item->asset,task)) return "changed";
+#endif
         if (!task.beginCommit()) return "cancelled";
-        if (!Journal::renameNew(marker,stage+"/restored.json")) return "journal";
+        if (!Journal::moveRemovalFile(marker,stage+"/commit.json",stage+"/restored.json")) return "journal";
         r.file.clear();
         r.restored = int(files.size());
         return "restored";
@@ -235,29 +239,35 @@ public:
         if (!directory.isValid()) return {"stage"};
         directory.setAutoRemove(false);
         stage = directory.path();
-        stageId = Journal::directoryId(stage);
+        stageId = Journal::removalDirectoryId(stage);
         RestoreResult r;
         try { r.code = execute(notify,r); }
         catch (...) { r.code = "callback"; }
         if (task.cancelled()) r.code = "cancelled";
-        bool clean = true;
+        const auto ownsStage=[&]{return !stageId.isEmpty() && Journal::removalDirectoryId(stage)==stageId;};
+        bool clean = ownsStage();
         for (auto it = files.rbegin(); it != files.rend(); ++it) {
             auto &item = **it;
-            if (r.ok()) item.finish();
-            else if (!item.discard()) {
+            if (r.ok()) {
+                item.file.close();
+                continue;
+            }
+            const bool wasPublished=item.published;
+            bool reverted=ownsStage() && PackFiles::plainDirectoryTree(mods);
+#ifndef Q_OS_WIN
+            if (reverted && wasPublished) {
+                reverted=Journal::moveRemovalFile(item.file,item.target,item.temp);
+                if (reverted) item.published=false;
+            }
+#endif
+            if (!reverted || !item.discard()) {
                 clean = false;
-                if (item.published) r.rollbackFailed.append(item.asset.name);
+                if (wasPublished) r.rollbackFailed.append(item.asset.name);
             }
         }
-#ifdef Q_OS_WIN
-        if (clean && marked) {
-            FILE_DISPOSITION_INFO drop{TRUE};
-            const auto h = reinterpret_cast<HANDLE>(_get_osfhandle(marker.handle()));
-            clean = SetFileInformationByHandle(h,FileDispositionInfo,&drop,sizeof(drop));
-            marker.close();
-        }
-#endif
-        if (!clean || stageId.isEmpty() || Journal::directoryId(stage) != stageId || !QDir().rmdir(stage))
+        if (clean && marked && ownsStage())
+            clean=Journal::discardRemovalMarker(marker,stage+(r.ok()?"/restored.json":"/commit.json"));
+        if (!clean || !ownsStage() || !QDir().rmdir(stage))
             r.recoveryPath = stage;
         return r;
     }
@@ -295,7 +305,7 @@ QVariantMap reviewRestore(Scope scope,const QString &backupPath,const Metadata &
 
 RestoreResult restore(RestoreTicket ticket, Scope scope, const Metadata &metadata, ContentTransfer &task,
                       const Editable &editable, const PackModInstall::Published &published) {
-#ifndef Q_OS_WIN
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX) && !defined(Q_OS_MACOS)
     return {"unsupported"};
 #else
     scope.loader = ModrinthContent::clientLoader(scope.loader);

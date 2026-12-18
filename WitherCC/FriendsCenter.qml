@@ -16,6 +16,9 @@ ColumnLayout {
     required property var libraryModel
     required property int tab
     property string artwork: ""
+    readonly property bool english: center.Window.window?.footerEnglish || false
+    function words(ru: string, en: string): string { return english ? en : ru }
+    readonly property bool tightChat: tab === 2 && width < 650
     property url ownFrame: ""
     property url ownFace: ""
     property Flickable rosterViewport: null
@@ -751,65 +754,95 @@ ColumnLayout {
         onPublicNickname: nick => center.publicNickname(nick)
     }
 
-    SocialHero {
+    Card {
+        id: friendsHeader
         objectName: "FriendsStatus"
-        theme: center.theme
-        artwork: center.artwork || "assets/social/friends.jpg"
-        detailedChrome: true
-        heading: "Центр друзей"; eyebrow: "ИГРА / СООБЩЕСТВО"
-        subtitle: "Узнай, кто играет, и подключись к друзьям"
-        player: center.available ? center.profile.nickname : "Моя активность"
-        status: center.available ? (center.runningClientPack ? "В игре" : "В лаунчере · игра не запущена") :
-                center.profile.online ? (center.social.liveNotice || "Загрузка списка друзей…") : "Войди через Microsoft, чтобы подключить друзей."
-        showRank: !!center.ownRank || center.actionsAvailable
-        rankLevel: center.ownRank?.level || 1
-        face: center.profile.online ? center.ownFace : ""
-        frame: center.ownFrame; founderFrame: center.profile.online && center.ownEquipped["1"]==="founder-frame"
-        creator: center.ownSeal; founderName: center.ownEquipped["5"]==="nick-founder"
-        WButton {
-            objectName: "friendsPrivacy"
-            anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 16
-            theme: center.theme; enabled: center.actionsAvailable || center.liveFriendActions
-            leftPadding: 11; rightPadding: 11; gameStyle: true
-            anchors.rightMargin: 21; anchors.bottomMargin: 17
-            WitherHint { theme: center.theme; text: center.social.activityVisible ? "Скрыть активность" : "Показывать друзьям"
-                visible: parent.hovered }
-            implicitHeight: 30; font.pixelSize: 12; font.weight: Font.Bold
-            text: center.available && center.social.activityVisible ? "Активность видна друзьям" : "Активность скрыта"
-            contentItem: Row {
-                spacing: 4
-                Text { text: "♙"; font.family: Qt.platform.os==="windows" ? "Segoe UI Symbol" : Qt.application.font.family; font.pixelSize: 12; color: center.theme[14] }
-                Text { text: parent.parent.text; font: parent.parent.font; color: center.theme[14] }
+        horizontalInset: 11; verticalInset: 10; gap: 6
+        color: center.theme[10]
+        RowLayout {
+            Layout.fillWidth: true; spacing: 8
+            ColumnLayout {
+                Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
+                Title { text: center.words("Центр друзей","Friends"); font.pixelSize: 23 }
+                Quiet { visible: !center.tightChat; text: center.words("Общение и обмен сборками","Chat and share modpacks"); font.pixelSize: 11 }
             }
-            onClicked: center.openAction("privacy","")
+            WButton {
+                objectName: "friendsPrivacy"
+                theme: center.theme; enabled: center.actionsAvailable || center.liveFriendActions
+                leftPadding: 8; rightPadding: 8; implicitHeight: 30
+                font.pixelSize: 11; font.weight: Font.DemiBold; wrapCaption: true
+                text: center.available && center.social.activityVisible ? center.words("Активность видна друзьям","Activity visible to friends") :
+                    center.words("Активность скрыта","Activity hidden")
+                WitherHint { theme: center.theme; text: center.social.activityVisible ?
+                    center.words("Скрыть активность","Hide activity") : center.words("Показывать друзьям","Show to friends")
+                    visible: parent.hovered }
+                onClicked: center.openAction("privacy","")
+            }
+        }
+        RowLayout {
+            visible: !center.tightChat
+            Layout.fillWidth: true; spacing: 7
+            PlayerPortrait {
+                visible: center.profile.online
+                Layout.preferredWidth: 30; Layout.preferredHeight: 30
+                portrait: center.ownFace; frameArt: center.ownFrame
+                RankBadge { logicalEdge: 30; anchors.fill: parent; visible: center.profile.online && center.ownEquipped["1"]==="founder-frame"; level: 1; creatorFrame: true }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 1
+                Quiet {
+                    visible: center.available
+                    text: center.profile.nickname
+                    textFormat: Text.PlainText
+                    color: center.ownEquipped["5"]==="nick-founder" ? "#FFCF85" : center.theme[14]
+                    font.pixelSize: 12; font.weight: Font.DemiBold
+                }
+                Quiet {
+                    text: center.available ? (center.runningClientPack ? center.words("В игре","In game") :
+                        center.words("В лаунчере","In the launcher")) :
+                        center.profile.online ? (center.social.liveNotice || center.words("Загрузка списка друзей.","Loading friends.")) :
+                        center.words("Войдите через Microsoft, чтобы подключить друзей.","Sign in with Microsoft to connect with friends.")
+                    textFormat: Text.PlainText; font.pixelSize: 11
+                }
+            }
+            RankBadge { visible: center.available && !!center.ownRank; level: center.ownRank?.level || 1; Layout.preferredWidth: 18; Layout.preferredHeight: 18 }
+            RankBadge { visible: center.available && center.ownSeal; creator: true; level: 1; Layout.preferredWidth: 18; Layout.preferredHeight: 18 }
+            Rectangle {
+                visible: center.available && !!center.artwork
+                Layout.preferredWidth: 57; Layout.preferredHeight: 30
+                radius: 5; clip: true; color: center.theme[11]
+                Image { anchors.fill: parent; source: parent.visible ? center.artwork : ""; fillMode: Image.PreserveAspectCrop; sourceSize.width: 140; asynchronous: true }
+            }
         }
     }
 
     Card {
-        objectName: "FriendsHeaderActions"; verticalInset: 7; horizontalInset: 8
+        id: friendsTools
+        objectName: "FriendsHeaderActions"; verticalInset: 5; horizontalInset: 8
         Layout.topMargin: -1; Layout.bottomMargin: 2
         color: center.theme[3]
         GridLayout {
             id: friendTools
             objectName: "FriendsToolbarGrid"
-            readonly property bool stack: width < 650
+            readonly property bool stack: width < findAction.implicitWidth + requestAction.implicitWidth +
+                (invitesAction.visible ? invitesAction.implicitWidth + 8 : 0) + acceptAction.implicitWidth + codeAction.implicitWidth + 48
             Layout.fillWidth: true; columns: 2; columnSpacing: 8; rowSpacing: 6
             Flow {
                 objectName: "FriendsToolbarPublic"
                 Layout.row: 0; Layout.column: 0; Layout.columnSpan: friendTools.stack ? 2 : 1
-                Layout.fillWidth: true; Layout.topMargin: friendTools.stack ? 8 : 0
+                Layout.fillWidth: true; Layout.topMargin: friendTools.stack ? 2 : 0
                 Layout.leftMargin: friendTools.stack ? 0 : 10; spacing: 8
-            WButton { id: findAction; gameStyle: true; implicitHeight: 36; font.pixelSize: 12; font.weight: Font.Bold; objectName: "FriendsFindPlayer"; theme: center.theme; text: "Найти игрока"; highlightedAction: true; enabled: center.actionsAvailable || center.liveLookupAllowed; onClicked: center.openAction("lookup","") }
+            WButton { id: findAction; gameStyle: true; implicitHeight: 36; font.pixelSize: 12; font.weight: Font.Bold; objectName: "FriendsFindPlayer"; theme: center.theme; text: center.words("Найти игрока","Find player"); highlightedAction: true; enabled: center.actionsAvailable || center.liveLookupAllowed; onClicked: center.openAction("lookup","") }
             WButton {
                 id: requestAction; gameStyle: true; implicitHeight: 36; font.pixelSize: 12; font.weight: Font.Bold; objectName: "FriendsRequestsTab"; theme: center.theme; enabled: center.actionsAvailable || center.liveLookupAllowed
-                text: "Заявки от игроков" + (center.available && center.incomingRows.length ? " · " + center.incomingRows.length : "")
+                text: center.words("Заявки от игроков","Friend requests") + (center.available && center.incomingRows.length ? " · " + center.incomingRows.length : "")
                 onClicked: center.navigate(center.tab===3?0:3)
             }
             WButton {
                 id: invitesAction; gameStyle: true
                 objectName: "FriendsGameInvitesTab"; visible: center.profile.online; theme: center.theme
                 implicitHeight: 36; font.pixelSize: 12; font.weight: Font.Bold
-                text: "В игру" + (center.gameInvitationRows.length ? " · " + center.gameInvitationRows.length : "")
+                text: center.words("В игру","Game invites") + (center.gameInvitationRows.length ? " · " + center.gameInvitationRows.length : "")
                 enabled: center.actionsAvailable || center.liveLookupAllowed; selected: center.tab===4; onClicked: center.navigate(center.tab===4?0:4)
             }
             }
@@ -818,8 +851,8 @@ ColumnLayout {
                 Layout.row: friendTools.stack ? 1 : 0; Layout.column: friendTools.stack ? 0 : 1
                 Layout.columnSpan: friendTools.stack ? 2 : 1; Layout.alignment: Qt.AlignRight
                 spacing: 6
-                WButton { id: acceptAction; gameStyle: true; implicitHeight: 36; font.pixelSize: 12; font.weight: Font.Bold; theme: center.theme; text: "Ввести код"; enabled: center.actionsAvailable || center.liveFriendActions; onClicked: center.openAction("accept","") }
-                WButton { id: codeAction; gameStyle: true; implicitHeight: 36; font.pixelSize: 12; font.weight: Font.Bold; theme: center.theme; text: "Мой код"; enabled: center.actionsAvailable || center.liveFriendActions; onClicked: center.openAction("create","") }
+                WButton { id: acceptAction; gameStyle: true; implicitHeight: 36; font.pixelSize: 12; font.weight: Font.Bold; theme: center.theme; text: center.words("Ввести код","Enter code"); enabled: center.actionsAvailable || center.liveFriendActions; onClicked: center.openAction("accept","") }
+                WButton { id: codeAction; gameStyle: true; implicitHeight: 36; font.pixelSize: 12; font.weight: Font.Bold; theme: center.theme; text: center.words("Мой код","My code"); enabled: center.actionsAvailable || center.liveFriendActions; onClicked: center.openAction("create","") }
             }
         }
         Quiet { visible: center.available && center.social.notice!==""; text: center.social.notice }
@@ -878,7 +911,7 @@ ColumnLayout {
     GridLayout {
         id: dashboard
         Layout.fillWidth: true
-        columns: center.width >= 670 ? 2 : 1
+        columns: center.width >= 575 ? 2 : 1
         columnSpacing: 12; rowSpacing: 12
         Card {
             horizontalInset: 14
@@ -888,7 +921,7 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.bottomMargin: 2
-                Title { text: "Друзья" }
+                Title { text: center.words("Друзья","Friends") }
                 Label { text: center.available ? String(center.social.friends.length) : "0"; font.pixelSize: 11; leftPadding: 6; rightPadding: 6; topPadding: 3; bottomPadding: 3; color: center.theme[14]; background: Rectangle { radius: 7; color: center.theme[11]; border.color: center.theme[5] } }
             }
             TextField {
@@ -897,15 +930,15 @@ ColumnLayout {
                 LibraryGlyph { name: "Search"; width: 13; height: 13; ink: center.theme[15]; anchors.left: parent.left; anchors.leftMargin: 9; anchors.verticalCenter: parent.verticalCenter }
                 Layout.fillWidth: true
                 enabled: center.available
-                placeholderText: "Поиск по имени"; Accessible.name: "Поиск друзей по имени"
+                placeholderText: center.words("Поиск по имени","Search by name"); Accessible.name: center.words("Поиск друзей по имени","Search friends by name")
                 text: center.social.query; onTextEdited: center.social.query=text
                 color: center.theme[14]; placeholderTextColor: center.theme[15]
                 background: Rectangle { radius: 7; color: center.theme[4]; border.color: search.activeFocus ? center.theme[16] : center.theme[5] }
             }
             RowLayout {
                 enabled: center.available
-                WButton { theme: center.theme; gameStyle: true; font.pixelSize: 12; font.weight: Font.Bold; leftPadding: 9; rightPadding: 9; implicitHeight: 25; text: "Все"; selected: !center.social.onlineOnly; onClicked: center.social.onlineOnly=false }
-                WButton { theme: center.theme; gameStyle: true; font.pixelSize: 12; font.weight: Font.Bold; leftPadding: 9; rightPadding: 9; implicitHeight: 25; text: "В сети · " + (center.available ? center.social.onlineCount : 0); selected: center.social.onlineOnly; onClicked: center.social.onlineOnly=true }
+                WButton { theme: center.theme; gameStyle: true; font.pixelSize: 12; font.weight: Font.Bold; leftPadding: 9; rightPadding: 9; implicitHeight: 25; text: center.words("Все","All"); selected: !center.social.onlineOnly; onClicked: center.social.onlineOnly=false }
+                WButton { theme: center.theme; gameStyle: true; font.pixelSize: 12; font.weight: Font.Bold; leftPadding: 9; rightPadding: 9; implicitHeight: 25; text: center.words("В сети","Online") + " · " + (center.available ? center.social.onlineCount : 0); selected: center.social.onlineOnly; onClicked: center.social.onlineOnly=true }
             }
             Repeater {
                 id: rosterEntries
@@ -926,7 +959,7 @@ ColumnLayout {
                     Quiet {
                         objectName: "FriendsRosterGroup"
                         visible: entry.groupStart
-                        text: ["СЕЙЧАС ИГРАЮТ","В ЛАУНЧЕРЕ","НЕ В СЕТИ","ДРУГИЕ"][entry.stateGroup]
+                        text: (center.english ? ["PLAYING NOW","IN THE LAUNCHER","OFFLINE","OTHER"] : ["СЕЙЧАС ИГРАЮТ","В ЛАУНЧЕРЕ","НЕ В СЕТИ","ДРУГИЕ"])[entry.stateGroup]
                         color: center.theme[16]; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.1
                     }
                     WButton {
@@ -968,7 +1001,7 @@ ColumnLayout {
                                         objectName: "FriendsRosterActivity"
                                         text: center.isPlaying(friendRow.person) ? (friendRow.person.game ?
                                             "Играет в «"+friendRow.person.game+"»" : "Играет в Minecraft")
-                                            : (friendRow.person.activity || (friendRow.person.online ? "В сети · в лаунчере" : "Не в сети"))
+                                            : (friendRow.person.activity || (friendRow.person.online ? center.words("В сети · в лаунчере","Online · in the launcher") : center.words("Не в сети","Offline")))
                                         textFormat: Text.PlainText; color: friendRow.person.online ? center.presenceInk : center.theme[15]
                                         font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap
                                         lineHeight: 16; lineHeightMode: Text.FixedHeight
@@ -1009,44 +1042,46 @@ ColumnLayout {
             Layout.alignment: Qt.AlignTop
             visible: true
             Rectangle {
+                id: selectedHeading
                 objectName: "FriendsDetailsHeader"
-                Layout.fillWidth: true; Layout.preferredHeight: 89
-                color: Wpf.tone(center.theme,"#201C2B"); topLeftRadius: 12; topRightRadius: 12; clip: true
-                ActivityArt { source: center.available ? center.artFor(center.selected,"background",2) || center.selected?.art || "" : "" }
+                Layout.fillWidth: true; Layout.preferredHeight: Math.max(50, detailHeaderRow.implicitHeight+12)
+                color: center.theme[10]; topLeftRadius: 12; topRightRadius: 12; clip: true
+                ActivityArt { opacity: .30; source: center.available ? center.artFor(center.selected,"background",2) || center.selected?.art || "" : "" }
                 RowLayout {
-                    anchors.fill: parent; anchors.leftMargin: 17; anchors.rightMargin: 17; spacing: 8
+                    id: detailHeaderRow
+                    anchors.fill: parent; anchors.margins: 7; anchors.leftMargin: 11; anchors.rightMargin: 11; spacing: 7
                     WButton {
                         visible: center.available && !!center.selected; enabled: center.available; theme: center.theme; Accessible.name: "Открыть профиль"
                         flatRail: true; padding: 0; leftPadding: 0; rightPadding: 0
-                        Layout.preferredWidth: 48; Layout.preferredHeight: 48; Layout.rightMargin: 3
+                        Layout.preferredWidth: 36; Layout.preferredHeight: 36; Layout.rightMargin: 1
                         Accessible.description: center.selected ? "Открыть профиль " + center.selected.nick : ""
                         WitherHint { visible: parent.hovered; text: parent.Accessible.description }
                         contentItem: PlayerPortrait {
                             objectName: "FriendsSelectedPortrait"
                             portrait: center.faceFor(center.selected); frameArt: center.artFor(center.selected,"frame",1)
-                            RankBadge { logicalEdge: 48; anchors.fill: parent; visible: center.founderFace(center.selected); level: 1; creatorFrame: true }
+                            RankBadge { logicalEdge: 36; anchors.fill: parent; visible: center.founderFace(center.selected); level: 1; creatorFrame: true }
                         }
                         onClicked: if(center.selected) center.publicProfile(center.selected.nick,center.selected.id)
                     }
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 2
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 17
-                        Label { text: !center.selected ? "ЦЕНТР ДРУЗЕЙ" : center.isPlaying(center.selected) ? "ДРУГ В ИГРЕ" : "КАРТОЧКА ДРУГА"; font.bold: true; font.pixelSize: 10; font.letterSpacing: 1.15; color: center.theme[16] }
+                        Layout.alignment: Qt.AlignVCenter
+                        Label { text: !center.available || !center.selected ? center.words("Обмен сборками","Share modpacks") : center.isPlaying(center.selected) ? center.words("Друг в игре","Playing now") : center.words("Профиль друга","Friend profile"); font.bold: true; font.pixelSize: 10; font.letterSpacing: .8; color: center.theme[16] }
                         RowLayout {
-                            Layout.fillWidth: true; spacing: 6
-                            Label { text: (center.available ? center.selected?.nick : "") || "Обмен сборками"; textFormat: Text.PlainText; color: center.creatorName(center.selected) ? "#FFCF85" : center.theme[14]; font.bold: true; font.pixelSize: 22; elide: Text.ElideRight }
-                            RankBadge { visible: !!center.selected?.level; level: center.selected?.level || 1; Layout.preferredWidth: 26.4; Layout.preferredHeight: 26.4 }
-                            RankBadge { visible: center.founderFace(center.selected) || center.creatorName(center.selected); creator: true; level: 1; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
+                            id: titleLane
+                            Layout.fillWidth: true; spacing: 5
+                            Label { text: (center.available ? center.selected?.nick : "") || center.words("Обмен сборками","Share modpacks"); textFormat: Text.PlainText; color: center.creatorName(center.selected) ? "#FFCF85" : center.theme[14]; font.bold: true; font.pixelSize: 19; Layout.maximumWidth: Math.max(0,titleLane.width-46); wrapMode: Text.Wrap; maximumLineCount: 2; clip: true }
+                            RankBadge { visible: center.available && !!center.selected?.level; level: center.selected?.level || 1; Layout.preferredWidth: 19; Layout.preferredHeight: 19 }
+                            RankBadge { visible: center.available && (center.founderFace(center.selected) || center.creatorName(center.selected)); creator: true; level: 1; Layout.preferredWidth: 19; Layout.preferredHeight: 19 }
                             Item { Layout.fillWidth: true }
                         }
-                        Label { objectName: "FriendsDetailTotal"; visible: text !== ""; text: center.available && center.selected?.status!=="hidden" && center.selected?.total ? "Всего в Minecraft: " + center.selected.total : ""; color: center.theme[15]; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
-                        Label { visible: text !== ""; text: center.available ? (center.selected?.last || "") : ""; color: center.theme[15]; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
+                        Label { objectName: "FriendsDetailTotal"; visible: text !== ""; text: center.available && center.selected?.status!=="hidden" && center.selected?.total ? center.words("Всего в Minecraft: ","Total Minecraft time: ") + center.selected.total : ""; color: center.theme[15]; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
+                        Label { visible: !center.tightChat && text !== ""; text: center.available ? (center.selected?.last || "") : ""; color: center.theme[15]; font.pixelSize: 11; Layout.fillWidth: true; wrapMode: Text.WordWrap; elide: Text.ElideNone }
                     }
                     Label {
                         objectName: "FriendsSessionBadge"
-                        visible: center.available && !!center.selected?.online
-                        text: center.isPlaying(center.selected) ? "● В игре"+(center.selected.sessionLabel ? " "+center.selected.sessionLabel : "") : "● В сети"
+                        visible: center.available && !!center.selected?.online && detailHeaderRow.width >= 364
+                        text: center.isPlaying(center.selected) ? center.words("В игре","In game") + (center.selected.sessionLabel ? " "+center.selected.sessionLabel : "") : center.words("В сети","Online")
                         color: center.presenceInk; font.pixelSize: 11; leftPadding: 8; rightPadding: 8; topPadding: 5; bottomPadding: 5
                         background: Rectangle { radius: 8; color: Qt.alpha(center.presenceInk,.12); border.color: Qt.alpha(center.presenceInk,.45) }
                     }
@@ -1067,16 +1102,17 @@ ColumnLayout {
             }
             Rectangle { Layout.fillWidth: true; height: 1; color: Wpf.tone(center.theme,"#3B3048") }
             Flow {
+                id: messageTabs
                 objectName: "FriendsTabs"
-                Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
-                Layout.topMargin: 6; Layout.bottomMargin: 6; spacing: 7
+                Layout.fillWidth: true; Layout.leftMargin: 10; Layout.rightMargin: 10
+                Layout.topMargin: 5; Layout.bottomMargin: 5; spacing: 5
                 DetailTab {
-                    objectName: "FriendsProfileButton"; theme: center.theme; text: "Профиль"; wpfGlyph: "Players"; visible: center.available && !!center.selected; enabled: center.available
+                    objectName: "FriendsProfileButton"; theme: center.theme; text: center.words("Профиль","Profile"); wpfGlyph: "Players"; visible: center.available && !!center.selected; enabled: center.available
                     onClicked: if(center.selected) center.publicProfile(center.selected.nick,center.selected.id)
                 }
-                DetailTab { theme: center.theme; text: "Активность"; selected: center.tab!==2; onClicked: center.navigate(1) }
-                DetailTab { objectName: "FriendsMessagesTab"; theme: center.theme; text: "Сообщения"; enabled: center.available && !!center.selected; selected: center.tab===2; onClicked: center.navigate(2) }
-                DetailTab { objectName: "FriendsRefresh"; theme: center.theme; text: "Обновить"; enabled: center.liveChatOpen ? !center.social.service.chatBusy : center.canRefresh; onClicked: {
+                DetailTab { theme: center.theme; text: center.words("Активность","Activity"); selected: center.tab!==2; onClicked: center.navigate(1) }
+                DetailTab { objectName: "FriendsMessagesTab"; theme: center.theme; text: center.words("Сообщения","Messages"); enabled: center.available && !!center.selected; selected: center.tab===2; onClicked: center.navigate(2) }
+                DetailTab { objectName: "FriendsRefresh"; theme: center.theme; text: center.words("Обновить","Refresh"); enabled: center.liveChatOpen ? !center.social.service.chatBusy : center.canRefresh; onClicked: {
                     if (center.requestsOpen) center.social.service.refreshRequests()
                     else if (center.liveInvitesOpen) center.social.service.refreshGameInvitations()
                     else if (center.liveChatOpen) {
@@ -1092,18 +1128,19 @@ ColumnLayout {
                 Layout.topMargin: 14; Layout.bottomMargin: 20; spacing: 10
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(145, activityCopy.implicitHeight + 28, 67 + 30*activityTitle.lineCount)
-                    color: Wpf.tone(center.theme,"#352740"); radius: 10; clip: true
+                    visible: center.available && !!center.selected
+                    Layout.preferredHeight: Math.max(72, activityCopy.implicitHeight + 18)
+                    color: center.theme[11]; radius: 9; clip: true
                     ActivityArt { source: center.available ? center.artFor(center.selected,"background",2) || center.selected?.art || "" : "" }
                     ColumnLayout {
                         id: activityCopy
                         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                        anchors.leftMargin: 15; anchors.rightMargin: 15; anchors.bottomMargin: 14
+                        anchors.leftMargin: 10; anchors.rightMargin: 10; anchors.bottomMargin: 8
                         spacing: 1
                         Quiet { text: center.isPlaying(center.selected) ? "ТЕКУЩАЯ ИГРА" : "АКТИВНОСТЬ"; color: center.theme[16]; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.1 }
-                        Title { objectName: "FriendsActivityTitle"; text: center.available && center.selected ? (center.isPlaying(center.selected) ? (center.selected.game || "Minecraft") : center.selected.nick) : "Wither"; textFormat: Text.PlainText; font.pixelSize: 23; Layout.topMargin: 3; Layout.bottomMargin: 3
+                        Title { objectName: "FriendsActivityTitle"; text: center.available && center.selected ? (center.isPlaying(center.selected) ? (center.selected.game || "Minecraft") : center.selected.nick) : "Wither"; textFormat: Text.PlainText; font.pixelSize: 17; Layout.topMargin: 2; Layout.bottomMargin: 2
                             id: activityTitle
-                            lineHeightMode: Text.FixedHeight; lineHeight: 30
+                            lineHeightMode: Text.FixedHeight; lineHeight: 21
                             HoverHandler { id: titleHover }
                             WitherHint { visible: titleHover.hovered; text: parent.text }
                         }
@@ -1116,16 +1153,23 @@ ColumnLayout {
                         }
                     }
                 }
+                Quiet {
+                    visible: !center.available || !center.selected
+                    text: center.profile.online ? center.words("Выберите друга, чтобы открыть профиль или переписку.","Choose a friend to open their profile or chat.") :
+                        center.words("Войдите в аккаунт для переписки. Импорт и экспорт ZIP доступны без входа.","Sign in to chat. ZIP import and export are available without signing in.")
+                }
                 RowLayout {
+                    visible: center.available && !!center.selected
                     Layout.fillWidth: true; spacing: 8
                     InfoCell { caption: "Подключение"; description: "Подключение к миру не настроено" }
                     InfoCell { caption: "Совместимость"; description: "Проверяется при импорте" }
                 }
                 Flow {
+                    visible: center.profile.online
                     Layout.fillWidth: true; Layout.rightMargin: 7; spacing: 6
                     ActivityAction {
                         objectName: "FriendsOpenPackCode"
-                        highlightedAction: true; text: "Скачать сборку"
+                        highlightedAction: true; text: center.words("Скачать сборку","Download modpack")
                         enabled: center.liveCodeOpen ? !!center.social.service.relayAvailable && !center.social.service.relayBusy && !center.receivedPack.id && !center.libraryModel.readOnly :
                             center.actionsAvailable && !!center.selected?.game
                         onClicked: if (center.liveCodeOpen) packCodeDialog.open()
@@ -1160,14 +1204,14 @@ ColumnLayout {
                 Flow {
                     Layout.fillWidth: true; Layout.topMargin: -4; spacing: 7
                     WButton {
-                        objectName: "FriendsExportZip"; theme: center.theme; text: "Экспорт ZIP"
+                        objectName: "FriendsExportZip"; theme: center.theme; text: center.words("Экспорт ZIP","Export ZIP")
                         implicitHeight: 26; leftPadding: 7; rightPadding: 7; topPadding: 2; bottomPadding: 2
                         font.pixelSize: 12; font.weight: Font.Bold
                         enabled: !center.libraryModel.readOnly && !center.libraryModel.packExportBusy
                         onClicked: center.exportLocalZip()
                     }
                     WButton {
-                        objectName: "FriendsImportZip"; theme: center.theme; text: "Импорт ZIP"
+                        objectName: "FriendsImportZip"; theme: center.theme; text: center.words("Импорт ZIP","Import ZIP")
                         implicitHeight: 26; leftPadding: 7; rightPadding: 7; topPadding: 2; bottomPadding: 2
                         font.pixelSize: 12; font.weight: Font.Bold
                         enabled: !center.libraryModel.readOnly && !center.libraryModel.archiveInspectBusy
@@ -1202,15 +1246,15 @@ ColumnLayout {
             Card {
                 objectName: "FriendsChatPanel"
                 visible: center.available && !!center.selected && center.tab===2
-                Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
-                Layout.topMargin: 10; Layout.bottomMargin: 14
-                // FriendsPanelStyle in WPF includes the one-pixel border in the content inset.
-                horizontalInset: 15; verticalInset: 15; gap: 8
+                Layout.fillWidth: true; Layout.leftMargin: 10; Layout.rightMargin: 10
+                Layout.topMargin: 5; Layout.bottomMargin: 8
+                horizontalInset: 8; verticalInset: 7; gap: 5
                 RowLayout {
+                    id: messageToolbar
                     Layout.fillWidth: true
-                    Quiet { text: "Переписка хранится 30 дней."; font.pixelSize: 11 }
+                    Quiet { text: center.words("Переписка хранится 30 дней.","Chat history is kept for 30 days."); font.pixelSize: 11 }
                     WButton {
-                        objectName: "FriendsOlderMessages"; theme: center.theme; text: "Показать ещё"
+                        objectName: "FriendsOlderMessages"; theme: center.theme; text: center.words("Показать ещё","Show earlier")
                         visible: center.liveChatOpen ? center.social.service.chatOlder :
                                  center.actionsAvailable && center.activeFriend==="atlas" && !center.social.olderShown[center.activeFriend]
                         enabled: !center.liveChatOpen || !center.social.service.chatBusy
@@ -1226,8 +1270,11 @@ ColumnLayout {
                     id: chatBody
                     Layout.fillWidth: true
                     objectName: "FriendsChatViewport"
-                    Layout.topMargin: 18
-                    Layout.preferredHeight: Math.min(310, Math.max(36, messageContents.implicitHeight))
+                    Layout.topMargin: 2
+                    readonly property real room: Math.max(62, (center.rosterViewport?.height || 540) -
+                        friendsHeader.height - friendsTools.height - selectedHeading.height - messageTabs.height -
+                        messageToolbar.height - composerRow.height - 94)
+                    Layout.preferredHeight: Math.min(310, room, Math.max(36, messageContents.implicitHeight))
                     clip: true
                     contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -1311,7 +1358,7 @@ ColumnLayout {
                                         visible: center.liveChatOpen && !modelData.mine && !modelData.attachment?.screenshot &&
                                                  !!modelData.attachmentId && !!center.social.service?.relayAvailable
                                         enabled: visible && !center.social.service.relayBusy
-                                        theme: center.theme; text: "Скачать сборку"; highlightedAction: true
+                                        theme: center.theme; text: center.words("Скачать сборку","Download modpack"); highlightedAction: true
                                         gameStyle: true; gamePrimaryStyle: true
                                         implicitHeight: 36; font.pixelSize: 12; font.weight: Font.Bold
                                         Layout.bottomMargin: 4
@@ -1336,7 +1383,7 @@ ColumnLayout {
                                     Title { visible: !modelData.sharedPack && !!modelData.pack; text: modelData.pack || ""; font.pixelSize: 14 }
                                     WButton {
                                         visible: !!modelData.pack && !modelData.mine
-                                        theme: center.theme; text: "Скачать сборку"
+                                        theme: center.theme; text: center.words("Скачать сборку","Download modpack")
                                         onClicked: center.social.notice="Скачивание не выполняется в предпросмотре."
                                     }
                                     RowLayout {
@@ -1360,7 +1407,9 @@ ColumnLayout {
                     }
                 }
                 RowLayout {
-                    Layout.fillWidth: true; spacing: 8; Layout.topMargin: 1
+                    id: composerRow
+                    objectName: "FriendsComposerRow"
+                    Layout.fillWidth: true; spacing: 5; Layout.topMargin: 1
                     enabled: center.actionsAvailable || (center.liveChatOpen && center.social.service.chatLoaded)
                     ScrollView {
                         Layout.fillWidth: true; Layout.preferredHeight: Math.max(38,Math.min(90,compose.contentHeight+12))
@@ -1370,7 +1419,9 @@ ColumnLayout {
                             objectName: "friendsChatInput"
                             property string shownId: ""
                             color: center.theme[14]; wrapMode: Text.Wrap
-                            Accessible.name: "Сообщение"; selectByMouse: true
+                            placeholderText: center.words("Сообщение","Message")
+                            placeholderTextColor: center.theme[15]
+                            Accessible.name: placeholderText; selectByMouse: true
                             onTextChanged: {
                                 if (text.length>500) { text=ChatEmoji.truncate(text,500); return }
                                 if (shownId===center.activeFriend && shownId) center.social.setDraft(shownId,text)
@@ -1431,8 +1482,8 @@ ColumnLayout {
                             onClicked: if (center.actionsAvailable) center.openAction("pack",center.activeFriend); else center.openLiveChatShare()
                         }
                     }
-                    WButton { objectName: "FriendsSendMessage"; theme: center.theme; text: "Отправить"; highlightedAction: true
-                        gameStyle: true; gamePrimaryStyle: true; leftPadding: 12; rightPadding: 12
+                    WButton { objectName: "FriendsSendMessage"; theme: center.theme; text: center.words("Отправить","Send"); highlightedAction: true
+                        leftPadding: 8; rightPadding: 8; wrapCaption: true
                         implicitHeight: 38; font.pixelSize: 12; font.weight: Font.Bold; enabled: compose.text.trim()!=="" && (!center.liveChatOpen || center.social.service.chatCanSend)
                         onClicked: center.sendCurrent() }
                 }
@@ -1452,7 +1503,7 @@ ColumnLayout {
                 }
                 Quiet {
                     visible: center.actionsAvailable || (center.liveChatOpen && center.social.service.chatSending)
-                    text: center.liveChatOpen ? "Отправка сообщения…" : "Сообщения не отправляются в сеть."
+                    text: center.liveChatOpen ? center.words("Отправка сообщения…","Sending message…") : center.words("Сообщения не отправляются в сеть.","Offline preview. Nothing is sent.")
                     font.pixelSize: 11
                 }
             }
@@ -1491,7 +1542,7 @@ ColumnLayout {
     component DetailTab: WButton {
         gameStyle: true
         implicitHeight: 28
-        leftPadding: 10; rightPadding: 10
+        leftPadding: center.tightChat ? 7 : 10; rightPadding: center.tightChat ? 7 : 10
         font.pixelSize: 12; font.weight: Font.Bold
     }
     component InfoCell: Rectangle {
@@ -1513,7 +1564,7 @@ ColumnLayout {
         property int horizontalInset: 12
         property int gap: 8
         implicitHeight: body.implicitHeight + 2*verticalInset
-        color: Wpf.tone(center.theme,"#201c2b"); border.color: Wpf.tone(center.theme,"#3d324c"); radius: 12
+        color: center.theme[3]; border.color: center.theme[5]; radius: 12
         ColumnLayout { id: body; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.leftMargin: horizontalInset; anchors.rightMargin: horizontalInset; anchors.topMargin: verticalInset; spacing: gap }
     }
     component Title: Label { Layout.fillWidth: true; color: center.theme[14]; font.bold: true; font.pixelSize: 16; wrapMode: Text.Wrap }

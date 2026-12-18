@@ -9,6 +9,8 @@ Dialog {
     required property var theme
     property string emblem: "Settings"
     property bool wrapHeading: false
+    property string closeCaption: "Закрыть"
+    property bool dismissEnabled: true
     property color surfaceColor: Wpf.tone(theme,"#292235")
     property bool motion: parent && parent.Window.window ? !!parent.Window.window.interfaceMotion : false
     width: Math.min(510, parent ? Math.max(0, parent.width - 26) : 510)
@@ -44,8 +46,9 @@ Dialog {
             width: 36; height: 32; padding: 0
             theme: form.theme; flatRail: true
             contentItem: Item { LibraryGlyph { anchors.centerIn: parent; name: "Close"; ink: form.theme[15] } }
-            Accessible.name: "Закрыть окно"
-            WitherHint { visible: parent.hovered; text: "Закрыть" }
+            enabled: form.dismissEnabled
+            Accessible.name: form.closeCaption
+            WitherHint { visible: parent.hovered; text: form.closeCaption }
             onClicked: form.reject()
         }
         Label {

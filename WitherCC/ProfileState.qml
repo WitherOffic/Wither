@@ -45,6 +45,7 @@ QtObject {
     property string notice: ""
     property var localSkin: ({})
     property var accountSkins: ({})
+    readonly property var onlineSkin: !online ? ({}) : fixtureMode ? (accountSkins[account] || auth?.profileSkin || ({})) : (auth?.profileSkin || ({}))
     property var visibilityByAccount: ({})
     readonly property bool discoverable: onlineData && visibilityByAccount[account] !== false
     readonly property bool onlineData: fixtureMode && online

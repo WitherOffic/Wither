@@ -2,6 +2,7 @@
 #include "worldzip.h"
 #include <QDirIterator>
 #include <QSet>
+#include <QScopeGuard>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -10,6 +11,13 @@
 #include <io.h>
 #else
 #include <sys/stat.h>
+#include <fcntl.h>
+#if defined(Q_OS_LINUX)
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#elif defined(Q_OS_MACOS)
+#include <stdio.h>
+#endif
 #endif
 
 namespace PackModInstall {
@@ -134,8 +142,14 @@ bool writeMarker(const QString &stage, const QByteArray &bytes, bool cleanupBatc
     if (!temp.open(QIODevice::NewOnly | QIODevice::WriteOnly)) return false;
     const auto cleanup = qScopeGuard([&]{ temp.close(); if (QFileInfo::exists(path)) QFile::remove(path); });
     if (temp.write(bytes) != bytes.size() || !sync(temp)) return false;
-    temp.close();
     const auto marker = stage+(cleanupBatch ? cleanupName : "/commit.json");
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    if (cleanupBatch) {
+        const auto id = removalDirectoryId(stage);
+        return !id.isEmpty() && moveRemovalFile(temp,path,marker) && syncCleanupFolder(stage,id);
+    }
+#endif
+    temp.close();
 #ifdef Q_OS_WIN
     return MoveFileExW(QDir::toNativeSeparators(path).toStdWString().c_str(),
                        QDir::toNativeSeparators(marker).toStdWString().c_str(),MOVEFILE_WRITE_THROUGH);
@@ -168,6 +182,194 @@ bool renameNew(QFile &file, const QString &target, const QString &sourcePath) {
            fd.st_dev == part.st_dev && fd.st_ino == part.st_ino && ::unlink(source.constData()) == 0;
 #endif
 }
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+namespace {
+int openRemovalDir(const QString &absolute) {
+    if (!absolute.startsWith('/') || absolute.startsWith("//") ||
+        absolute != QDir::cleanPath(absolute) || !PackFiles::plain(absolute)) return -1;
+    constexpr int flags = O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW;
+    int fd = ::open("/",flags);
+    const auto parts=absolute.split('/',Qt::SkipEmptyParts);
+    if(parts.size()>128) { if(fd>=0) ::close(fd); return -1; }
+    for (const auto &part:parts) {
+        if(fd<0) return -1;
+        const auto leaf=QFile::encodeName(part);
+        const int next=::openat(fd,leaf.constData(),flags);
+        ::close(fd);
+        fd=next;
+    }
+    return fd;
+}
+
+QString cleanupDirId(int fd) {
+    struct stat s{};
+    if (::fstat(fd,&s) != 0 || !S_ISDIR(s.st_mode)) return {};
+    return QString("%1-%2").arg(qulonglong(s.st_dev)).arg(qulonglong(s.st_ino));
+}
+
+bool sameRemovalFile(const QFile &file,int parent,const QByteArray &leaf) {
+    struct stat expected{},named{};
+    return file.isOpen() && ::fstat(file.handle(),&expected)==0 &&
+        ::fstatat(parent,leaf.constData(),&named,AT_SYMLINK_NOFOLLOW)==0 &&
+        S_ISREG(expected.st_mode) && S_ISREG(named.st_mode) && named.st_nlink==1 &&
+        expected.st_dev==named.st_dev && expected.st_ino==named.st_ino;
+}
+}
+#endif
+
+QString removalDirectoryId(const QString &path) {
+#ifdef Q_OS_WIN
+    return directoryId(path);
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    const int fd=openRemovalDir(path);
+    if(fd<0) return {};
+    const auto close=qScopeGuard([&]{::close(fd);});
+    return cleanupDirId(fd);
+#else
+    Q_UNUSED(path)
+    return {};
+#endif
+}
+
+bool moveRemovalFile(QFile &file,const QString &source,const QString &target,bool *moved) {
+    if(moved) *moved=false;
+#ifdef Q_OS_WIN
+    const auto ok=renameNew(file,target,source);
+    if(moved) *moved=ok;
+    return ok;
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    if(source==target || !QDir::isAbsolutePath(source) || !QDir::isAbsolutePath(target) ||
+       source!=QDir::cleanPath(source) || target!=QDir::cleanPath(target)) return false;
+    const QFileInfo from(source),to(target);
+    if(!WorldZip::safeName(from.fileName()) || !WorldZip::safeName(to.fileName())) return false;
+    const int src=openRemovalDir(from.absolutePath());
+    if(src<0) return false;
+    const auto closeSrc=qScopeGuard([&]{::close(src);});
+    const int dst=openRemovalDir(to.absolutePath());
+    if(dst<0) return false;
+    const auto closeDst=qScopeGuard([&]{::close(dst);});
+    const auto a=QFile::encodeName(from.fileName()), b=QFile::encodeName(to.fileName());
+    if(!sameRemovalFile(file,src,a)) return false;
+#if defined(Q_OS_LINUX)
+    if(::syscall(SYS_renameat2,src,a.constData(),dst,b.constData(),RENAME_NOREPLACE)!=0) return false;
+#else
+    if(::renameatx_np(src,a.constData(),dst,b.constData(),RENAME_EXCL)!=0) return false;
+#endif
+    if(moved) *moved=true;
+    return sameRemovalFile(file,dst,b);
+#else
+    Q_UNUSED(file) Q_UNUSED(source) Q_UNUSED(target)
+    return false;
+#endif
+}
+
+bool openCleanupFile(QFile &file,const QString &path,bool movable) {
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    Q_UNUSED(movable)
+    if (!QDir::isAbsolutePath(path) || path != QDir::cleanPath(path)) return false;
+    const QFileInfo info(path);
+    if (!WorldZip::safeName(info.fileName())) return false;
+    const int parent = openRemovalDir(info.absolutePath());
+    if (parent < 0) return false;
+    const auto closeParent = qScopeGuard([&]{ ::close(parent); });
+    const auto leaf = QFile::encodeName(info.fileName());
+    // NONBLOCK also makes a substituted FIFO fail without hanging.
+    const int fd = ::openat(parent,leaf.constData(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if (fd < 0) return false;
+    if (!file.open(fd,QIODevice::ReadOnly,QFileDevice::AutoCloseHandle)) { ::close(fd); return false; }
+    return sameRemovalFile(file,parent,leaf);
+#else
+    return openRegular(file,path,movable);
+#endif
+}
+
+bool cleanupFileWritable(const QFile &file) {
+#ifdef Q_OS_WIN
+    BY_HANDLE_FILE_INFORMATION info{};
+    return GetFileInformationByHandle(handle(file),&info) && info.nNumberOfLinks == 1 &&
+           !(info.dwFileAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT));
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    struct stat s{};
+    return file.isOpen() && ::fstat(file.handle(),&s) == 0 &&
+           S_ISREG(s.st_mode) && s.st_nlink == 1 && (s.st_mode & S_IWUSR);
+#else
+    Q_UNUSED(file)
+    return false;
+#endif
+}
+
+bool syncCleanupFolder(const QString &path,const QString &id) {
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    const int fd = openRemovalDir(path);
+    if (fd < 0) return false;
+    const auto close = qScopeGuard([&]{ ::close(fd); });
+    return !id.isEmpty() && cleanupDirId(fd) == id && ::fsync(fd) == 0;
+#else
+    Q_UNUSED(path) Q_UNUSED(id)
+    return true;
+#endif
+}
+
+bool eraseCleanupFile(QFile &file,const QString &path,const QString &parentId) {
+    if (!cleanupFileWritable(file)) return false;
+#ifdef Q_OS_WIN
+    Q_UNUSED(path) Q_UNUSED(parentId)
+    FILE_DISPOSITION_INFO drop{TRUE};
+    if (!SetFileInformationByHandle(handle(file),FileDispositionInfo,&drop,sizeof(drop))) return false;
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    const QFileInfo info(path);
+    if (parentId.isEmpty() || !WorldZip::safeName(info.fileName())) return false;
+    const int parent = openRemovalDir(info.absolutePath());
+    if (parent < 0) return false;
+    const auto close = qScopeGuard([&]{ ::close(parent); });
+    const auto leaf = QFile::encodeName(info.fileName());
+    if (cleanupDirId(parent) != parentId || !sameRemovalFile(file,parent,leaf) ||
+        ::unlinkat(parent,leaf.constData(),0) != 0 || ::fsync(parent) != 0) return false;
+#else
+    Q_UNUSED(path) Q_UNUSED(parentId)
+    return false;
+#endif
+    file.close();
+    return true;
+}
+
+bool eraseCleanupFolder(const QString &path,const QString &id,const QString &parentId) {
+    if (id.isEmpty() || parentId.isEmpty()) return false;
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    const QFileInfo info(path);
+    if (!WorldZip::safeName(info.fileName())) return false;
+    const int parent = openRemovalDir(info.absolutePath());
+    if (parent < 0) return false;
+    const auto close = qScopeGuard([&]{ ::close(parent); });
+    const auto leaf = QFile::encodeName(info.fileName());
+    struct stat named{};
+    return cleanupDirId(parent) == parentId &&
+        ::fstatat(parent,leaf.constData(),&named,AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(named.st_mode) &&
+        QString("%1-%2").arg(qulonglong(named.st_dev)).arg(qulonglong(named.st_ino)) == id &&
+        ::unlinkat(parent,leaf.constData(),AT_REMOVEDIR) == 0 && ::fsync(parent) == 0;
+#else
+    return directoryId(path) == id && directoryId(QFileInfo(path).absolutePath()) == parentId && QDir().rmdir(path);
+#endif
+}
+
+bool discardRemovalMarker(QFile &file,const QString &path) {
+    const auto name=QFileInfo(path).fileName();
+    if(!file.isOpen() || (name!=QStringLiteral("commit.json") && name!=QStringLiteral("restored.json"))) return false;
+#ifdef Q_OS_WIN
+    FILE_DISPOSITION_INFO drop{TRUE};
+    if(!SetFileInformationByHandle(handle(file),FileDispositionInfo,&drop,sizeof(drop))) return false;
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    const int parent=openRemovalDir(QFileInfo(path).absolutePath());
+    if(parent<0) return false;
+    const auto close=qScopeGuard([&]{::close(parent);});
+    const auto leaf=QFile::encodeName(name);
+    if(!sameRemovalFile(file,parent,leaf) || ::unlinkat(parent,leaf.constData(),0)!=0) return false;
+#else
+    return false;
+#endif
+    file.close();
+    return true;
+}
 }
 
 namespace {
@@ -186,7 +388,7 @@ bool parse(const QByteArray &raw, const QString &pack, const QString &stage, QLi
         auto body = doc.object();
         const auto digest = body.take("checksum").toString();
         if (restoring) {
-            const auto directory = Journal::directoryId(stage);
+            const auto directory = Journal::removalDirectoryId(stage);
             if (directory.isEmpty() || body.value("type") != "restore" ||
                 body.value("stageId").toString() != directory || !body.value("required").toArray().isEmpty()) return false;
         }
@@ -228,7 +430,7 @@ bool parse(const QByteArray &raw, const QString &pack, const QString &stage, QLi
 namespace Journal {
 QByteArray restoreRecord(const QString &stage, const QString &pack, const QJsonArray &entries) {
     QJsonObject body{{"format",3},{"type","restore"},{"pack",pack},{"stage",QFileInfo(stage).fileName()},
-                     {"stageId",directoryId(stage)},{"entries",entries},{"required",QJsonArray{}}};
+                     {"stageId",removalDirectoryId(stage)},{"entries",entries},{"required",QJsonArray{}}};
     body.insert("checksum",QString::fromLatin1(checksum(body)));
     const auto raw = QJsonDocument(body).toJson(QJsonDocument::Compact);
     QList<Entry> checked;
@@ -343,7 +545,11 @@ bool parseRemoval(const QJsonArray &rows, QList<Entry> &entries) {
     if (rows.isEmpty() || rows.size() > 64) return false;
     static const QRegularExpression hex(R"(\A[0-9a-f]{128}\z)");
     static const QRegularExpression id(R"(\A[a-zA-Z0-9]{8}\z)");
+#ifdef Q_OS_WIN
     static const QRegularExpression fileId(R"(\A[0-9]+-[0-9]+-[0-9]+\z)");
+#else
+    static const QRegularExpression fileId(R"(\A[0-9]+-[0-9]+\z)");
+#endif
     QSet<QString> files, projects, versions, ids;
     qint64 total = 0;
     for (const auto &value : rows) {
@@ -370,7 +576,7 @@ bool parseRemoval(const QJsonArray &rows, QList<Entry> &entries) {
 QByteArray Journal::removalRecord(const QString &stage,const QString &pack,const QJsonArray &entries) {
     static const QRegularExpression folder(R"(\A\.withercc-mod-removal-[a-zA-Z0-9]{6}\z)");
     const auto name = QFileInfo(stage).fileName();
-    const auto stageId = directoryId(stage), originalsId = directoryId(stage+"/originals");
+    const auto stageId = removalDirectoryId(stage), originalsId = removalDirectoryId(stage+"/originals");
     QList<Entry> checked;
     if (!folder.match(name).hasMatch() || !PackFiles::isCanonicalId(pack) || stageId.isEmpty() ||
         originalsId.isEmpty() || !parseRemoval(entries,checked)) return {};
@@ -425,10 +631,12 @@ Recovery undoRemoval(const QString &instance,const QString &stage,const QString 
         Journal::removalRecord(stage,pack,rows) != raw) return {"blocked",stage};
     int moved = 0;
     for (auto it = moves.crbegin(); it != moves.crend(); ++it) {
-        if (!Journal::renameNew(*it->file,mods+"/"+it->name)) return {"retry",stage,it->name,moved};
+        if (!Journal::moveRemovalFile(*it->file,originals+"/"+it->name,mods+"/"+it->name))
+            return {"retry",stage,it->name,moved};
         ++moved;
     }
-    if (!Journal::renameNew(receipt,stage+"/rolled-back.json")) return {"retry",stage,{},moved};
+    if (!Journal::moveRemovalFile(receipt,stage+"/commit.json",stage+"/rolled-back.json"))
+        return {"retry",stage,{},moved};
     return {"rolled-back",stage,{},moved};
 }
 

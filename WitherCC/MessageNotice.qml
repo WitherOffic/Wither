@@ -52,7 +52,11 @@ Window {
         if (motion && animate) appearance.restart()
     }
     function takeOffer(id: string, label: string) {
-        if (!allowedNow() || hasDraft || (visible && active) || !service.messageNoticeMayShow(true)) return
+        if (!allowedNow() || hasDraft || (visible && active)) return
+        if (!service.messageNoticeMayShow(true)) {
+            if (Qt.platform.os === "osx") service.postMacMessageNotice(en, prefs.sound)
+            return
+        }
         const claimed = service.claimMessageNotice(id)
         if (!claimed) return
         hideAndForget()

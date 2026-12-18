@@ -11,6 +11,9 @@ class LauncherWake final : public QLocalServer {
 public:
     bool listenFor(const QString &root,std::function<void()> restore);
     static bool notify(const QString &root);
+#ifdef Q_OS_WIN
+    bool observeShortcut(std::function<void()> restore);
+#endif
 private:
     static QString nameFor(const QString &root);
 };

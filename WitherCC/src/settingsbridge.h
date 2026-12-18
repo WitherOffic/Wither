@@ -3,6 +3,10 @@
 #include "launchermemory.h"
 #include "launcherupdatecheck.h"
 #include <QObject>
+#ifdef Q_OS_MACOS
+#include "macmessagenotice.h"
+#include <QGuiApplication>
+#endif
 #include <QProcess>
 #include <QRegularExpression>
 #include <QFile>
@@ -122,6 +126,12 @@ public:
     QString dataDisplayPath() const { return interactive_ ? QDir::toNativeSeparators(scope_.root) : QStringLiteral("C:/Wither-Fixture/data"); }
     Q_INVOKABLE bool openData() const { return openFolder(dataPath()); }
     Q_INVOKABLE bool openLogs() const { return openFolder(logsPath()); }
+    Q_INVOKABLE void requestMacNotifications() const {
+#ifdef Q_OS_MACOS
+        if(interactive_ && QGuiApplication::platformName()==QStringLiteral("cocoa"))
+            MacMessageNotice::requestPermission();
+#endif
+    }
     Q_INVOKABLE bool playSample() const {
 #ifdef Q_OS_WIN
         if(!interactive_) return false;
@@ -143,6 +153,8 @@ public:
             return bytes;
         }();
         return PlaySoundW(reinterpret_cast<LPCWSTR>(wave.constData()),nullptr,SND_MEMORY|SND_ASYNC|SND_NODEFAULT);
+#elif defined(Q_OS_MACOS)
+        return interactive_ && QGuiApplication::platformName()==QStringLiteral("cocoa") && MacMessageNotice::playSample();
 #else
         return false;
 #endif

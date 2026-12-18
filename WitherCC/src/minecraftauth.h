@@ -21,6 +21,7 @@ struct Identity {
     QByteArray minecraftBearer;
     QDateTime expires;
     std::optional<Skin> skin;
+    bool skinMetadataPresent=false;
 };
 struct Outcome { std::optional<Identity> identity; QString notice; QByteArray refresh; };
 using Request = std::function<WitherHttp::Result(WitherHttp::MinecraftRoute,const QByteArray &,

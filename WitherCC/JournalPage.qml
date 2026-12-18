@@ -54,17 +54,30 @@ ColumnLayout {
         preferences.close()
     }
 
-    RowLayout {
+    Rectangle {
         Layout.fillWidth: true
+        implicitHeight: journalBanner.implicitHeight + 24
+        radius: 13; color: view.theme[4]; border.color: view.theme[7]
+        RowLayout {
+            id: journalBanner
+            anchors.fill: parent; anchors.margins: 12
+            spacing: 10
+            Rectangle {
+                Layout.preferredHeight: 34; Layout.preferredWidth: 34
+                Layout.alignment: Qt.AlignVCenter
+                radius: 9; color: view.theme[11]
+                LibraryGlyph { anchors.centerIn: parent; width: 18; height: 18; name: "Terminal"; ink: view.theme[16] }
+            }
         ColumnLayout {
             id: journalHeading
             transform: HeadingShift { watched: journalHeading }
             Layout.fillWidth: true; spacing: 7
             Copy { text: "ИГРА / ДИАГНОСТИКА"; color: view.theme[16]; font.bold: true; font.pixelSize: 10; font.letterSpacing: 1.2 }
-            Title { objectName: "JournalSection"; text: "Журналы"; font.pixelSize: 34; font.letterSpacing: -1.82 }
+            Title { objectName: "JournalSection"; text: "Журналы"; font.pixelSize: 25; font.letterSpacing: -.65 }
             Copy { text: "Запуски, ошибки и события клиента, сервера и лаунчера." }
         }
-        Command { text: "Настройки журналов"; wpfGlyph: "Settings"; implicitHeight: 36; implicitWidth: 175; onClicked: view.openPreferences() }
+        Command { objectName: "journalSettingsButton"; text: "Настройки журналов"; wpfGlyph: "Settings"; implicitHeight: 36; onClicked: view.openPreferences() }
+        }
     }
     RowLayout {
         Layout.fillWidth: true
@@ -108,13 +121,13 @@ ColumnLayout {
                 delegate: WButton {
                     id: entry
                     required property var modelData
-                    Layout.fillWidth: true; Layout.preferredHeight: 50
+                    Layout.fillWidth: true; Layout.minimumHeight: 50; Layout.preferredHeight: Math.max(50, implicitContentHeight + topPadding + bottomPadding)
                     theme: view.theme; selected: view.selected?.id===modelData.id
                     Accessible.name: modelData.title + ", " + modelData.when
                     contentItem: ColumnLayout {
                         spacing: 2
-                        Label { Layout.fillWidth: true; text: entry.modelData.title; color: view.theme[14]; font.bold: true; elide: Text.ElideRight }
-                        Label { Layout.fillWidth: true; text: entry.modelData.when+" · "+entry.modelData.tag; color: view.theme[15]; font.pixelSize: 10; elide: Text.ElideRight }
+                        Label { Layout.fillWidth: true; text: entry.modelData.title; color: view.theme[14]; font.bold: true; wrapMode: Text.Wrap }
+                        Label { Layout.fillWidth: true; text: entry.modelData.when+" · "+entry.modelData.tag; color: view.theme[15]; font.pixelSize: 10; wrapMode: Text.WordWrap }
                     }
                     onClicked: view.chooseEntry(modelData.id)
                 }
@@ -132,14 +145,15 @@ ColumnLayout {
                 Title { text: "Просмотр журнала" }
                 Flow {
                     objectName: "journalDetailActions"
-                    Layout.preferredWidth: 257
+                    Layout.preferredWidth: Math.min(detailHeader.width, copyJournal.implicitWidth + reportJournal.implicitWidth + spacing)
+                    Layout.preferredHeight: childrenRect.height
                     Layout.alignment: detailHeader.columns===1 ? Qt.AlignLeft : Qt.AlignRight
                     spacing: 8
                 Command {
-                    text: "Копировать"; wpfGlyph: "Copy"; implicitWidth: 119; implicitHeight: 32; enabled: !!view.cleanText
+                    id: copyJournal; objectName: "journalCopyButton"; text: "Копировать"; wpfGlyph: "Copy"; implicitHeight: 32; enabled: !!view.cleanText
                     onClicked: view.notice=view.report.copyReport(view.visibleText) ? "Журнал скопирован." : "Не удалось скопировать журнал."
                 }
-                Command { text: "Скачать отчёт"; wpfGlyph: "TrayDownload"; implicitWidth: 130; implicitHeight: 32; enabled: !!view.cleanText; onClicked: view.prepareReport() }
+                Command { id: reportJournal; objectName: "journalReportButton"; text: "Скачать отчёт"; wpfGlyph: "TrayDownload"; implicitHeight: 32; enabled: !!view.cleanText; onClicked: view.prepareReport() }
                 }
             }
             Rule {}
@@ -187,7 +201,7 @@ ColumnLayout {
         objectName: "journalReportDialog"
         parent: Overlay.overlay; anchors.centerIn: parent
         width: Math.min(640,parent.width-30); implicitWidth: 640
-        modal: true; padding: 14
+        modal: true; focus: true; padding: 14
         background: Rectangle { color: view.theme[3]; radius: 13; border.color: view.theme[5] }
         header: Label { padding: 15; text: "Очищенный отчёт"; color: view.theme[14]; font.bold: true; font.pixelSize: 21 }
         contentItem: ScrollView {
@@ -221,7 +235,7 @@ ColumnLayout {
         objectName: "journalPreferences"
         parent: Overlay.overlay; anchors.centerIn: parent
         width: Math.min(460,parent.width-24); implicitWidth: 460
-        modal: true; padding: 14
+        modal: true; focus: true; padding: 14
         background: Rectangle { color: view.theme[3]; radius: 13; border.color: view.theme[5] }
         header: Label { padding: 15; text: "Настройки журналов"; color: view.theme[14]; font.bold: true; font.pixelSize: 21 }
         contentItem: ColumnLayout {
@@ -244,6 +258,7 @@ ColumnLayout {
     }
     component Command: WButton {
         theme: view.theme; font.pixelSize: 12; font.weight: Font.DemiBold
+        implicitWidth: Math.ceil(implicitContentWidth + leftPadding + rightPadding + 2)
         topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
     }
     component Rule: Rectangle {
@@ -253,7 +268,7 @@ ColumnLayout {
     component Card: Rectangle {
         default property alias body: layout.data
         Layout.fillWidth: true; implicitHeight: layout.implicitHeight+30
-        radius: 15; color: Wpf.tone(view.theme,"#211c2a"); border.color: Wpf.tone(view.theme,"#433850")
+        radius: 15; color: view.theme[3]; border.color: view.theme[5]
         ColumnLayout { id: layout; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 15; spacing: 7 }
     }
     component Title: Label { Layout.fillWidth: true; color: view.theme[14]; font.bold: true; font.pixelSize: 14; wrapMode: Text.Wrap }

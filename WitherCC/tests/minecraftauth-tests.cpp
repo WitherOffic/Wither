@@ -111,6 +111,27 @@ int main(int argc,char **argv) {
             QString(textureA).replace("/texture/",":443/texture/"),
             textureA+"?x=1",textureA+"#x"})
         if(chooseSkin({skinRow(candidate)})) return 26;
+    for(const bool active:{true,false}) {
+        QUrl skinLogin;
+        std::atomic_int calls{0}, official{0}, fallback{0};
+        MinecraftAuthController controller(nullptr,[&](const QUrl &u){skinLogin=u;return true;},
+            [&](Route route,const QByteArray &b,const QByteArray &t,ContentTransfer &work){
+                auto r=next(route,b,t,work,calls);
+                if(route==Route::Profile) r.body["skins"]=active ? QJsonArray{skinRow(textureA)} : QJsonArray{};
+                return r;
+            },{},[&](const QUrl &,bool,ContentTransfer &)->QVariantMap {
+                ++official; return {};
+            },[&](const QString &,const QString &,ContentTransfer &)->QVariantMap {
+                ++fallback; return {{"face","stale-session-skin"}};
+            });
+        if(!controller.begin()) return 90;
+        callback(&app,skinLogin,false,false);
+        if(!wait([&]{return !controller.nickname().isEmpty();})) return 91;
+        if(active && !wait([&]{return official.load()==1;})) return 91;
+        QElapsedTimer settle; settle.start();
+        while(settle.elapsed()<200) {app.processEvents(); QThread::msleep(3);}
+        if(fallback.load()!=0 || !controller.profileSkin().isEmpty()) return 92;
+    }
     {
         struct SkinLifecycle {
             std::atomic_int account{0};

@@ -6,6 +6,7 @@
 #include "localjava.h"
 #include "managedjava.h"
 #include "witherhttp.h"
+#include "gamepreparationnotice.h"
 #include <QElapsedTimer>
 #include <QBuffer>
 #include <QProcess>
@@ -89,11 +90,14 @@ QString fetchInstaller(const QString &game,const QString &build,const QString &f
     const QString full=game+"-"+build;
     const auto url=neo?"https://maven.neoforged.net/releases/net/neoforged/neoforge/"+build+"/neoforge-"+build+"-installer.jar":
         "https://maven.minecraftforge.net/net/minecraftforge/forge/"+full+"/forge-"+full+"-installer.jar";
-    const auto digest=WitherHttp::publicDocument(QUrl(url+(neo?".sha256":".sha1")),1024,task).trimmed().toLower();
+    const auto document=[&](const QUrl &address,qint64 maximum) {
+        return GamePreparationNotice::networkRead(task,[&]{return WitherHttp::publicDocument(address,maximum,task);});
+    };
+    const auto digest=document(QUrl(url+(neo?".sha256":".sha1")),1024).trimmed().toLower();
     static const QRegularExpression sha256(QStringLiteral(R"(\A[0-9a-f]{64}\z)"));
     if(neo?!sha256.match(QString::fromLatin1(digest)).hasMatch():!PackReadiness::sha1(QString::fromLatin1(digest)))
         return QStringLiteral("Не получена контрольная сумма установщика %1.").arg(family);
-    const auto installer=WitherHttp::publicDocument(QUrl(url),16*MiB,task);
+    const auto installer=document(QUrl(url),16*MiB);
     
     if(installer.isEmpty() || QCryptographicHash::hash(installer,neo?QCryptographicHash::Sha256:QCryptographicHash::Sha1).toHex()!=digest ||
        !write(installerPath,installer))

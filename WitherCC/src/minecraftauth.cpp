@@ -214,7 +214,7 @@ MinecraftAuth::Outcome verify(WitherHttp::Result microsoft,const QString &expect
     if(task.cancelled()) return fail(QStringLiteral("Вход отменён."));
     if(expires<=QDateTime::currentDateTimeUtc()) return fail(QStringLiteral("Срок сеанса истёк. Войди снова."));
     const auto xuid=claims.first().toObject()["xid"].toString();
-    return {Identity{name,id.toLower(),userHash.match(xuid).hasMatch()?xuid:QString{},access,expires,MinecraftAuth::activeSkin(profile.body)},
+    return {Identity{name,id.toLower(),userHash.match(xuid).hasMatch()?xuid:QString{},access,expires,MinecraftAuth::activeSkin(profile.body),profile.body.contains("skins")},
             expectedId.isEmpty()?QStringLiteral("Вход Microsoft подтверждён."):QStringLiteral("Сеанс Microsoft восстановлен."),rotated};
 }
 }
